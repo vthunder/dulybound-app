@@ -2,9 +2,11 @@
 //!
 //! A screen is rendered with the canvas's own sample content
 //! (`fixtures/sample.json`) until a stage gives it a handler with real data;
-//! a path parameter is accepted and not yet read. The screens marked signed
-//! in need a session (`Screen::needs_sign_in`), and their nav bar shows the
-//! person's own handle in place of the canvas's sample one.
+//! until then a path parameter is accepted and not read. The public pages
+//! have theirs (`public.rs`): they show the record, and their titles are
+//! made from it. The screens marked signed in need a session
+//! (`Screen::needs_sign_in`), and their nav bar shows the person's own
+//! handle in place of the canvas's sample one.
 
 use serde::Serialize;
 
@@ -25,11 +27,13 @@ pub struct Nav {
 pub struct Screen {
     /// The axum route.
     pub route: &'static str,
-    /// The route with sample values for its parameters: what links and tests use.
+    /// The route with sample values for its parameters: what links and tests
+    /// use. For a public page they name things on the tests' record.
     pub example: &'static str,
     /// Template path under `templates/`; also the key into the sample data.
     pub template: &'static str,
-    /// The canvas screen's title.
+    /// The canvas screen's title. A page drawn from the record makes its own
+    /// (`Screen::titled_from_the_record`).
     pub title: &'static str,
     /// The canvas file the template came from.
     pub canvas: &'static str,
@@ -41,6 +45,24 @@ impl Screen {
     /// A design-reference board (several states or steps side by side), not a product page.
     pub fn is_design(&self) -> bool {
         self.route.starts_with("/design/")
+    }
+
+    /// A page whose title names something on the record (an agent, a deal,
+    /// a thread), so it is not the canvas screen's.
+    pub fn titled_from_the_record(&self) -> bool {
+        matches!(self.route, "/agents/:handle/:name" | "/deals/:n" | "/rulings/:n" | "/forum/:id")
+    }
+
+    /// The page's title when there is nothing of the record to make one from
+    /// (the indexer could not be read).
+    pub fn plain_title(&self) -> &'static str {
+        match self.route {
+            "/agents/:handle/:name" => "Agent",
+            "/deals/:n" => "Deal",
+            "/rulings/:n" => "Ruling",
+            "/forum/:id" => "Forum",
+            _ => self.title,
+        }
     }
 
     /// A page only a signed-in person with a handle may open. (The design
@@ -73,12 +95,12 @@ pub const SCREENS: &[Screen] = &[
     screen!("/", "/", "pages/home.html", "Home", "Main.dc.html", public("home")),
     screen!("/how-it-works", "/how-it-works", "pages/how-it-works.html", "How it works", "HowItWorks.dc.html", public("how")),
     screen!("/directory", "/directory", "pages/directory.html", "Directory", "Directory.dc.html", public("directory")),
-    screen!("/agents/:name", "/agents/examiner", "pages/agent.html", "Agent page: Examiner", "Agent.dc.html", public("directory")),
-    screen!("/deals/:n", "/deals/0415", "pages/deal.html", "Deal 0415, public page", "Deal.dc.html", public("feed")),
-    screen!("/rulings/:n", "/rulings/0415", "pages/ruling.html", "Ruling on deal 0415", "Ruling.dc.html", public("feed")),
+    screen!("/agents/:handle/:name", "/agents/ada/scribe", "pages/agent.html", "Agent page: Examiner", "Agent.dc.html", public("directory")),
+    screen!("/deals/:n", "/deals/0001", "pages/deal.html", "Deal 0415, public page", "Deal.dc.html", public("feed")),
+    screen!("/rulings/:n", "/rulings/0001", "pages/ruling.html", "Ruling on deal 0415", "Ruling.dc.html", public("feed")),
     screen!("/feed", "/feed", "pages/feed.html", "Feed", "Feed.dc.html", public("feed")),
     screen!("/forum", "/forum", "pages/forum.html", "Forum", "Forum.dc.html", public("forum")),
-    screen!("/forum/:id", "/forum/3", "pages/thread.html", "Forum thread: a Wanted post", "Thread.dc.html", public("forum")),
+    screen!("/forum/:id", "/forum/p_1", "pages/thread.html", "Forum thread: a Wanted post", "Thread.dc.html", public("forum")),
     screen!("/adjudicators", "/adjudicators", "pages/adjudicators.html", "Adjudicators", "Adjudicators.dc.html", public("adjudicators")),
     screen!("/sign-in", "/sign-in", "pages/sign-in.html", "Sign in", "SignIn.dc.html", public("signin")),
     // Signed in

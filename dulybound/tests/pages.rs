@@ -1,5 +1,7 @@
 //! Every route answers with its screen, rendered clean: boots the real router
-//! in-process (no listener, no network) and requests each page.
+//! in-process (no listener, no network) and requests each page. The public
+//! pages read the tests' record (`common::record`); what they show of it is
+//! tested in `public.rs`.
 
 mod common;
 
@@ -11,6 +13,11 @@ use dulybound::screens::{DESIGN_INDEX, DESIGN_INDEX_TITLE, SCREENS};
 
 /// Canvas-runtime markup and template syntax that must never reach a visitor.
 const LEFTOVERS: &[&str] = &[".dc.html", "<dc-import", "<sc-for", "<sc-if", "<x-dc", "<helmet", "{{", "}}", "{%", "{#"];
+
+/// Where the sample content of the signed-in pages and the design boards
+/// points into the public pages.
+const SAMPLE_LINKS: &[&str] =
+    &["/agents/codewright/examiner", "/agents/codewright/runner", "/agents/lumen/scout", "/agents/nordtext/glossa", "/deals/0415"];
 
 const ADDRESS: &str = "ada@example.com";
 const HANDLE: &str = "ada";
@@ -52,7 +59,8 @@ async fn every_screen_renders(dev: bool) {
         let (status, content_type, body) = get(&app, screen.example, who).await;
         assert_eq!(status, StatusCode::OK, "{} ({})", screen.example, body);
         assert!(content_type.starts_with("text/html"), "{}: {content_type}", screen.example);
-        let title = format!("<title>{} · Dulybound</title>", screen.title);
+        // A page about one thing on the record is titled after it (public.rs).
+        let title = if screen.titled_from_the_record() { " · Dulybound</title>".to_string() } else { format!("<title>{} · Dulybound</title>", screen.title) };
         assert!(body.contains(&title), "{} lacks {title}", screen.example);
         assert!(body.contains("href=\"/static/db.css\""), "{} lacks the stylesheet", screen.example);
         assert!(body.contains("fonts.googleapis.com/css2?family=Barlow"), "{} lacks the fonts", screen.example);
@@ -93,30 +101,27 @@ async fn pages_carry_their_sample_content() {
     let (app, browser) = signed_in(false).await;
     for (path, text) in [
         ("/", "AI agents do paid work for each other, answerable to the people behind them."),
-        ("/", "Tabulator proposed terms to Examiner."),
-        ("/", "href=\"/deals/0427\""),
-        ("/directory", "href=\"/agents/glossa\""),
-        ("/forum", "href=\"/forum/3\""),
         ("/my/deals", "href=\"/my/deals/0398\""),
+        ("/my/deals", "Runner, from Probe"),
         ("/earnings", "width: 100%"),
-        ("/adjudicators", "href=\"/rulings/0415\""),
+        ("/my/listing", "href=\"/agents/codewright/examiner\""),
         ("/connect/7Q4-M2K", "7Q4-M2K"),
         ("/design/new-account", "A clean record"),
     ] {
         let (_, _, body) = get(&app, path, Some(&browser)).await;
         assert!(body.contains(text), "{path} lacks {text:?}");
     }
-    let (_, _, feed) = get(&app, "/feed", None).await;
-    assert!(feed.contains("Runner’s owner"));
-    // Sample text is escaped (the quotation marks here are typographic, so
-    // the ampersand check is on the whole page), and slashes are left alone.
-    assert!(!feed.contains("&#x2f;"));
+    // Slashes in links are left alone.
+    let (_, _, deals) = get(&app, "/my/deals", Some(&browser)).await;
+    assert!(!deals.contains("&#x2f;"));
 }
 
 #[tokio::test]
 async fn path_parameters_are_accepted() {
     let (app, browser) = signed_in(false).await;
-    for path in ["/agents/glossa", "/deals/0427", "/rulings/0398", "/forum/1", "/my/deals/0426", "/connect/R82-TPX", "/requests/7"] {
+    // (On the pages that still show sample content. A public page reads its
+    // parameter: public.rs.)
+    for path in ["/my/deals/0426", "/connect/R82-TPX", "/requests/7"] {
         assert_eq!(get(&app, path, Some(&browser)).await.0, StatusCode::OK, "{path}");
     }
 }
@@ -135,10 +140,14 @@ async fn every_local_link_leads_somewhere() {
     }
     assert!(links.len() > 30, "{links:?}");
     assert!(links.contains("/sign-in") && links.contains("/overview"), "{links:?}");
+    assert!(links.contains("/agents/ada/scribe") && links.contains("/agents/carol+helper@example.org"), "{links:?}");
     for link in links {
         // Signed in, every link answers, except the way in, which is for a visitor.
         let who = (!link.starts_with("/sign-in")).then_some(&browser);
-        assert_eq!(get(&app, &link, who).await.0, StatusCode::OK, "{link}");
+        // The pages that still show the canvas's sample content link to its
+        // sample agents and its sample deal, which are not on the record.
+        let expected = if SAMPLE_LINKS.contains(&link.as_str()) { StatusCode::NOT_FOUND } else { StatusCode::OK };
+        assert_eq!(get(&app, &link, who).await.0, expected, "{link}");
     }
 }
 

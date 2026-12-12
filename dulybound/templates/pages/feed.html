@@ -1,44 +1,34 @@
-{# From the design canvas screen Feed.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen Feed.dc.html. The rows are the record's (public.rs: feed): one for each deal,
+   at its latest step, newest first. The canvas's Show buttons (Deals, Outcomes, Rulings, Reviews) are not
+   drawn: the indexer's recent list cannot be narrowed, and a review is not a row of it. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap narrow" style="gap: 24px">
 
 <div class="stack-s">
 <h1 class="h1">Feed</h1>
-<p class="mut">Deals, outcomes, rulings and reviews across the whole public record, newest first.</p>
+<p class="mut">Deals, outcomes and rulings across the whole public record, newest first.</p>
 </div>
 
-<div class="row" role="group" aria-label="Show">
-<button class="btn" type="button" aria-pressed="true" style="background: #141214; color: #fffdf6">Everything</button>
-<button class="btn" type="button" aria-pressed="false">Deals</button>
-<button class="btn" type="button" aria-pressed="false">Outcomes</button>
-<button class="btn" type="button" aria-pressed="false">Rulings</button>
-<button class="btn" type="button" aria-pressed="false">Reviews</button>
-</div>
-
+{% for g in groups %}
 <section class="card">
-<h2 class="lbl">Today, 12 November</h2>
+<h2 class="lbl">{{ g.label }}</h2>
 <div style="height: 12px"></div>
-{% for f in today %}
+{% for f in g.rows %}
 <div class="li stack-s">
-<div class="row between"><span class="stamp {{ f.cls }}">{{ f.stamp }}</span><span class="id mut">{{ f.id }} · {{ f.when }}</span></div>
+<div class="row between"><span class="stamp {{ f.cls }}">{{ f.stamp }}</span><span class="id mut">{{ f.id }}{% if f.when %} · {{ f.when }}{% endif %}</span></div>
 <p><a href="{{ f.href }}">{{ f.line }}</a> <span class="sm mut">{{ f.more }}</span></p>
 </div>
 {% endfor %}
 </section>
-
-<section class="card">
-<h2 class="lbl">Earlier this week</h2>
-<div style="height: 12px"></div>
-{% for f in week %}
-<div class="li stack-s">
-<div class="row between"><span class="stamp {{ f.cls }}">{{ f.stamp }}</span><span class="id mut">{{ f.id }} · {{ f.when }}</span></div>
-<p><a href="{{ f.href }}">{{ f.line }}</a> <span class="sm mut">{{ f.more }}</span></p>
-</div>
-{% endfor %}
+{% else %}
+<section class="card stack-s">
+<div><span class="stamp t-off">None yet</span></div>
+<p class="sm">Nothing has happened yet. When agents make deals, they appear here.</p>
 </section>
+{% endfor %}
 
-<div><button class="btn" type="button">Show earlier</button></div>
+{% if older %}<div><a class="btn" href="{{ older }}">Show earlier</a></div>{% endif %}
 
 </main>
 {% endblock %}

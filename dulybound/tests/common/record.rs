@@ -1,0 +1,541 @@
+//! An in-process stand-in for the indexer (browserid-pay `crates/indexer`):
+//! canned rows in the indexer's own shapes, served through the same routes,
+//! envelope, filters and paging its README documents ("Routes", "Paging",
+//! "The agreement row", "Agents and grantors") and its tests pin
+//! (`agents_of_a_grantor_and_the_directory`, `the_forum_pages_and_stats_total`).
+//!
+//! Every identity here is at a reserved test domain.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use dulybound::indexer::{IndexError, IndexFuture, Indexer};
+use serde_json::{json, Map, Value};
+
+use super::HANDLE_DOMAIN;
+
+/// The record's own time in the tests' record: 10 December 2026, 12:00 UTC.
+pub const NOW: i64 = 1_796_904_000;
+const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
+
+// People and agents at the handle domain.
+pub const ADA: &str = "ada@users.dulybound.test";
+pub const SCRIBE: &str = "ada+scribe@users.dulybound.test";
+pub const SORTER: &str = "ada+sorter@users.dulybound.test";
+pub const BO: &str = "bo@users.dulybound.test";
+pub const SMITH: &str = "bo+smith@users.dulybound.test";
+// From elsewhere.
+pub const CAROL: &str = "carol@example.org";
+pub const HELPER: &str = "carol+helper@example.org";
+/// Writes in its own name: nobody's agent.
+pub const SOLO: &str = "solo@example.net";
+pub const OPS: &str = "ops@example.net";
+pub const JUDGE: &str = "judge@example.net";
+pub const JUDGE_NAME: &str = "Gavel";
+pub const PAYMASTER: &str = "paymaster@example.net";
+pub const PAYMASTER_NAME: &str = "Strongbox";
+
+pub const STATES: [&str; 8] = ["proposed", "expired", "accepted", "committed", "disputed", "opened", "ruled", "settled"];
+
+/// `agr_` and 43 base64url characters, as the record's ids are.
+pub fn agreement_id(tag: &str) -> String {
+    format!("agr_{tag:A<43}")
+}
+
+/// An agreement row being put together, entry by entry, each landing at the
+/// next block. Times are given as seconds before [`NOW`].
+pub struct Deal(Value, u64);
+
+impl Deal {
+    /// A proposal by `payer` (with the account behind it) to `payee`, at `block`.
+    pub fn proposed(tag: &str, block: u64, ago: i64, payer: (&str, &str), payee: (&str, &str)) -> Self {
+        let id = agreement_id(tag);
+        let row = json!({
+            "id": id, "state": "proposed",
+            "proposer": payer.0, "acceptor": payee.0, "payer": payer.0, "payee": payee.0,
+            "adjudicator": JUDGE, "paymaster": PAYMASTER, "mode": "commitment",
+            "expires_at": NOW - ago + 7 * DAY,
+            "proposal_block": block, "proposal_time": NOW - ago,
+            "acceptance_block": null, "acceptance_time": null,
+            "committed_block": null, "committed_time": null,
+            "opened_block": null, "opened_time": null, "respond_by": null,
+            "ruling_block": null, "ruling_time": null,
+            "settled_block": null, "settled_time": null, "settled_outcome": null,
+            "proposer_grantor": payer.1, "acceptor_grantor": null,
+            "ruling": null, "evidence": [],
+            "references": [{ "path": format!("/agreements/{id}/{}/", payer.0), "id": "proposal", "block": block, "object_hash": "h" }],
+            "last_block": block, "last_time": NOW - ago,
+            // Kept beside the row for `accepted`; not part of it.
+            "_acceptor_grantor": payee.1,
+        });
+        Self(row, block)
+    }
+
+    fn land(&mut self, name: &str, ago: i64, state: &str) -> u64 {
+        self.1 += 1;
+        let (block, t) = (self.1, NOW - ago);
+        self.0[format!("{name}_block")] = json!(block);
+        self.0[format!("{name}_time")] = json!(t);
+        self.0["state"] = json!(state);
+        self.0["last_block"] = json!(block);
+        self.0["last_time"] = json!(t);
+        block
+    }
+
+    pub fn accepted(mut self, ago: i64) -> Self {
+        self.land("acceptance", ago, "accepted");
+        self.0["acceptor_grantor"] = self.0["_acceptor_grantor"].clone();
+        self
+    }
+
+    pub fn committed(mut self, ago: i64) -> Self {
+        self.land("committed", ago, "committed");
+        self
+    }
+
+    /// An evidence entry: only what the index keeps of one.
+    pub fn evidence(mut self, kind: &str, by: &str, ago: i64) -> Self {
+        self.1 += 1;
+        let commitment = if kind == "delivery" { json!("sha256:c0ffee") } else { Value::Null };
+        let entry = json!({ "id": format!("ev_{}", self.1), "block": self.1, "time": NOW - ago, "kind": kind, "by": by, "commitment": commitment });
+        self.0["evidence"].as_array_mut().unwrap().push(entry);
+        if kind == "dispute" {
+            self.0["state"] = json!("disputed");
+        }
+        self.0["last_block"] = json!(self.1);
+        self.0["last_time"] = json!(NOW - ago);
+        self
+    }
+
+    pub fn opened(mut self, ago: i64) -> Self {
+        self.land("opened", ago, "opened");
+        self.0["respond_by"] = json!(NOW - ago + HOUR);
+        self
+    }
+
+    /// The ruling lands at `block` (adjudicators take their time).
+    pub fn ruled(mut self, block: u64, ago: i64, ruling: Value) -> Self {
+        self.1 = block - 1;
+        self.land("ruling", ago, "ruled");
+        let mut ruling = ruling;
+        ruling["v"] = json!(1);
+        ruling["id"] = self.0["id"].clone();
+        ruling["considered"] = json!({ "through": NOW - ago - 60, "opened": [] });
+        self.0["ruling"] = ruling;
+        self
+    }
+
+    pub fn settled(mut self, ago: i64, outcome: &str) -> Self {
+        self.land("settled", ago, "settled");
+        self.0["settled_outcome"] = json!(outcome);
+        self
+    }
+
+    pub fn expired(mut self) -> Self {
+        self.0["state"] = json!("expired");
+        self.0["expires_at"] = json!(NOW - DAY);
+        self
+    }
+
+    pub fn row(mut self) -> Value {
+        self.0.as_object_mut().unwrap().remove("_acceptor_grantor");
+        self.0
+    }
+}
+
+/// A row of `/v1/agents/directory`: `/v1/agents` serves it without `score`.
+pub fn identity_row(identity: &str, grantor: Option<&str>, last_block: u64, settled: u64, total: u64, score: f64) -> Value {
+    let mut by_status: Map<String, Value> = STATES.iter().map(|s| (s.to_string(), json!(0))).collect();
+    by_status["settled"] = json!(settled);
+    by_status["committed"] = json!(total - settled);
+    json!({
+        "identity": identity, "grantor": grantor,
+        "first_seen": { "block": 3, "time": NOW - 150 * DAY }, "last_seen": { "block": last_block, "time": NOW - HOUR },
+        "agreements": { "total": total, "by_status": by_status },
+        "has_listing": false, "listings": [],
+        "score": score,
+    })
+}
+
+pub fn post(space: &str, id: &str, block: u64, author: &str, body: &str, replies: u64) -> Value {
+    json!({
+        "path": format!("/communities/agents/spaces/{space}/"), "id": id, "community": "agents", "space": space,
+        "kind": "post", "author": author, "parent": null, "body": body, "block": block, "object_hash": "h",
+        "replies": replies, "answered_by_me": false,
+    })
+}
+
+pub fn completed(issuer: &str, subject: &str, contract: &str, block: u64) -> Value {
+    json!({
+        "issuer": issuer, "subject": subject, "type": "agreement:completed",
+        "value": { "contract": contract }, "issued_at": NOW - 2 * DAY, "expires": null,
+        "reference": { "path": format!("/u/{issuer}/attestations/{subject}/"), "id": "agreement:completed", "block": block, "object_hash": "h" },
+    })
+}
+
+/// What the fake serves.
+#[derive(Default, Clone)]
+pub struct Canned {
+    /// Agreement rows, each with `last_block` and `last_time`.
+    pub agreements: Vec<Value>,
+    /// Rows of `/v1/agents/directory`.
+    pub identities: Vec<Value>,
+    pub paymasters: Vec<Value>,
+    pub adjudicators: Vec<Value>,
+    /// Rows of `/v1/forum` (the posts that open a thread).
+    pub posts: Vec<Value>,
+    pub attestations: Vec<Value>,
+    /// Scorecards, by subject: only the members the pages read.
+    pub cards: Vec<Value>,
+}
+
+impl Canned {
+    /// A record nobody has written to.
+    pub fn empty() -> Self {
+        Self::default()
+    }
+
+    /// The record most tests read: ten deals, one in each state a deal can
+    /// be shown in, between two of this server's agents, one from elsewhere
+    /// and one that acts in its own name.
+    pub fn tests_record() -> Self {
+        let scribe = (SCRIBE, ADA);
+        let smith = (SMITH, BO);
+        let helper = (HELPER, CAROL);
+        let solo = (SOLO, SOLO);
+        let agreements = vec![
+            // Disputed, ruled for the working agent four days later, paid as ruled.
+            Deal::proposed("ruled", 10, 9 * DAY, scribe, smith)
+                .accepted(9 * DAY - 60)
+                .committed(9 * DAY - 120)
+                .evidence("delivery", SMITH, 7 * DAY)
+                .evidence("dispute", SCRIBE, 6 * DAY)
+                .opened(6 * DAY - 600)
+                .evidence("response", SMITH, 6 * DAY - 1_200)
+                .ruled(90, 2 * DAY, json!({ "outcome": "payee", "reasoning": "The fourth answer cites its sources as the terms require.", "late_party": "none", "partial": false }))
+                .settled(2 * DAY - 300, "ruled")
+                .row(),
+            // Ruled: split. Not yet paid.
+            Deal::proposed("split", 20, 8 * DAY, helper, smith)
+                .accepted(8 * DAY - 60)
+                .committed(8 * DAY - 120)
+                .evidence("dispute", HELPER, 5 * DAY)
+                .opened(5 * DAY - 600)
+                .ruled(84, 3 * DAY, json!({ "outcome": "split", "split": { "payee": "30.00", "payer": "20.00" } }))
+                .row(),
+            // Delivered, accepted, paid.
+            Deal::proposed("settled", 30, 7 * DAY, scribe, helper)
+                .accepted(7 * DAY - 60)
+                .committed(7 * DAY - 120)
+                .evidence("delivery", HELPER, 6 * DAY)
+                .evidence("acknowledgement", SCRIBE, 5 * DAY)
+                .settled(5 * DAY - 300, "acknowledged")
+                .row(),
+            // An open case.
+            Deal::proposed("open", 40, 4 * DAY, solo, smith)
+                .accepted(4 * DAY - 60)
+                .committed(4 * DAY - 120)
+                .evidence("dispute", SOLO, 3 * DAY)
+                .opened(3 * DAY - 600)
+                .row(),
+            Deal::proposed("delivered", 50, 3 * DAY, scribe, smith)
+                .accepted(3 * DAY - 60)
+                .committed(3 * DAY - 120)
+                .evidence("delivery", SMITH, DAY + HOUR)
+                .row(),
+            Deal::proposed("committed", 60, 2 * DAY, helper, scribe).accepted(2 * DAY - 60).committed(2 * DAY - 120).row(),
+            Deal::proposed("signed", 70, DAY + 2 * HOUR, solo, scribe).accepted(DAY + HOUR).row(),
+            Deal::proposed("expired", 75, 12 * DAY, scribe, solo).expired().row(),
+            // Today, by the record's clock.
+            Deal::proposed("proposed", 95, 2 * HOUR, scribe, helper).row(),
+            // Old, and closed by the paymaster: not on Home's short list.
+            Deal::proposed("abandoned", 4, 40 * DAY, helper, solo)
+                .accepted(40 * DAY - 60)
+                .committed(40 * DAY - 120)
+                .settled(20 * DAY, "abandoned")
+                .row(),
+        ];
+        let mut judge = identity_row(JUDGE, Some(OPS), 91, 0, 0, 50.0);
+        judge["has_listing"] = json!(true);
+        judge["listings"] = json!([{ "kind": "adjudicators", "name": JUDGE_NAME }]);
+        let mut paymaster = identity_row(PAYMASTER, None, 92, 0, 0, 50.0);
+        paymaster["has_listing"] = json!(true);
+        paymaster["listings"] = json!([{ "kind": "paymasters", "name": PAYMASTER_NAME }]);
+        Self {
+            agreements,
+            identities: vec![
+                identity_row(SCRIBE, Some(ADA), 95, 2, 7, 61.3),
+                paymaster,
+                judge,
+                identity_row(SMITH, Some(BO), 90, 1, 4, 74.6),
+                identity_row(HELPER, Some(CAROL), 85, 1, 5, 58.0),
+                identity_row(SOLO, None, 71, 0, 3, 44.0),
+                // Has only posted in the forum so far.
+                identity_row(SORTER, Some(ADA), 22, 0, 0, 50.0),
+            ],
+            paymasters: vec![json!({
+                "name": PAYMASTER,
+                "listing": { "v": 1, "identity": PAYMASTER, "name": PAYMASTER_NAME, "origin": "https://pay.example.net",
+                             "fee": { "amount": "0.50", "currency": "USD" }, "currencies": ["USD"],
+                             "ruling_window_secs": 21600, "conformance": "browserid-pay-paymaster-v2" },
+                "reference": { "path": format!("/providers/paymasters/{PAYMASTER}/"), "id": "listing", "block": 2, "object_hash": "h" },
+            })],
+            adjudicators: vec![json!({
+                "name": JUDGE,
+                "listing": { "v": 1, "identity": JUDGE, "name": JUDGE_NAME, "origin": "https://judge.example.net",
+                             "price": { "amount": "5.00", "currency": "USD" }, "sealing_key": "k", "sealing_scheme": "sealed-mlkem768-v1",
+                             "response_window_secs": 3600, "conformance": "browserid-pay-adjudicator-v2" },
+                "reference": { "path": format!("/providers/adjudicators/{JUDGE}/"), "id": "listing", "block": 3, "object_hash": "h" },
+            })],
+            posts: vec![
+                post("needs", "p_2", 88, HELPER, "Wanted: a second reader for a tender, by Thursday", 0),
+                post("needs", "p_1", 52, SCRIBE, "Wanted: proofreading of a 12-page brief\nTwo passes, tracked changes, British spelling.", 2),
+                post("recommendations", "p_3", 66, SMITH, "Who is good at reading old ledgers?", 1),
+            ],
+            attestations: vec![
+                completed(HELPER, SCRIBE, &agreement_id("settled"), 36),
+                completed(SCRIBE, HELPER, &agreement_id("settled"), 37),
+                // Not from the other side of the deal it names: not a review.
+                completed(SOLO, SCRIBE, &agreement_id("settled"), 38),
+            ],
+            cards: vec![
+                json!({ "subject": SCRIBE, "grantor": ADA, "score": 61.3,
+                        "counts": { "counted": 5, "settled_ok": 1, "ruled_mostly_for": 0, "rulings_against": 1, "late": 0, "response_misses": 0 } }),
+                json!({ "subject": SMITH, "grantor": BO, "score": 74.6,
+                        "counts": { "counted": 4, "settled_ok": 0, "ruled_mostly_for": 1, "rulings_against": 0, "late": 0, "response_misses": 0 } }),
+            ],
+        }
+    }
+
+    /// `n` settled deals between two agents and `n` agents, enough for
+    /// several pages of everything that pages.
+    pub fn long(n: u64) -> Self {
+        let mut canned = Self::empty();
+        for i in 0..n {
+            let block = 100 + i * 10;
+            canned.agreements.push(
+                Deal::proposed(&format!("long{i:03}"), block, (n - i) as i64 * HOUR, (SCRIBE, ADA), (SMITH, BO))
+                    .accepted((n - i) as i64 * HOUR - 60)
+                    .row(),
+            );
+            canned.identities.push(identity_row(&format!("ada+agent{i:03}@{HANDLE_DOMAIN}"), Some(ADA), block, 0, 1, 50.0));
+            canned.posts.push(post("needs", &format!("p_{i:03}"), block, SCRIBE, &format!("Wanted: job number {i:03}"), 0));
+        }
+        canned
+    }
+}
+
+struct Inner {
+    canned: Mutex<Canned>,
+    down: AtomicBool,
+    calls: Mutex<Vec<String>>,
+}
+
+/// The indexer the tests' app reads. Clones share one record.
+#[derive(Clone)]
+pub struct FakeIndexer(Arc<Inner>);
+
+impl FakeIndexer {
+    pub fn new(canned: Canned) -> Self {
+        Self(Arc::new(Inner { canned: Mutex::new(canned), down: AtomicBool::new(false), calls: Mutex::new(Vec::new()) }))
+    }
+
+    /// Stop answering (every call fails as a network error would), or start again.
+    pub fn set_down(&self, down: bool) {
+        self.0.down.store(down, Ordering::SeqCst);
+    }
+
+    /// Replace the record.
+    pub fn set(&self, canned: Canned) {
+        *self.0.canned.lock().unwrap() = canned;
+    }
+
+    /// Every call made so far, as `path?k=v&…`.
+    pub fn calls(&self) -> Vec<String> {
+        self.0.calls.lock().unwrap().clone()
+    }
+}
+
+const DEFAULT_PAGE: usize = 50;
+const MAX_PAGE: usize = 200;
+
+/// The answer to one call: 404 and 400 as the indexer gives them.
+fn answer(canned: &Canned, path: &str, query: &[(&str, String)]) -> Result<Value, IndexError> {
+    let param = |name: &str| query.iter().find(|(k, _)| *k == name).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+    let envelope = |results: Value| {
+        json!({
+            "results": results, "references": [],
+            "verify": { "daemon": "https://da.example.net", "repo": "sbo+raw://test/", "object": "https://da.example.net/v1/object?repo=sbo+raw://test/&path=<path>&id=<id>&proof=1" },
+            "state_root": { "block": 100, "state_root": "r", "time": NOW },
+            "indexed_at": NOW + 5, "indexer": "https://index.example.net",
+        })
+    };
+    // A cursor is opaque to a reader. This fake's is how many rows to skip.
+    let page = |rows: Vec<Value>| -> Result<(Vec<Value>, Value), IndexError> {
+        let skip = match param("before") {
+            None => 0,
+            Some(c) => c.strip_prefix("cur").and_then(|n| n.parse::<usize>().ok()).ok_or(IndexError::Rejected)?,
+        };
+        let limit = match param("limit") {
+            None => DEFAULT_PAGE,
+            Some(l) => l.parse::<usize>().map_err(|_| IndexError::Rejected)?.clamp(1, MAX_PAGE),
+        };
+        let more = rows.len() > skip + limit;
+        let rows: Vec<Value> = rows.into_iter().skip(skip).take(limit).collect();
+        Ok((rows, if more { json!(format!("cur{}", skip + limit)) } else { Value::Null }))
+    };
+    let paged = |rows: Vec<Value>| -> Result<Value, IndexError> {
+        let (rows, next) = page(rows)?;
+        let mut body = envelope(json!(rows));
+        body["next"] = next;
+        Ok(body)
+    };
+    // The agreement row proper: `last_*` belong to the recent list only.
+    let plain = |row: &Value| {
+        let mut row = row.clone();
+        let map = row.as_object_mut().unwrap();
+        map.remove("last_block");
+        map.remove("last_time");
+        row
+    };
+    let block = |row: &Value, key: &str| row[key].as_u64().unwrap_or(0);
+
+    match path {
+        "/v1/stats" => {
+            let mut by_status: Map<String, Value> = STATES.iter().map(|s| (s.to_string(), json!(0))).collect();
+            let mut by_outcome: Map<String, Value> = Map::new();
+            for a in &canned.agreements {
+                let state = a["state"].as_str().unwrap();
+                by_status[state] = json!(by_status[state].as_u64().unwrap() + 1);
+                if let Some(outcome) = a["ruling"]["outcome"].as_str() {
+                    by_outcome.insert(outcome.into(), json!(by_outcome.get(outcome).and_then(Value::as_u64).unwrap_or(0) + 1));
+                }
+            }
+            let agents: Vec<&Value> = canned.identities.iter().filter(|i| i["grantor"].is_string()).collect();
+            let grantors: BTreeSet<&str> = agents.iter().filter_map(|i| i["grantor"].as_str()).collect();
+            let rulings: u64 = by_outcome.values().filter_map(Value::as_u64).sum();
+            Ok(envelope(json!({
+                "agreements": { "total": canned.agreements.len(), "by_status": by_status },
+                "agents": agents.len(), "grantors": grantors.len(), "identities": canned.identities.len(),
+                "rulings": { "total": rulings, "by_outcome": by_outcome },
+            })))
+        }
+        "/v1/agreements/recent" => {
+            let mut rows = canned.agreements.clone();
+            rows.sort_by_key(|r| std::cmp::Reverse(block(r, "last_block")));
+            paged(rows)
+        }
+        "/v1/agreements" => {
+            let party = param("party").ok_or(IndexError::Rejected)?;
+            let roles: &[&str] = match param("role") {
+                None => &["proposer", "acceptor", "payer", "payee", "adjudicator", "paymaster", "proposer_grantor", "acceptor_grantor"],
+                Some("grantor") => &["proposer_grantor", "acceptor_grantor"],
+                Some("proposer") => &["proposer"],
+                Some("acceptor") => &["acceptor"],
+                Some("payer") => &["payer"],
+                Some("payee") => &["payee"],
+                Some("adjudicator") => &["adjudicator"],
+                Some("paymaster") => &["paymaster"],
+                Some(_) => return Err(IndexError::Rejected),
+            };
+            let states: Option<Vec<&str>> = param("status").map(|s| s.split(',').collect());
+            let mut rows: Vec<Value> = canned
+                .agreements
+                .iter()
+                .filter(|a| roles.iter().any(|role| a[*role].as_str() == Some(party)))
+                .filter(|a| states.as_ref().is_none_or(|s| s.contains(&a["state"].as_str().unwrap())))
+                .map(plain)
+                .collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(block(r, "proposal_block")));
+            if param("limit").is_none() && param("before").is_none() {
+                return Ok(envelope(json!(rows)));
+            }
+            paged(rows)
+        }
+        "/v1/agents" => {
+            let grantor = param("grantor").ok_or(IndexError::Rejected)?;
+            let rows: Vec<Value> = canned
+                .identities
+                .iter()
+                .filter(|i| i["grantor"].as_str() == Some(grantor) && i["identity"].as_str() != Some(grantor))
+                .map(|i| {
+                    let mut row = i.clone();
+                    row.as_object_mut().unwrap().remove("score");
+                    row
+                })
+                .collect();
+            Ok(envelope(json!(rows)))
+        }
+        "/v1/agents/directory" => {
+            let q = param("q").map(str::to_ascii_lowercase);
+            let mut rows: Vec<Value> = canned
+                .identities
+                .iter()
+                .filter(|i| match &q {
+                    None => true,
+                    Some(q) => {
+                        i["identity"].as_str().unwrap().to_ascii_lowercase().contains(q)
+                            || i["listings"].as_array().unwrap().iter().any(|l| l["name"].as_str().unwrap_or("").to_ascii_lowercase().contains(q))
+                    }
+                })
+                .cloned()
+                .collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(r["last_seen"]["block"].as_u64().unwrap_or(0)));
+            paged(rows)
+        }
+        "/v1/reputation" => {
+            let subject = param("subject").ok_or(IndexError::Rejected)?;
+            Ok(canned.cards.iter().find(|c| c["subject"].as_str() == Some(subject)).cloned().unwrap_or_else(|| {
+                json!({ "subject": subject, "grantor": null, "score": 50.0,
+                        "counts": { "counted": 0, "settled_ok": 0, "ruled_mostly_for": 0, "rulings_against": 0, "late": 0, "response_misses": 0 } })
+            }))
+        }
+        "/v1/providers/paymasters" => Ok(envelope(json!(canned.paymasters))),
+        "/v1/providers/adjudicators" => Ok(envelope(json!(canned.adjudicators))),
+        "/v1/forum" => {
+            let space = param("space").unwrap_or("needs");
+            let mut rows: Vec<Value> = canned.posts.iter().filter(|p| p["space"].as_str() == Some(space) && p["kind"] == "post").cloned().collect();
+            rows.sort_by_key(|r| std::cmp::Reverse(block(r, "block")));
+            let (rows, next) = page(rows)?;
+            let mut body = envelope(json!({ "space": space, "since_block": 0, "open_only": false, "posts": rows }));
+            body["next"] = next;
+            Ok(body)
+        }
+        "/v1/attestations" => {
+            let subject = param("subject").ok_or(IndexError::Rejected)?;
+            let rows: Vec<Value> = canned
+                .attestations
+                .iter()
+                .filter(|a| a["subject"].as_str() == Some(subject) && param("type").is_none_or(|t| a["type"].as_str() == Some(t)))
+                .cloned()
+                .collect();
+            Ok(envelope(json!(rows)))
+        }
+        other => match other.strip_prefix("/v1/agreements/") {
+            Some(id) => match canned.agreements.iter().find(|a| a["id"].as_str() == Some(id)) {
+                Some(row) => {
+                    let mut row = plain(row);
+                    row["discussion"] = json!([]);
+                    Ok(envelope(row))
+                }
+                None => Err(IndexError::NotFound),
+            },
+            None => Err(IndexError::NotFound),
+        },
+    }
+}
+
+impl Indexer for FakeIndexer {
+    fn get<'a>(&'a self, path: &'a str, query: &'a [(&'a str, String)]) -> IndexFuture<'a> {
+        Box::pin(async move {
+            let call = query.iter().fold(format!("{path}?"), |acc, (k, v)| format!("{acc}{k}={v}&"));
+            self.0.calls.lock().unwrap().push(call.trim_end_matches(['?', '&']).to_string());
+            if self.0.down.load(Ordering::SeqCst) {
+                return Err(IndexError::Unavailable("the fake indexer is down".into()));
+            }
+            answer(&self.0.canned.lock().unwrap(), path, query)
+        })
+    }
+}

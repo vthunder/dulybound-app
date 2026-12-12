@@ -1,4 +1,4 @@
-//! SQLite store: accounts and sessions.
+//! SQLite store: accounts, sessions and deal numbers.
 //!
 //! An account is keyed by the person's verified private address (the one
 //! their own identity provider confirmed at sign-in). A handle, once chosen,
@@ -85,6 +85,13 @@ const SCHEMA: &str = r#"
         created_at  INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_sessions_account ON sessions(account_id);
+    -- The short number Dulybound shows for an agreement on the record
+    -- ("Deal 0415"), given in the order it first saw them. Never reused.
+    CREATE TABLE IF NOT EXISTS deals (
+        n             INTEGER PRIMARY KEY AUTOINCREMENT,
+        agreement_id  TEXT NOT NULL UNIQUE,
+        first_seen    INTEGER NOT NULL
+    );
 "#;
 
 /// Changes to tables that may already exist (SQLite has no ADD COLUMN IF NOT
@@ -211,6 +218,51 @@ impl Store {
         Ok(())
     }
 
+    /// The account that has this handle (already normalised).
+    pub fn account_by_handle(&self, handle: &str) -> rusqlite::Result<Option<Account>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!("SELECT {ACCOUNT_COLUMNS} FROM accounts a WHERE a.handle = ?1"),
+            params![handle],
+            account_from_row,
+        )
+        .optional()
+    }
+
+    // ------------------------------------------------------------------
+    // Deal numbers
+    // ------------------------------------------------------------------
+
+    /// The numbers of these agreements, in the order given. One Dulybound
+    /// has not seen before is given the next number, in the order given, so
+    /// a caller with several new ones passes them oldest first.
+    pub fn deal_numbers(&self, agreement_ids: &[&str]) -> rusqlite::Result<Vec<i64>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let mut numbers = Vec::with_capacity(agreement_ids.len());
+        for id in agreement_ids {
+            // Looked up first: an ignored insert would still use up a number.
+            let known: Option<i64> =
+                tx.query_row("SELECT n FROM deals WHERE agreement_id = ?1", params![id], |r| r.get(0)).optional()?;
+            numbers.push(match known {
+                Some(n) => n,
+                None => {
+                    tx.execute("INSERT INTO deals (agreement_id, first_seen) VALUES (?1, ?2)", params![id, Self::now()])?;
+                    tx.last_insert_rowid()
+                }
+            });
+        }
+        tx.commit()?;
+        Ok(numbers)
+    }
+
+    /// The agreement a deal number stands for, if the number has been given.
+    pub fn agreement_of_deal(&self, n: i64) -> rusqlite::Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT agreement_id FROM deals WHERE n = ?1", params![n], |r| r.get(0))
+            .optional()
+    }
+
     // ------------------------------------------------------------------
     // Sessions
     // ------------------------------------------------------------------
@@ -307,6 +359,22 @@ mod tests {
         second.ping().unwrap();
         let again = second.find_or_create_account("ada@example.com").unwrap();
         assert_eq!((again.id, again.handle.as_deref(), again.show_domain), (account.id, Some("ada"), true));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn deal_numbers_are_given_once_and_kept() {
+        let dir = std::env::temp_dir().join(format!("dulybound-deals-{}", std::process::id()));
+        let path = dir.join("db.sqlite");
+        let first = Store::open(&path).unwrap();
+        assert_eq!(first.deal_numbers(&["agr_b", "agr_a"]).unwrap(), vec![1, 2]);
+        assert_eq!(first.deal_numbers(&["agr_a", "agr_c", "agr_b"]).unwrap(), vec![2, 3, 1]);
+        assert_eq!(first.agreement_of_deal(3).unwrap().as_deref(), Some("agr_c"));
+        assert_eq!(first.agreement_of_deal(4).unwrap(), None);
+        drop(first);
+        let second = Store::open(&path).unwrap();
+        assert_eq!(second.deal_numbers(&["agr_d", "agr_b"]).unwrap(), vec![4, 1]);
+        assert_eq!(second.agreement_of_deal(2).unwrap().as_deref(), Some("agr_a"));
         std::fs::remove_dir_all(&dir).ok();
     }
 

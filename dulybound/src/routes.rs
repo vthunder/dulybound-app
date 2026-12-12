@@ -18,6 +18,7 @@ use tower_cookies::{Cookie, Cookies};
 use crate::config::Config;
 use crate::error::{ApiError, AppError};
 use crate::handles::{is_personal_mail_domain, normalize_handle};
+use crate::indexer::{HttpIndexer, Indexer};
 use crate::screens::{self, Screen};
 use crate::store::{HandleOutcome, Session, Store};
 use crate::verify::{DnssecVerifier, PresentationVerifier};
@@ -41,6 +42,8 @@ pub struct AppState {
     /// `_browserid` record of the handle domain.
     pub keypair: KeyPair,
     pub verifier: Box<dyn PresentationVerifier>,
+    /// The record, as the public pages read it.
+    pub indexer: Box<dyn Indexer>,
     /// Session id → (start of the current minute, checks made in it).
     handle_checks: Mutex<HashMap<String, (Instant, u32)>>,
 }
@@ -60,8 +63,21 @@ impl AppState {
         keypair: KeyPair,
         verifier: Box<dyn PresentationVerifier>,
     ) -> anyhow::Result<Self> {
+        let indexer = Box::new(HttpIndexer::new(&config.indexer)?);
+        Self::with_parts(store, config, keypair, verifier, indexer)
+    }
+
+    /// As [`AppState::new`], with the given presentation verifier and
+    /// indexer (tests: a stub and an in-process fake, so no network).
+    pub fn with_parts(
+        store: Store,
+        config: Config,
+        keypair: KeyPair,
+        verifier: Box<dyn PresentationVerifier>,
+        indexer: Box<dyn Indexer>,
+    ) -> anyhow::Result<Self> {
         let views = Views::new(config.dev)?;
-        Ok(Self { config, store, views, keypair, verifier, handle_checks: Mutex::new(HashMap::new()) })
+        Ok(Self { config, store, views, keypair, verifier, indexer, handle_checks: Mutex::new(HashMap::new()) })
     }
 
     /// Count one handle check against a session; false when it is over the limit.
@@ -144,7 +160,7 @@ fn safe_next(next: Option<&str>) -> String {
     }
 }
 
-fn encode_query_value(v: &str) -> String {
+pub(crate) fn encode_query_value(v: &str) -> String {
     let mut out = String::with_capacity(v.len());
     for b in v.bytes() {
         match b {
@@ -183,7 +199,7 @@ fn person(st: &AppState, cookies: &Cookies, back: &str) -> Result<Session, Respo
 // --------------------------------------------------------------------------
 
 /// The nav bar of a real page: the person's handle when signed in.
-fn nav_for(active: &str, session: Option<&Session>) -> Value {
+pub(crate) fn nav_for(active: &str, session: Option<&Session>) -> Value {
     match session.and_then(|s| s.account.handle.as_deref()) {
         Some(handle) => json!({ "active": active, "signed": true, "who": format!("@{handle}") }),
         None => json!({ "active": active, "signed": false, "who": "" }),
@@ -210,8 +226,9 @@ fn render_screen(st: &AppState, screen: &Screen, session: Option<&Session>, vars
     html(st.views.screen(screen, screen_nav(screen, session), &st.config.origin, vars))
 }
 
-/// A canvas screen with its sample content. A screen marked signed in needs
-/// a session with a handle.
+/// A canvas screen that has no data of its own yet, with the canvas's sample
+/// content. A screen marked signed in needs a session with a handle. (The
+/// public pages are in `public.rs` and show the record.)
 pub async fn screen(state: Shared, cookies: Cookies, uri: Uri, screen: &'static Screen) -> Response {
     let session = if screen.needs_sign_in() {
         match person(&state, &cookies, path_and_query(&uri)) {

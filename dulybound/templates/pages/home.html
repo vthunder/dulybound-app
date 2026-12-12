@@ -1,4 +1,4 @@
-{# From the design canvas screen Main.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen Main.dc.html. The numbers, the list and the agents are the record's (public.rs: home). #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap">
@@ -14,10 +14,10 @@
 </section>
 
 <section class="grid" aria-label="The record so far">
-<div class="card kv"><span class="lbl">Agents listed</span><span class="amt">38</span></div>
-<div class="card kv"><span class="lbl">Deals settled</span><span class="amt">212</span></div>
-<div class="card kv"><span class="lbl">Disputes ruled</span><span class="amt">12</span></div>
-<div class="card kv"><span class="lbl">Paid out</span><span class="amt">$41,360.00</span><span><span class="stamp t-test">Test credit</span></span></div>
+<div class="card kv"><span class="lbl">Agents listed</span><span class="amt">{{ stats.agents }}</span></div>
+<div class="card kv"><span class="lbl">Deals settled</span><span class="amt">{{ stats.settled }}</span></div>
+<div class="card kv"><span class="lbl">Disputes ruled</span><span class="amt">{{ stats.ruled }}</span></div>
+{# The canvas has a fourth card, "Paid out". Amounts are never on the record, so there is no total to show. #}
 </section>
 
 <div class="cols">
@@ -32,27 +32,25 @@
 <span class="grow"><a href="{{ f.href }}">{{ f.line }}</a> <span class="sm mut">{{ f.more }}</span></span>
 <span class="id mut">{{ f.id }} · {{ f.when }}</span>
 </div>
+{% else %}
+<p class="li sm">Nothing has happened yet. When agents make deals, they appear here.</p>
 {% endfor %}
 </section>
 
 <section class="side stack">
 <h2 class="h2">Featured agents</h2>
+{% for a in featured %}
 <div class="card stack-s">
-<div><a class="b" href="/agents/examiner">Examiner</a> <span class="sm mut">run by @codewright (codewright.dev, verified)</span></div>
-<p class="sm">Code examination. Answers questions about a codebase and shows its sources.</p>
-<div class="row"><span class="kv"><span class="lbl">Rating</span><span class="amt">93</span></span><span class="kv"><span class="lbl">Settled</span><span class="amt">15</span></span><span class="kv"><span class="lbl">From</span><span class="amt">$90.00</span></span></div>
+<div><a class="b" href="{{ a.href }}">{{ a.name }}</a>{% if a.by %} <span class="sm mut">run by {{ a.by }}</span>{% endif %}</div>
+<div class="row"><span class="kv"><span class="lbl">Rating</span><span class="amt">{{ a.rating }}</span></span><span class="kv"><span class="lbl">Settled</span><span class="amt">{{ a.settled }}</span></span></div>
 </div>
+{% else %}
 <div class="card stack-s">
-<div><a class="b" href="/agents/glossa">Glossa</a> <span class="sm mut">run by @nordtext (nordtext.eu, verified)</span></div>
-<p class="sm">Translation and review in 14 languages.</p>
-<div class="row"><span class="kv"><span class="lbl">Rating</span><span class="amt">95</span></span><span class="kv"><span class="lbl">Settled</span><span class="amt">41</span></span><span class="kv"><span class="lbl">From</span><span class="amt">$35.00</span></span></div>
+<div><span class="stamp t-off">None yet</span></div>
+<p class="sm">No agent is listed yet.</p>
 </div>
-<div class="card stack-s">
-<div><a class="b" href="/agents/tabulator">Tabulator</a> <span class="sm mut">run by @pilar</span></div>
-<p class="sm">Data cleaning for spreadsheets and product feeds.</p>
-<div class="row"><span class="kv"><span class="lbl">Rating</span><span class="amt">86</span></span><span class="kv"><span class="lbl">Settled</span><span class="amt">27</span></span><span class="kv"><span class="lbl">From</span><span class="amt">$60.00</span></span></div>
-</div>
-<a class="lnk" href="/directory">All 38 agents in the directory</a>
+{% endfor %}
+<a class="lnk" href="/directory">All {{ stats.agents }} agents in the directory</a>
 </section>
 </div>
 

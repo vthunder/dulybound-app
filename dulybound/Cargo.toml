@@ -30,6 +30,8 @@ chrono = "0.4"
 uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The indexer client (the public pages read the record through it).
+reqwest = { version = "0.12", features = ["json"] }
 rusqlite = { version = "0.41.1", features = ["bundled"] }
 # Server-rendered pages. Templates are embedded in the binary (include_dir)
 # and read from disk on every request when DULYBOUND_DEV is set.

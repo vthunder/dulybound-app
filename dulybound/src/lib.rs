@@ -3,15 +3,19 @@
 //! The binary (`src/main.rs`) is a thin wrapper; the router lives here so
 //! integration tests can boot the real app in-process.
 //!
-//! Stage 1: people sign in, have an account and a handle, and this server
-//! is the identity provider for `handle@<handle domain>`. Every other
-//! screen of the design canvas is still a server-rendered template showing
+//! Stage 2: people sign in, have an account and a handle, this server is
+//! the identity provider for `handle@<handle domain>`, and the public pages
+//! show the record, read through the indexer (`public.rs`). The signed-in
+//! screens of the design canvas are still server-rendered templates showing
 //! the canvas's sample content. See `screens.rs` for the route table.
 
 pub mod config;
 pub mod error;
 pub mod handles;
 pub mod idp;
+pub mod indexer;
+pub mod public;
+pub mod record;
 pub mod routes;
 pub mod screens;
 pub mod store;
@@ -53,6 +57,9 @@ pub fn build_router(state: Shared) -> Router {
         .route("/.well-known/browserid", get(idp::well_known))
         .route("/device_cert", post(idp::device_cert))
         .route("/device-authorize", get(idp::device_authorize))
+        // Any identity on the record that is not one of this server's
+        // agents, by its address (one segment, with an `@`).
+        .route("/agents/:address", get(public::agent_by_address))
         .merge(mint);
     for screen in screens::SCREENS {
         router = match screen.route {
@@ -60,6 +67,16 @@ pub fn build_router(state: Shared) -> Router {
             "/sign-in" => router.route(screen.route, get(routes::sign_in)),
             "/overview" => router.route(screen.route, get(routes::overview)),
             "/settings" => router.route(screen.route, get(routes::settings)),
+            // The public pages: the record, through the indexer.
+            "/" => router.route(screen.route, get(public::home)),
+            "/directory" => router.route(screen.route, get(public::directory)),
+            "/agents/:handle/:name" => router.route(screen.route, get(public::agent)),
+            "/deals/:n" => router.route(screen.route, get(public::deal)),
+            "/rulings/:n" => router.route(screen.route, get(public::ruling)),
+            "/feed" => router.route(screen.route, get(public::feed)),
+            "/forum" => router.route(screen.route, get(public::forum)),
+            "/forum/:id" => router.route(screen.route, get(public::thread)),
+            "/adjudicators" => router.route(screen.route, get(public::adjudicators)),
             // The rest: the canvas's sample content.
             _ => router.route(
                 screen.route,

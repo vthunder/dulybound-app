@@ -1,6 +1,9 @@
 //! Shared by the integration tests: the real router booted in-process (no
-//! listener, no network), with presentation verification stubbed.
+//! listener, no network), with presentation verification stubbed and the
+//! indexer replaced by an in-process fake (`record`).
 #![allow(dead_code)]
+
+pub mod record;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -48,6 +51,8 @@ pub fn presentation(address: &str, audience: &str) -> String {
 pub struct App {
     pub router: Router,
     pub state: Shared,
+    /// The record the app reads: a test may change it, or take it down.
+    pub indexer: record::FakeIndexer,
 }
 
 pub fn config(dev: bool) -> Config {
@@ -59,16 +64,24 @@ pub fn config(dev: bool) -> Config {
         idp_key_file: PathBuf::from("/nonexistent"),
         idp_contact: Some("hostmaster@example.org".into()),
         db_path: PathBuf::from("/nonexistent"),
+        indexer: "http://indexer.invalid".into(),
         dev,
     }
 }
 
+/// An app over the tests' record (`record::Canned::tests_record`).
 pub fn app(dev: bool) -> App {
+    app_with(dev, Store::open_in_memory().unwrap(), record::Canned::tests_record())
+}
+
+/// An app over the given database and record.
+pub fn app_with(dev: bool, store: Store, canned: record::Canned) -> App {
+    let indexer = record::FakeIndexer::new(canned);
     let state: Shared = Arc::new(
-        AppState::with_verifier(Store::open_in_memory().unwrap(), config(dev), KeyPair::generate(), Box::new(StubVerifier))
+        AppState::with_parts(store, config(dev), KeyPair::generate(), Box::new(StubVerifier), Box::new(indexer.clone()))
             .unwrap(),
     );
-    App { router: build_router(state.clone()), state }
+    App { router: build_router(state.clone()), state, indexer }
 }
 
 pub struct Reply {

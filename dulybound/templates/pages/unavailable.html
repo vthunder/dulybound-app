@@ -1,0 +1,13 @@
+{# Not a canvas screen: what a public page shows when the indexer cannot be read. Served with a 503. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap narrow" style="gap: 24px">
+
+<section class="card stack-s">
+<h1 class="h2">{{ title }}</h1>
+<p>{{ message }}</p>
+<p class="sm mut">The record itself is kept elsewhere and is not affected. Try again in a moment.</p>
+</section>
+
+</main>
+{% endblock %}

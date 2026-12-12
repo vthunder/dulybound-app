@@ -24,6 +24,9 @@ pub struct Config {
     pub idp_contact: Option<String>,
     /// Path to the SQLite store.
     pub db_path: PathBuf,
+    /// Base URL of the indexer the public pages read the record through
+    /// (browserid-pay's `crates/indexer`), no trailing slash.
+    pub indexer: String,
     /// Dev mode: templates, static files and sample data are read from the
     /// source tree on every request instead of from the copies in the binary,
     /// and the session cookie is not marked Secure (plain http on localhost).
@@ -54,6 +57,7 @@ impl Config {
             db_path: std::env::var("DULYBOUND_DB")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| home().join(".dulybound").join("dulybound.sqlite")),
+            indexer: env_or("DULYBOUND_INDEXER", "https://index.dsp.fyi").trim_end_matches('/').to_string(),
             dev: std::env::var("DULYBOUND_DEV")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
@@ -165,6 +169,7 @@ mod tests {
             idp_key_file: PathBuf::from("/nonexistent"),
             idp_contact: None,
             db_path: PathBuf::from("/nonexistent"),
+            indexer: "http://indexer.invalid".into(),
             dev: false,
         }
     }

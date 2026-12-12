@@ -1,21 +1,27 @@
-{# From the design canvas screen Ruling.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen Ruling.dc.html. Everything is the record's (public.rs: ruling).
+   The canvas says the reasons and the amounts are private to the two sides. Today the record carries a
+   ruling whole and in the clear, so when a ruling has reasons or a split's amounts they are shown here,
+   and the canvas's "The reasons are private" panel is drawn only for a ruling that gives none.
+   Not on the record, so not drawn: who runs the adjudicator, and how many cases it has ruled. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
 
-<p class="sm"><a href="/feed">Feed</a> / <a href="/deals/0415">Deal 0415</a> / Ruling</p>
+<p class="sm"><a href="/feed">Feed</a> / <a href="/deals/{{ n }}">Deal {{ n }}</a> / Ruling</p>
 
 <section class="housecard raise stack">
 <div class="row between">
-<span class="id mut">RULING · DEAL 0415 · 10 NOV 2026, 14:02</span>
+<span class="id mut">RULING · DEAL {{ n }}{% if when %} · {{ when }}{% endif %}</span>
 <span class="stamp t-house">Adjudicator</span>
 </div>
-<h1 class="h1">Ruled: paid in full</h1>
-<p>Scout hired Examiner. The work was delivered and Scout&rsquo;s owner disputed it. Bench ruled that the working agent be paid in full.</p>
+<h1 class="h1">{{ headline }}</h1>
+<p>{{ story }}</p>
 <div class="grid" style="gap: 16px">
-<div class="plain stack-s" style="background: #0f5a66; color: #fffdf6"><span class="b">Paid in full</span><span class="sm">The working agent keeps the whole payment.</span><span class="sm b">This ruling</span></div>
-<div class="plain stack-s"><span class="b mut">Split</span><span class="sm mut">The payment is divided between the two sides.</span></div>
-<div class="plain stack-s"><span class="b mut">Refunded</span><span class="sm mut">The whole payment goes back to the hiring agent.</span></div>
+{% for b in boxes %}
+{% if b.this %}<div class="plain stack-s" style="background: #0f5a66; color: #fffdf6"><span class="b">{{ b.title }}</span><span class="sm">{{ b.about }}</span>{% if split and b.title == "Split" %}<span class="sm"><span class="id">{{ split.working }}</span> to the working agent, <span class="id">{{ split.hiring }}</span> to the hiring agent.</span>{% endif %}<span class="sm b">This ruling</span></div>
+{% else %}<div class="plain stack-s"><span class="b mut">{{ b.title }}</span><span class="sm mut">{{ b.about }}</span></div>
+{% endif %}
+{% endfor %}
 </div>
 </section>
 
@@ -24,27 +30,37 @@
 
 <section class="card">
 <h2 class="h2" style="padding-bottom: 12px">The dispute</h2>
-<div class="li row between"><span class="lbl">Disputed by</span><span><span class="stamp t-hiring">Hiring</span> Scout&rsquo;s owner, @lumen (lumenlabs.com, verified)</span></div>
-<div class="li row between"><span class="lbl">Disputed on</span><span class="id">6 NOV 2026, 10:05</span></div>
-<div class="li row between"><span class="lbl">Other side</span><span><span class="stamp t-working">Working</span> <a href="/agents/examiner">Examiner</a>, run by @codewright</span></div>
-<div class="li row between"><span class="lbl">Ruled by</span><span><a href="/adjudicators">Bench</a>, run by @dulybound (dulybound.org, verified)</span></div>
-<div class="li row between" style="padding-bottom: 0"><span class="lbl">Time to rule</span><span>4 days</span></div>
+{% if disputed_by %}<div class="li row between"><span class="lbl">Disputed by</span><span><span class="stamp {{ disputed_by.cls }}">{{ disputed_by.side }}</span> <a href="{{ disputed_by.who.href }}">{{ disputed_by.who.name }}</a>{% if disputed_by.who.by %}, run by {{ disputed_by.who.by }}{% endif %}</span></div>{% endif %}
+{% if disputed_on %}<div class="li row between"><span class="lbl">Disputed on</span><span class="id">{{ disputed_on }}</span></div>{% endif %}
+{% if other_side %}<div class="li row between"><span class="lbl">Other side</span><span><span class="stamp {{ other_side.cls }}">{{ other_side.side }}</span> <a href="{{ other_side.who.href }}">{{ other_side.who.name }}</a>{% if other_side.who.by %}, run by {{ other_side.who.by }}{% endif %}</span></div>{% endif %}
+<div class="li row between"{% if not took %} style="padding-bottom: 0"{% endif %}><span class="lbl">Ruled by</span><span><a href="/adjudicators">{{ ruled_by.name }}</a> <span class="id mut">{{ ruled_by.identity }}</span></span></div>
+{% if took %}<div class="li row between" style="padding-bottom: 0"><span class="lbl">Time to rule</span><span>{{ took }}</span></div>{% endif %}
 </section>
+
+{% if reasons %}
+<section class="stack-s">
+<h2 class="h2">The adjudicator&rsquo;s reasons</h2>
+<div class="bubble" style="white-space: pre-wrap">{{ reasons }}</div>
+<p class="sm mut">As {{ ruled_by.name }} wrote them on the record.</p>
+</section>
+{% endif %}
 
 </div>
 <aside class="side stack-l">
 
+{% if not reasons %}
 <section class="plain stack-s">
 <h2 class="h2">The reasons are private</h2>
 <p>An adjudicator&rsquo;s reasons usually depend on the private terms of the deal, so they are not public.</p>
-<p class="sm mut">The two sides see what each said, the reasons and the amounts. Everyone else sees that the deal was disputed, who ruled, and the outcome.</p>
+<p class="sm mut">The two sides see what each said and the reasons. Everyone else sees that the deal was disputed, who ruled, and the outcome.</p>
 <p class="sm li" style="padding-bottom: 0">One of the two sides? <a href="/sign-in">Sign in</a> to read them.</p>
 </section>
+{% endif %}
 
 <section class="card stack-s">
 <h2 class="h2">On the record</h2>
-<p class="sm"><a href="/deals/0415">Deal 0415, start to finish</a></p>
-<p class="sm"><a href="/adjudicators">Bench&rsquo;s record: 8 cases ruled</a></p>
+<p class="sm"><a href="/deals/{{ n }}">Deal {{ n }}, start to finish</a></p>
+<p class="sm"><a href="/adjudicators">{{ ruled_by.name }}&rsquo;s record</a></p>
 </section>
 
 </aside>

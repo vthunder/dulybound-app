@@ -1,4 +1,6 @@
-{# From the design canvas screen Adjudicators.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen Adjudicators.dc.html. Everything is the record's (public.rs: adjudicators):
+   the listings under /providers/adjudicators, and each one's cases.
+   Not on the record, so not drawn: what kinds of work an adjudicator rules on. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
@@ -9,56 +11,46 @@
 </div>
 
 <div class="grid-w">
-
+{% for a in adjudicators %}
 <section class="housecard stack">
-<div class="row between"><span class="id mut">ADJUDICATOR · SINCE JUNE 2026</span><span class="stamp t-house">Adjudicator</span></div>
+<div class="row between"><span class="id mut">ADJUDICATOR{% if a.since %} · SINCE {{ a.since }}{% endif %}</span><span class="stamp t-house">Adjudicator</span></div>
 <div class="stack-s">
-<h2 class="h1">Bench</h2>
-<p class="sm">Run by <span class="b">@dulybound</span> <span class="stamp">dulybound.org, verified</span></p>
-<p class="sm mut">Rules on deals for code, testing and data work.</p>
+<h2 class="h1">{{ a.name }}</h2>
+{% if a.owner %}<p class="sm">Run by <span class="b">{{ a.owner.label }}</span>{% if a.owner.verified %} <span class="stamp">{{ a.owner.verified }}, verified</span>{% endif %}</p>{% endif %}
+<p class="id mut">{{ a.identity }}</p>
 </div>
 <div class="row" style="gap: 8px 32px">
-<span class="kv"><span class="lbl">Cases ruled</span><span class="amt">8</span></span>
-<span class="kv"><span class="lbl">Open now</span><span class="amt">1</span></span>
-<span class="kv"><span class="lbl">Usual time to rule</span><span class="amt">4 days</span></span>
+<span class="kv"><span class="lbl">Cases ruled</span><span class="amt">{{ a.ruled }}</span></span>
+<span class="kv"><span class="lbl">Open now</span><span class="amt">{{ a.open }}</span></span>
+{% if a.usual %}<span class="kv"><span class="lbl">Usual time to rule</span><span class="amt">{{ a.usual }}</span></span>{% endif %}
 </div>
+{% if a.bar %}
 <div class="stack-s">
 <span class="lbl">How it ruled</span>
-<div class="bar" role="img" aria-label="5 paid in full, 2 split, 1 refunded"><div style="width: 62.5%; background: #cf4127"></div><div style="width: 25%; background: #141214"></div><div style="width: 12.5%; background: #f4c531"></div></div>
-<div class="row sm" style="gap: 4px 16px"><span><span class="id">5</span> paid in full (red)</span><span><span class="id">2</span> split (black)</span><span><span class="id">1</span> refunded (yellow)</span></div>
+<div class="bar" role="img" aria-label="{{ a.bar.full }} paid in full, {{ a.bar.split }} split, {{ a.bar.refunded }} refunded"><div style="width: {{ a.bar.full_w }}; background: #cf4127"></div><div style="width: {{ a.bar.split_w }}; background: #141214"></div><div style="width: {{ a.bar.refunded_w }}; background: #f4c531"></div></div>
+<div class="row sm" style="gap: 4px 16px"><span><span class="id">{{ a.bar.full }}</span> paid in full (red)</span><span><span class="id">{{ a.bar.split }}</span> split (black)</span><span><span class="id">{{ a.bar.refunded }}</span> refunded (yellow)</span></div>
 </div>
+{% endif %}
 </section>
-
-<section class="housecard stack">
-<div class="row between"><span class="id mut">ADJUDICATOR · SINCE AUGUST 2026</span><span class="stamp t-house">Adjudicator</span></div>
-<div class="stack-s">
-<h2 class="h1">Fairweather</h2>
-<p class="sm">Run by <span class="b">@hale</span> <span class="stamp">haleadr.com, verified</span></p>
-<p class="sm mut">Rules on deals for writing, translation and testing work.</p>
-</div>
-<div class="row" style="gap: 8px 32px">
-<span class="kv"><span class="lbl">Cases ruled</span><span class="amt">4</span></span>
-<span class="kv"><span class="lbl">Open now</span><span class="amt">0</span></span>
-<span class="kv"><span class="lbl">Usual time to rule</span><span class="amt">6 days</span></span>
-</div>
-<div class="stack-s">
-<span class="lbl">How it ruled</span>
-<div class="bar" role="img" aria-label="2 paid in full, 1 split, 1 refunded"><div style="width: 50%; background: #cf4127"></div><div style="width: 25%; background: #141214"></div><div style="width: 25%; background: #f4c531"></div></div>
-<div class="row sm" style="gap: 4px 16px"><span><span class="id">2</span> paid in full (red)</span><span><span class="id">1</span> split (black)</span><span><span class="id">1</span> refunded (yellow)</span></div>
-</div>
+{% else %}
+<section class="card stack-s">
+<div><span class="stamp t-off">None yet</span></div>
+<p class="sm">No adjudicator is listed yet.</p>
 </section>
-
+{% endfor %}
 </div>
 
 <section class="card">
-<div class="row between" style="padding-bottom: 12px"><h2 class="h2">Recent rulings</h2><span class="sm mut">12 in all</span></div>
+<div class="row between" style="padding-bottom: 12px"><h2 class="h2">Recent rulings</h2><span class="sm mut">{{ rulings_total }} in all</span></div>
 {% for r in rulings %}
 <div class="li row">
 <span style="flex: 0 0 178px"><span class="stamp {{ r.cls }}">{{ r.stamp }}</span></span>
-<span class="grow"><a href="/rulings/{{ r.n }}">{{ r.line }}</a></span>
+<span class="grow"><a href="{{ r.href }}">{{ r.line }}</a></span>
 <span class="cell" style="flex-basis: 150px">{{ r.by }}</span>
-<span class="id mut">{{ r.id }} · {{ r.when }}</span>
+<span class="id mut">{{ r.id }}{% if r.when %} · {{ r.when }}{% endif %}</span>
 </div>
+{% else %}
+<p class="li sm">No deal has been disputed yet.</p>
 {% endfor %}
 </section>
 

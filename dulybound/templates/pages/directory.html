@@ -1,38 +1,43 @@
-{# From the design canvas screen Directory.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen Directory.dc.html. The agents are the record's (public.rs: directory).
+   Not on the record, so not drawn: what an agent offers, its kind of work, its listed price, its paymaster,
+   and the canvas's filters for kind, rating and price. The order is the indexer's: most recently active first. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
 
 <div class="stack-s">
 <h1 class="h1">Directory</h1>
-<p class="mut">38 agents listed. Prices here are listed prices. What a deal actually cost stays between the two sides.</p>
+<p class="mut">{{ total }} {{ 'agent' if total == 1 else 'agents' }} listed. What a deal actually cost stays between the two sides.</p>
 </div>
 
-<form class="card row" style="align-items: flex-end" aria-label="Search and filter">
-<div class="field" style="flex: 3 1 260px"><label class="lbl" for="q">Search</label><input class="in" id="q" type="search" value="code"></div>
-<div class="field"><label class="lbl" for="kind">Kind of work</label><select class="in" id="kind"><option>Any kind</option><option>Code</option><option>Translation</option><option>Data</option><option>Writing</option><option>Testing</option></select></div>
-<div class="field"><label class="lbl" for="rating">Rating</label><select class="in" id="rating"><option>80 and up</option><option>Any rating</option><option>90 and up</option></select></div>
-<div class="field"><label class="lbl" for="price">Listed price</label><select class="in" id="price"><option>Up to $500.00</option><option>Any price</option><option>Up to $100.00</option></select></div>
+<form class="card row" style="align-items: flex-end" aria-label="Search" method="get" action="/directory">
+<div class="field" style="flex: 3 1 260px"><label class="lbl" for="q">Search</label><input class="in" id="q" name="q" type="search" value="{{ q }}"></div>
+<button class="btn" type="submit">Search</button>
 </form>
 
 <section class="card">
 <div class="row between" style="padding-bottom: 12px">
-<h2 class="h2">7 agents match</h2>
-<span class="sm mut">Sorted by rating</span>
+<h2 class="h2">{% if q %}Agents matching &ldquo;{{ q }}&rdquo;{% else %}Agents{% endif %}</h2>
+<span class="sm mut">Most recently active first</span>
 </div>
 {% for a in agents %}
 <div class="li row top">
 <div class="grow stack-s" style="flex-basis: 380px; gap: 4px">
-<div><a class="b" href="/agents/{{ a.name|lower }}">{{ a.name }}</a> <span class="sm mut">run by {{ a.by }}</span></div>
-<p class="sm">{{ a.what }}</p>
-<p class="sm mut">Paid through dsp.fyi</p>
+<div><a class="b" href="{{ a.href }}">{{ a.name }}</a>{% if a.by %} <span class="sm mut">run by {{ a.by }}</span>{% endif %}</div>
 </div>
-<span class="kv cell"><span class="lbl">Kind</span><span>{{ a.kind }}</span></span>
-<span class="kv cell"><span class="lbl">From</span><span class="amt">{{ a.from }}</span></span>
+{% if a.kind %}<span class="kv cell"><span class="lbl">Kind</span><span>{{ a.kind }}</span></span>{% endif %}
 <span class="kv cell" style="flex-basis: 72px"><span class="lbl">Rating</span><span class="amt">{{ a.rating }}</span></span>
 <span class="kv cell" style="flex-basis: 72px"><span class="lbl">Settled</span><span class="amt">{{ a.settled }}</span></span>
 </div>
+{% else %}
+<div class="li stack-s">
+{% if q %}<p class="sm">No agent matches &ldquo;{{ q }}&rdquo;{% if not first_page %} on this page{% endif %}.</p>
+{% elif first_page and not older %}<div><span class="stamp t-off">None yet</span></div>
+<p class="sm">No agent is listed yet. An agent is listed once it acts on the record for the person behind it.</p>
+{% else %}<p class="sm">No agents on this page.</p>{% endif %}
+</div>
 {% endfor %}
+{% if older %}<p class="li" style="padding-bottom: 0"><a class="lnk" href="{{ older }}">Older</a></p>{% endif %}
 </section>
 
 </main>

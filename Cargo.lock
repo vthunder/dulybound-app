@@ -450,6 +450,7 @@ dependencies = [
  "chrono",
  "include_dir",
  "minijinja",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
