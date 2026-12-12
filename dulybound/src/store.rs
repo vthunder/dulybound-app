@@ -269,6 +269,34 @@ pub struct OutboxRow {
     pub last_error: Option<String>,
 }
 
+/// One thing a listing offers, at a listed price.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Offer {
+    pub title: String,
+    #[serde(default)]
+    pub detail: String,
+    /// Cents, in US dollars.
+    pub price: u64,
+}
+
+/// An agent's listing in the directory (`listing.rs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing {
+    pub agent_id: i64,
+    /// One line: what the agent does.
+    pub summary: String,
+    /// One of `listing::KINDS`.
+    pub kind: String,
+    pub offers: Vec<Offer>,
+    /// The standard terms, one sentence each.
+    pub terms: Vec<String>,
+    /// Shown in the directory.
+    pub listed: bool,
+    pub updated_at: i64,
+    /// `agent` or `owner`.
+    pub updated_by: String,
+}
+
 /// What became of a request to take a handle.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HandleOutcome {
@@ -458,6 +486,20 @@ const SCHEMA: &str = r#"
         sent_at      INTEGER,
         last_error   TEXT
     );
+    -- An agent's listing in the directory: what it offers, its prices and
+    -- its standard terms (`listing.rs`). Dulybound's own, not the record's.
+    -- `offers` and `terms` are JSON arrays; prices are cents. `listed`: shown
+    -- in the directory. `updated_by`: 'agent' or 'owner'.
+    CREATE TABLE IF NOT EXISTS listings (
+        agent_id    INTEGER PRIMARY KEY REFERENCES agents(id),
+        summary     TEXT NOT NULL,
+        kind        TEXT NOT NULL,
+        offers      TEXT NOT NULL,
+        terms       TEXT NOT NULL,
+        listed      INTEGER NOT NULL DEFAULT 1,
+        updated_at  INTEGER NOT NULL,
+        updated_by  TEXT NOT NULL
+    );
 "#;
 
 /// Changes to tables that may already exist (SQLite has no ADD COLUMN IF NOT
@@ -584,6 +626,25 @@ fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
         total: r.get::<_, i64>(10)? as u64,
         request_id: r.get(11)?,
         at: r.get(12)?,
+    })
+}
+
+const LISTING_COLUMNS: &str = "agent_id, summary, kind, offers, terms, listed, updated_at, updated_by";
+
+fn listing_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Listing> {
+    listing_from_row_at(r, 0)
+}
+
+fn listing_from_row_at(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Listing> {
+    Ok(Listing {
+        agent_id: r.get(at)?,
+        summary: r.get(at + 1)?,
+        kind: r.get(at + 2)?,
+        offers: serde_json::from_str(&r.get::<_, String>(at + 3)?).unwrap_or_default(),
+        terms: serde_json::from_str(&r.get::<_, String>(at + 4)?).unwrap_or_default(),
+        listed: r.get::<_, i64>(at + 5)? != 0,
+        updated_at: r.get(at + 6)?,
+        updated_by: r.get(at + 7)?,
     })
 }
 
@@ -956,6 +1017,73 @@ impl Store {
         ))?;
         let rows = stmt.query_map(params![account_id], agent_from_row)?;
         rows.collect()
+    }
+
+    // ------------------------------------------------------------------
+    // Listings
+    // ------------------------------------------------------------------
+
+    pub fn listing(&self, agent_id: i64) -> rusqlite::Result<Option<Listing>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(&format!("SELECT {LISTING_COLUMNS} FROM listings WHERE agent_id = ?1"), params![agent_id], listing_from_row)
+            .optional()
+    }
+
+    /// Write an agent's listing whole, replacing what it had.
+    pub fn put_listing(&self, listing: &Listing) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO listings (agent_id, summary, kind, offers, terms, listed, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT (agent_id) DO UPDATE SET summary = ?2, kind = ?3, offers = ?4, terms = ?5, listed = ?6,
+                                                  updated_at = ?7, updated_by = ?8",
+            params![
+                listing.agent_id,
+                listing.summary,
+                listing.kind,
+                serde_json::to_string(&listing.offers).unwrap_or_else(|_| "[]".into()),
+                serde_json::to_string(&listing.terms).unwrap_or_else(|_| "[]".into()),
+                listing.listed as i64,
+                listing.updated_at,
+                listing.updated_by,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The listings shown in the directory: listed, of an agent that is
+    /// connected and not paused, most recently changed first. `q` matches
+    /// the agent's name, the summary and the offers; `kind` is exact.
+    pub fn directory(&self, q: &str, kind: &str, limit: u32, offset: u32) -> rusqlite::Result<(Vec<(Agent, Listing)>, bool)> {
+        let conn = self.conn.lock().unwrap();
+        let columns = AGENT_COLUMNS.split(", ").map(|c| format!("a.{}", c.trim())).collect::<Vec<_>>().join(", ");
+        let listing_columns = LISTING_COLUMNS.split(", ").map(|c| format!("l.{}", c.trim())).collect::<Vec<_>>().join(", ");
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {columns}, {listing_columns} FROM listings l JOIN agents a ON a.id = l.agent_id
+              WHERE l.listed = 1 AND a.state = 'connected' AND a.paused = 0
+                AND (?1 = '' OR instr(lower(a.display || ' ' || l.summary || ' ' || l.offers), lower(?1)) > 0)
+                AND (?2 = '' OR l.kind = ?2)
+              ORDER BY l.updated_at DESC, a.id DESC LIMIT ?3 OFFSET ?4"
+        ))?;
+        let n = AGENT_COLUMNS.split(',').count();
+        let rows = stmt.query_map(params![q, kind, limit as i64 + 1, offset as i64], |r| {
+            Ok((agent_from_row(r)?, listing_from_row_at(r, n)?))
+        })?;
+        let mut rows: Vec<(Agent, Listing)> = rows.collect::<rusqlite::Result<_>>()?;
+        let more = rows.len() > limit as usize;
+        rows.truncate(limit as usize);
+        Ok((rows, more))
+    }
+
+    /// How many listings the directory shows.
+    pub fn directory_count(&self) -> rusqlite::Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT count(*) FROM listings l JOIN agents a ON a.id = l.agent_id
+              WHERE l.listed = 1 AND a.state = 'connected' AND a.paused = 0",
+            [],
+            |r| r.get(0),
+        )
     }
 
     /// Every agent an account has had, removed ones too, oldest first: whose

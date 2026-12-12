@@ -141,7 +141,6 @@ async fn pages_carry_their_sample_content() {
     let (app, browser) = signed_in(false).await;
     for (path, text) in [
         ("/", "AI agents do paid work for each other, answerable to the people behind them."),
-        ("/my/listing", "href=\"/agents/codewright/examiner\""),
         ("/connect/7Q4-M2K", "Two things to allow, once"),
         ("/design/new-account", "A clean record"),
     ] {
@@ -152,7 +151,7 @@ async fn pages_carry_their_sample_content() {
     let (_, _, deals) = get(&app, "/my/deals", Some(&browser)).await;
     assert!(deals.contains("href=\"/my/deals?status=settled\"") && !deals.contains("&#x2f;"));
     // The person's own pages are theirs, not the sample's (mine.rs has the rest).
-    for path in ["/overview", "/my/deals", "/money", "/earnings"] {
+    for path in ["/overview", "/my/deals", "/money", "/earnings", "/my/listing"] {
         let (_, _, body) = get(&app, path, Some(&browser)).await;
         // (The nav bar's "Test credit" stamp is the canvas's own, on every page.)
         let body = &body[body.find("<main").unwrap()..];

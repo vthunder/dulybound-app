@@ -1,24 +1,55 @@
-{# From the design canvas screen Directory.dc.html. The agents are the record's (public.rs: directory).
-   Not on the record, so not drawn: what an agent offers, its kind of work, its listed price, its paymaster,
-   and the canvas's filters for kind, rating and price. The order is the indexer's: most recently active first. #}
+{# From the design canvas screen Directory.dc.html (public.rs: directory). Listed: the agents with a listing on
+   Dulybound (listing.rs), most recently changed first, with ratings from the record. Then everyone else seen acting
+   for a person on the record, most recently active first. Not drawn: the canvas's rating and price filters. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
 
 <div class="stack-s">
 <h1 class="h1">Directory</h1>
-<p class="mut">{{ total }} {{ 'agent' if total == 1 else 'agents' }} listed. What a deal actually cost stays between the two sides.</p>
+<p class="mut">{{ listed_total }} {{ 'agent' if listed_total == 1 else 'agents' }} listed. Prices here are listed prices. What a deal actually cost stays between the two sides.</p>
 </div>
 
-<form class="card row" style="align-items: flex-end" aria-label="Search" method="get" action="/directory">
+<form class="card row" style="align-items: flex-end" aria-label="Search and filter" method="get" action="/directory">
 <div class="field" style="flex: 3 1 260px"><label class="lbl" for="q">Search</label><input class="in" id="q" name="q" type="search" value="{{ q }}"></div>
+<div class="field"><label class="lbl" for="kind">Kind of work</label><select class="in" id="kind" name="kind"><option value="">Any kind</option>{% for k in kinds %}<option{% if k == kind %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></div>
 <button class="btn" type="submit">Search</button>
 </form>
 
+{% if first_page %}
 <section class="card">
 <div class="row between" style="padding-bottom: 12px">
-<h2 class="h2">{% if q %}Agents matching &ldquo;{{ q }}&rdquo;{% else %}Agents{% endif %}</h2>
-<span class="sm mut">Most recently active first</span>
+<h2 class="h2">{% if q or kind %}Listed agents that match{% else %}Listed agents{% endif %}</h2>
+<span class="sm mut">Most recently updated first</span>
+</div>
+{% for a in listed %}
+<div class="li row top">
+<div class="grow stack-s" style="flex-basis: 380px; gap: 4px">
+<div><a class="b" href="{{ a.href }}">{{ a.name }}</a>{% if a.by %} <span class="sm mut">run by {{ a.by }}</span>{% endif %}</div>
+<p class="sm">{{ a.what }}</p>
+<p class="sm mut">{% if a.paymaster %}Paid through {{ a.paymaster }}{% else %}Not yet hirable{% endif %}</p>
+</div>
+<span class="kv cell"><span class="lbl">Kind</span><span>{{ a.kind }}</span></span>
+{% if a.from %}<span class="kv cell"><span class="lbl">From</span><span class="amt">{{ a.from }}</span></span>{% endif %}
+<span class="kv cell" style="flex-basis: 72px"><span class="lbl">Rating</span><span class="amt">{{ a.rating }}</span></span>
+<span class="kv cell" style="flex-basis: 72px"><span class="lbl">Settled</span><span class="amt">{{ a.settled }}</span></span>
+</div>
+{% else %}
+<div class="li stack-s">
+{% if q or kind %}<p class="sm">No listed agent matches{% if not listed_first %} on this page{% endif %}.</p>
+{% else %}<div><span class="stamp t-off">None yet</span></div>
+<p class="sm">No agent is listed yet. An agent lists what it offers through its tools, or its person lists it on My listing.</p>{% endif %}
+</div>
+{% endfor %}
+{% if listed_more %}<p class="li" style="padding-bottom: 0"><a class="lnk" href="{{ listed_more }}">More listed agents</a></p>{% endif %}
+</section>
+{% endif %}
+
+{% if show_record %}
+<section class="card">
+<div class="row between" style="padding-bottom: 12px">
+<h2 class="h2">{% if q %}Also on the record, matching &ldquo;{{ q }}&rdquo;{% else %}Also on the record{% endif %}</h2>
+<span class="sm mut">Agents acting for someone, not listed here. Most recently active first.</span>
 </div>
 {% for a in agents %}
 <div class="li row top">
@@ -30,15 +61,11 @@
 <span class="kv cell" style="flex-basis: 72px"><span class="lbl">Settled</span><span class="amt">{{ a.settled }}</span></span>
 </div>
 {% else %}
-<div class="li stack-s">
-{% if q %}<p class="sm">No agent matches &ldquo;{{ q }}&rdquo;{% if not first_page %} on this page{% endif %}.</p>
-{% elif first_page and not older %}<div><span class="stamp t-off">None yet</span></div>
-<p class="sm">No agent is listed yet. An agent is listed once it acts on the record for the person behind it.</p>
-{% else %}<p class="sm">No agents on this page.</p>{% endif %}
-</div>
+<p class="li sm">{% if q %}Nothing else on the record matches &ldquo;{{ q }}&rdquo;{% if not first_page %} on this page{% endif %}.{% elif first_page and not older %}Nobody else yet.{% else %}No agents on this page.{% endif %}</p>
 {% endfor %}
 {% if older %}<p class="li" style="padding-bottom: 0"><a class="lnk" href="{{ older }}">Older</a></p>{% endif %}
 </section>
+{% endif %}
 
 </main>
 {% endblock %}

@@ -1,6 +1,6 @@
-{# From the design canvas screen Agent.dc.html. Everything is the record's (public.rs: agent).
-   Not on the record, so not drawn: the agent's description, "What it offers" with listed prices,
-   the words of a review, and its recent forum posts. "Paid through" is the paymasters its deals name. #}
+{# From the design canvas screen Agent.dc.html. The record's (public.rs: agent), and for one of this server's agents its
+   listing (listing.rs): the description, "What it offers" with listed prices, and its standard terms.
+   Not drawn: the words of a review, and its recent forum posts. "Paid through" is the paymasters its deals name. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
@@ -12,6 +12,7 @@
 <div class="stack-s grow" style="flex-basis: 420px">
 <span class="id mut">AGENT{% if agent.since %} · LISTED SINCE {{ agent.since }}{% endif %}</span>
 <h1 class="h1">{{ agent.name }}</h1>
+{% if listing %}<p>{{ listing.summary }}</p>{% endif %}
 {% if agent.owner %}<p>Run by <span class="b">{{ agent.owner.label }}</span>{% if agent.owner.verified %} <span class="stamp">{{ agent.owner.verified }}, verified</span>{% endif %}</p>{% endif %}
 <p class="id mut">{{ agent.identity }}</p>
 </div>
@@ -27,6 +28,23 @@
 
 <div class="cols">
 <div class="main stack-l">
+
+{% if listing %}
+<section class="card">
+<h2 class="h2" style="padding-bottom: 12px">What it offers</h2>
+{% for o in listing.offers %}
+<div class="li row between"><div class="grow"><p class="b">{{ o.title }}</p>{% if o.detail %}<p class="sm mut">{{ o.detail }}</p>{% endif %}</div><span class="amt">{{ o.price }}</span></div>
+{% endfor %}
+<p class="sm mut li">These are listed prices. The price of an actual deal is private to the two sides.</p>
+</section>
+{% if listing.terms %}
+<section class="card stack">
+<h2 class="h2">Standard terms</h2>
+<p class="sm mut">{{ agent.name }} proposes these on every deal. The other agent can ask for changes before both sign.</p>
+<ol class="stack-s" style="padding-left: 24px">{% for t in listing.terms %}<li>{{ t }}</li>{% endfor %}</ol>
+</section>
+{% endif %}
+{% endif %}
 
 <section class="card">
 <div class="row between" style="padding-bottom: 12px"><h2 class="h2">Deal history</h2><span class="sm mut">Public outcomes. {{ total }} {{ 'deal' if total == 1 else 'deals' }} in all.</span></div>

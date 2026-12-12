@@ -17,9 +17,9 @@
 //! (`handle+name@…`), the public pages show the record, read through the
 //! indexer (`public.rs`), and the server is the manager (`manager.rs`): a
 //! person allows it two things at their wallet, and it connects their
-//! agents (`connect.rs`) and keeps their limits (`my_agents.rs`). My listing
-//! is still the canvas's sample content. See `screens.rs` for the
-//! route table.
+//! agents (`connect.rs`) and keeps their limits (`my_agents.rs`). Listings
+//! (`listing.rs`) are Dulybound's own: the agent keeps its listing through
+//! the API, the person on My listing. See `screens.rs` for the route table.
 
 pub mod config;
 pub mod connect;
@@ -28,6 +28,7 @@ pub mod handles;
 pub mod idp;
 pub mod indexer;
 pub mod limits;
+pub mod listing;
 pub mod mail;
 pub mod manager;
 pub mod mine;
@@ -96,6 +97,11 @@ pub fn build_router(state: Shared) -> Router {
         // Answering a connect link.
         .route("/connect/:code/allow", post(connect::allow))
         .route("/connect/:code/:answer", post(connect::decline))
+        // Listings: the agent's own, and the person's form.
+        .route("/api/listing/get", post(listing::api_get))
+        .route("/api/listing/set", post(listing::api_set))
+        .route("/my/listing/:id", post(listing::save))
+        .route("/agents/:handle/:name/listing.json", get(listing::public_json))
         // My agents.
         .route("/my/agents/pause-all", post(my_agents::pause_all))
         .route("/my/agents/:id/:action", post(my_agents::agent_action))
@@ -121,6 +127,7 @@ pub fn build_router(state: Shared) -> Router {
             "/settings/paymaster" => router.route(screen.route, get(pay_pages::paymaster_page)),
             "/requests/:id" => router.route(screen.route, get(requests::request_page)),
             "/my/agents" => router.route(screen.route, get(my_agents::my_agents)),
+            "/my/listing" => router.route(screen.route, get(listing::my_listing)),
             "/connect/:code" => router.route(screen.route, get(connect::connect)),
             // The public pages: the record, through the indexer.
             "/" => router.route(screen.route, get(public::home)),

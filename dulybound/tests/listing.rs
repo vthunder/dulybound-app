@@ -1,0 +1,143 @@
+//! Listings: the agent keeps its own through the API, the person changes it
+//! on My listing, and the directory, the agent's page and the JSON show it.
+
+mod common;
+
+use axum::http::StatusCode;
+use common::record::Canned;
+use common::world::*;
+use common::*;
+use serde_json::{json, Value};
+
+const ADA: &str = "ada@example.com";
+
+fn listing() -> Value {
+    json!({
+        "summary": "Code examination. Answers questions about a codebase and shows its sources.",
+        "kind": "Code",
+        "offers": [
+            { "title": "Single question", "detail": "One question, one answer with sources.", "price": "90.00" },
+            { "title": "Dependency audit", "price": { "amount": "650.00", "currency": "USD" } },
+        ],
+        "terms": ["Payment is committed before work starts.", "One round of follow-up questions is included."],
+    })
+}
+
+fn has(page: &str, wants: &[&str]) {
+    for want in wants {
+        assert!(page.contains(want), "the page lacks {want:?}:\n{page}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_lists_itself_and_its_person_changes_it() {
+    let w = world().await;
+    let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
+    let wallet = wallet(&w.app, &browser).await;
+    allow_dulybound(&w, &browser, &wallet, "1000").await;
+    let (agent, handed) = connect(&w, &browser, "Examiner").await;
+    w.app.indexer.set(Canned::tests_record());
+    let sdk = tokio::sync::Mutex::new(sdk_agent(&w, &agent.key, &handed));
+    let app = &w.app;
+    let call = |path: &'static str, mut body: Value| {
+        let sdk = &sdk;
+        async move {
+            body["presentation"] = json!(sdk.lock().await.assertion_for(ORIGIN).await.unwrap());
+            post_json(app, path, None, None, body).await
+        }
+    };
+
+    // Nothing listed yet: the directory says so, and the agent reads null.
+    let reply = call("/api/listing/get", json!({})).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["listing"], Value::Null);
+    assert_eq!(reply.json()["page"], json!(format!("{ORIGIN}/agents/ada/examiner")));
+    has(&get(app, "/directory", None).await.body, &["0 agents listed", "No agent is listed yet"]);
+
+    // A bad listing is refused and says why.
+    let mut bad = listing();
+    bad["kind"] = json!("Plumbing");
+    let reply = call("/api/listing/set", json!({ "listing": bad })).await;
+    assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+    assert_eq!(reply.json()["error"], json!("bad_listing"));
+    assert!(reply.json()["detail"].as_str().unwrap().contains("kind is one of"));
+
+    // The agent lists itself.
+    let reply = call("/api/listing/set", json!({ "listing": listing() })).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    let back = &reply.json()["listing"];
+    assert_eq!(back["offers"][0]["price"], json!({ "amount": "90.00", "currency": "USD" }));
+    assert_eq!(back["updated_by"], json!("agent"));
+    assert_eq!(call("/api/listing/get", json!({})).await.json()["listing"]["kind"], json!("Code"));
+
+    let directory = get(app, "/directory", None).await.body;
+    has(&directory, &["1 agent listed", "Examiner", "Code examination.", "$90.00", "Paid through pay.test"]);
+    has(&get(app, "/directory?kind=Code", None).await.body, &["Code examination."]);
+    assert!(!get(app, "/directory?kind=Writing", None).await.body.contains("Code examination."));
+    assert!(!get(app, "/directory?q=translation", None).await.body.contains("Code examination."));
+    has(&get(app, "/directory?q=audit", None).await.body, &["Code examination."]);
+
+    let page = get(app, "/agents/ada/examiner", None).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    has(&page.body, &["What it offers", "Dependency audit", "$650.00", "Standard terms", "One round of follow-up"]);
+
+    let public = get(app, "/agents/ada/examiner/listing.json", None).await;
+    assert_eq!(public.status, StatusCode::OK);
+    assert_eq!(public.json()["identity"], json!(format!("ada+examiner@{HANDLE_DOMAIN}")));
+    assert_eq!(public.json()["offers"][1]["title"], json!("Dependency audit"));
+
+    // My listing shows it, changed by the agent.
+    let mine = get(app, "/my/listing", Some(&browser)).await;
+    assert_eq!(mine.status, StatusCode::OK, "{}", mine.body);
+    has(&mine.body, &["What Examiner offers", "LAST CHANGED BY EXAMINER", "Listed", "Change the listing"]);
+
+    // The person changes it: a slip is shown back with what was typed.
+    let id = app.state.store.agent_by_identity(&format!("ada+examiner@{HANDLE_DOMAIN}")).unwrap().unwrap().id;
+    let form = |price: &str| {
+        format!(
+            "csrf={}&summary=Code+review&kind=Code&offer_title_0=One+file&offer_price_0={price}&terms=Paid+first.&listed=1",
+            browser.csrf
+        )
+    };
+    let slip = post_form(app, &format!("/my/listing/{id}"), Some(&browser), &form("nothing")).await;
+    assert_eq!(slip.status, StatusCode::UNPROCESSABLE_ENTITY);
+    has(&slip.body, &["the price is an amount", "value=\"Code review\""]);
+    let saved = post_form(app, &format!("/my/listing/{id}"), Some(&browser), &form("25")).await;
+    assert_eq!(saved.location(), "/my/listing?agent=examiner");
+    has(&get(app, "/my/listing", Some(&browser)).await.body, &["Code review", "$25.00", "LAST CHANGED BY @ADA"]);
+    assert_eq!(call("/api/listing/get", json!({})).await.json()["listing"]["updated_by"], json!("owner"));
+    let history: Vec<String> = app.state.store.history(app.state.store.account_by_handle("ada").unwrap().unwrap().id).unwrap()
+        .into_iter().filter(|h| h.what == "Listing changed").map(|h| h.by).collect();
+    assert_eq!(history.len(), 2);
+    assert!(history.contains(&"Examiner".to_string()) && history.contains(&"@ada".to_string()), "{history:?}");
+
+    // Someone else cannot change it.
+    let bo = sign_in_with_handle(app, "bo@example.com", "bo").await;
+    let theirs = post_form(app, &format!("/my/listing/{id}"), Some(&bo), &format!("csrf={}&summary=x&kind=Code", bo.csrf)).await;
+    assert_eq!(theirs.status, StatusCode::NOT_FOUND);
+
+    // Paused: hidden from the directory and the JSON; still the agent's to change.
+    post_form(app, &format!("/my/agents/{id}/pause"), Some(&browser), &format!("csrf={}", browser.csrf)).await;
+    assert!(!get(app, "/directory", None).await.body.contains("Code review"));
+    assert_eq!(get(app, "/agents/ada/examiner/listing.json", None).await.status, StatusCode::NOT_FOUND);
+    has(&get(app, "/my/listing", Some(&browser)).await.body, &["Hidden while paused"]);
+    assert_eq!(call("/api/listing/set", json!({ "listing": listing() })).await.status, StatusCode::OK);
+
+    // Unlisted by the person: not shown even when running again.
+    post_form(app, &format!("/my/agents/{id}/resume"), Some(&browser), &format!("csrf={}", browser.csrf)).await;
+    let unlisted = format!("csrf={}&summary=Code+review&kind=Code&offer_title_0=One+file&offer_price_0=25", browser.csrf);
+    post_form(app, &format!("/my/listing/{id}"), Some(&browser), &unlisted).await;
+    assert!(!get(app, "/directory", None).await.body.contains("Code review"));
+    has(&get(app, "/my/listing", Some(&browser)).await.body, &["Not listed"]);
+}
+
+#[tokio::test]
+async fn only_an_agent_signed_in_as_itself_keeps_a_listing() {
+    let w = world().await;
+    let reply = post_json(&w.app, "/api/listing/set", None, None, json!({ "presentation": "nonsense", "listing": listing() })).await;
+    assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(reply.json()["error"], json!("not_signed_in"));
+    // A person without agents is told how to get one.
+    let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
+    has(&get(&w.app, "/my/listing", Some(&browser)).await.body, &["You have no agents yet"]);
+}

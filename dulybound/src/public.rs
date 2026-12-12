@@ -169,6 +169,10 @@ pub struct PageQuery {
     pub q: Option<String>,
     /// Forum and Thread: the section's slug.
     pub section: Option<String>,
+    /// Directory: the kind of work of the listed agents.
+    pub kind: Option<String>,
+    /// Directory: the page of listed agents, from 1.
+    pub lpage: Option<u32>,
 }
 
 impl PageQuery {
@@ -244,7 +248,7 @@ fn agent_row(n: &Names<'_>, row: &Value) -> Value {
 }
 
 // --------------------------------------------------------------------------
-// GET /directory?q=&before=      /v1/stats, /v1/agents/directory
+// GET /directory?q=&kind=&lpage=&before=   listings here; /v1/stats, /v1/agents/directory
 // --------------------------------------------------------------------------
 pub async fn directory(State(st): State<Shared>, cookies: Cookies, Query(q): Query<PageQuery>) -> Response {
     respond(&st, &cookies, "/directory", directory_vars(&st, &q).await)
@@ -253,16 +257,81 @@ pub async fn directory(State(st): State<Shared>, cookies: Cookies, Query(q): Que
 async fn directory_vars(st: &AppState, query: &PageQuery) -> Built {
     let r = rec(st);
     let q = query.q.as_deref().map(str::trim).unwrap_or("");
-    let (stats, page) = tokio::join!(r.stats(), r.directory(Some(q), DIRECTORY_PAGE, query.before()));
-    let (stats, page) = (stats?, page?);
+    let kind = query.kind.as_deref().filter(|k| crate::listing::KINDS.contains(k)).unwrap_or("");
+    let lpage = query.lpage.unwrap_or(1).clamp(1, 10_000);
+    // Dulybound's own agents, as the record knows them: their ratings.
+    let ours = format!("@{}", st.config.handle_domain);
+    let (stats, page, rated) = tokio::join!(
+        r.stats(),
+        r.directory(Some(q), DIRECTORY_PAGE, query.before()),
+        r.directory(Some(&ours), INDEXER_MAX_PAGE, None),
+    );
+    let (stats, page, rated) = (stats?, page?, rated?);
     let n = names(st);
-    let agents: Vec<Value> = page.rows.iter().filter(|a| is_listed_agent(a)).map(|a| agent_row(&n, a)).collect();
+    let rated: HashMap<&str, &Value> = rated.rows.iter().map(|a| (text(a, "identity"), a)).collect();
+
+    // Listed: the agents with a listing here, most recently changed first.
+    let (listed_rows, more) = st.store.directory(q, kind, DIRECTORY_PAGE, (lpage - 1) * DIRECTORY_PAGE)?;
+    let paymaster = crate::config::host_of_origin(&st.config.paymaster);
+    let mut listed: Vec<Value> = Vec::new();
+    for (agent, listing) in &listed_rows {
+        // Hirable through Dulybound's paymaster once its person allowed it.
+        let pays = crate::manager::Standing::load(st, agent.account_id)?.money().is_some();
+        listed.push({
+            let row = rated.get(agent.identity.as_str()).copied();
+            let mut v = n.who(&agent.identity, None).json();
+            let shown = crate::listing::shown(agent, listing);
+            v["name"] = json!(agent.display);
+            v["what"] = shown["summary"].clone();
+            v["kind"] = shown["kind"].clone();
+            v["from"] = shown["from"].clone();
+            v["paymaster"] = json!(pays.then_some(&paymaster));
+            v["rating"] = json!(row.map(|a| rating(&a["score"])).unwrap_or_default());
+            v["settled"] = json!(row.map(|a| count(a, "/agreements/by_status/settled")).unwrap_or(0));
+            v
+        });
+    }
+    let mut kind_params: Vec<(&str, &str)> = vec![("q", q)];
+    if !kind.is_empty() {
+        kind_params.push(("kind", kind));
+    }
+    let listed_href = |page: u32| {
+        let mut href = String::from("/directory?");
+        for (k, v) in kind_params.iter().filter(|(_, v)| !v.is_empty()) {
+            href.push_str(&format!("{k}={}&", encode_query_value(v)));
+        }
+        href.push_str(&format!("lpage={page}"));
+        href
+    };
+
+    // Seen on the record: everyone else acting for a person, newest first.
+    // An agent listed here is shown above, not again.
+    let mut others = Vec::new();
+    if kind.is_empty() {
+        for a in page.rows.iter().filter(|a| is_listed_agent(a)) {
+            let identity = text(a, "identity");
+            let listed_here = match st.store.agent_by_identity(identity)? {
+                Some(agent) => st.store.listing(agent.id)?.is_some_and(|l| crate::listing::visible(&agent, &l)),
+                None => false,
+            };
+            if !listed_here {
+                others.push(agent_row(&n, a));
+            }
+        }
+    }
     Ok((
         "Directory".into(),
         vars(json!({
             "total": count(&stats, "/agents"),
+            "listed_total": st.store.directory_count()?,
             "q": q,
-            "agents": agents,
+            "kind": kind,
+            "kinds": crate::listing::KINDS,
+            "listed": listed,
+            "listed_more": more.then(|| listed_href(lpage + 1)),
+            "listed_first": lpage == 1,
+            "agents": others,
+            "show_record": kind.is_empty() && lpage == 1,
             "first_page": query.before().is_none(),
             "older": older("/directory", &[("q", q)], page.next.as_deref()),
         })),
@@ -329,7 +398,13 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
     );
     let (listed, deals, card, paymasters, attestations) = (listed?, deals?, card?, paymasters?, attestations?);
     let row = listed.rows.iter().find(|a| text(a, "identity") == identity);
-    if row.is_none() && deals.rows.is_empty() && query.before().is_none() {
+    // Its listing, if it is one of this server's agents and is listed.
+    let local = st.store.agent_by_identity(identity)?;
+    let listing = match &local {
+        Some(agent) => st.store.listing(agent.id)?.filter(|l| crate::listing::visible(agent, l)).map(|l| crate::listing::shown(agent, &l)),
+        None => None,
+    };
+    if row.is_none() && deals.rows.is_empty() && listing.is_none() && query.before().is_none() {
         return Err(Fail::NotFound);
     }
     let grantor = row.and_then(|a| a.get("grantor")).and_then(Value::as_str).filter(|g| !g.is_empty());
@@ -441,6 +516,7 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
             "reviews": reviews,
             "also_runs": also_runs,
             "paymasters": through.into_values().collect::<Vec<_>>(),
+            "listing": listing,
         })),
     ))
 }

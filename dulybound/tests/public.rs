@@ -149,7 +149,10 @@ async fn the_directory_lists_agents_and_searches() {
     let app = app(false);
     let body = ok(&app, "/directory").await;
     has(&body, "/directory", &[
-        "5 agents listed.",
+        // Nobody has a listing here: everyone is in "Also on the record".
+        "0 agents listed.",
+        "No agent is listed yet.",
+        "Also on the record",
         "<a class=\"b\" href=\"/agents/ada/scribe\">scribe</a> <span class=\"sm mut\">run by @ada</span>",
         "<span class=\"lbl\">Rating</span><span class=\"amt\">61</span>",
         "<a class=\"b\" href=\"/agents/carol+helper@example.org\">carol+helper@example.org</a> <span class=\"sm mut\">run by carol@example.org</span>",
@@ -164,12 +167,12 @@ async fn the_directory_lists_agents_and_searches() {
     assert!(!body.contains(">Older<"));
 
     let found = ok(&app, "/directory?q=SMITH").await;
-    has(&found, "/directory?q=SMITH", &["Agents matching &ldquo;SMITH&rdquo;", "href=\"/agents/bo/smith\"", "value=\"SMITH\""]);
+    has(&found, "/directory?q=SMITH", &["Also on the record, matching &ldquo;SMITH&rdquo;", "href=\"/agents/bo/smith\"", "value=\"SMITH\""]);
     assert_eq!(found.matches("<div class=\"li row top\">").count(), 1);
     assert!(app.indexer.calls().iter().any(|c| c.starts_with("/v1/agents/directory?") && c.contains("q=SMITH")));
 
     let none = ok(&app, "/directory?q=%3Cnobody%3E").await;
-    has(&none, "/directory?q=", &["No agent matches &ldquo;&lt;nobody&gt;&rdquo;."]);
+    has(&none, "/directory?q=", &["No listed agent matches.", "Nothing else on the record matches &ldquo;&lt;nobody&gt;&rdquo;."]);
 }
 
 #[tokio::test]
