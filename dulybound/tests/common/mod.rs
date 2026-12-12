@@ -251,8 +251,14 @@ impl Mailer for CapturingMailer {
 
 /// Stands in for DNSSEC verification. A presentation made by
 /// [`presentation`] verifies when it was made for the audience the server
-/// expects; anything else is refused. The issuer is the address's domain.
-pub struct StubVerifier;
+/// expects; the issuer is the address's domain. Any other presentation is
+/// verified for real (`browserid_rp::Verifier`, its pinned-key path) under the
+/// keys DNSSEC would give: the identity provider's for the handle domain and
+/// the site domain, and each registry the test trusts ([`App::trust`]).
+#[derive(Clone)]
+pub struct StubVerifier {
+    pub keys: Arc<Mutex<Vec<(String, browserid_core::PublicKey)>>>,
+}
 
 impl PresentationVerifier for StubVerifier {
     fn verify<'a>(&'a self, presentation: &'a str, audience: &'a str) -> VerifyFuture<'a> {
@@ -262,8 +268,22 @@ impl PresentationVerifier for StubVerifier {
                 (Some("stub"), Some(address), Some(made_for), None) if made_for == audience => Ok(Verified {
                     address: address.to_string(),
                     issuer: address.rsplit('@').next().unwrap_or("").to_lowercase(),
+                    grantee: address.to_string(),
+                    scopes: Vec::new(),
+                    manager: None,
                 }),
-                _ => Err("stub: not a presentation for this audience".to_string()),
+                (Some("stub"), ..) => Err("stub: not a presentation for this audience".to_string()),
+                _ => {
+                    let mut verifier = browserid_rp::Verifier::new(audience).without_status_checks();
+                    for (domain, key) in self.keys.lock().unwrap().iter() {
+                        verifier = match domain.contains(':') || domain.parse::<std::net::IpAddr>().is_ok() {
+                            // A registry, named by its host.
+                            true => verifier.trust_issuer(domain.clone(), key.clone()),
+                            false => verifier.trust_primary(domain.clone(), key.clone()),
+                        };
+                    }
+                    verifier.verify(presentation).map(Into::into).map_err(|e| format!("presentation invalid: {e:?}"))
+                }
             }
         })
     }
@@ -281,6 +301,7 @@ pub struct App {
     pub indexer: record::FakeIndexer,
     pub paymaster: FakePaymaster,
     pub mailer: CapturingMailer,
+    pub verifier: StubVerifier,
     /// Seconds added to the real time on the app's clock.
     pub clock_offset: Arc<AtomicI64>,
 }
@@ -289,6 +310,11 @@ impl App {
     /// Move the app's clock on by `secs`.
     pub fn advance(&self, secs: i64) {
         self.clock_offset.fetch_add(secs, Ordering::SeqCst);
+    }
+
+    /// Trust `key` as the registry at `host`, as DNSSEC would.
+    pub fn trust(&self, host: &str, key: browserid_core::PublicKey) {
+        self.verifier.keys.lock().unwrap().push((host.to_string(), key));
     }
 
     /// Set the app's clock to `at` (seconds).
@@ -348,6 +374,11 @@ pub fn app_with_config(config: Config, store: Store, canned: record::Canned) -> 
     let keypair = KeyPair::generate();
     paymaster.state.lock().unwrap().idp_key = Some(keypair.public_key());
     let mailer = CapturingMailer::default();
+    // One key issues for the handle domain and for the site's (the manager's).
+    let site_domain = config.origin.split("://").last().unwrap_or_default().to_string();
+    let verifier = StubVerifier {
+        keys: Arc::new(Mutex::new(vec![(config.handle_domain.clone(), keypair.public_key()), (site_domain, keypair.public_key())])),
+    };
     let clock_offset = Arc::new(AtomicI64::new(0));
     let offset = clock_offset.clone();
     let state: Shared = Arc::new(
@@ -356,7 +387,7 @@ pub fn app_with_config(config: Config, store: Store, canned: record::Canned) -> 
             config,
             keypair,
             ManagerKeys::generate(),
-            Box::new(StubVerifier),
+            Box::new(verifier.clone()),
             Box::new(indexer.clone()),
             Box::new(paymaster.clone()),
         )
@@ -364,7 +395,7 @@ pub fn app_with_config(config: Config, store: Store, canned: record::Canned) -> 
         .with_mailer(Box::new(mailer.clone()))
         .with_clock(Arc::new(move || chrono::Utc::now().timestamp() + offset.load(Ordering::SeqCst))),
     );
-    App { router: build_router(state.clone()), state, indexer, paymaster, mailer, clock_offset }
+    App { router: build_router(state.clone()), state, indexer, paymaster, mailer, verifier, clock_offset }
 }
 
 pub struct Reply {

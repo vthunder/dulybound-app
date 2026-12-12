@@ -206,7 +206,10 @@ pub async fn api_poll(State(st): State<Shared>, headers: HeaderMap, Json(req): J
 // --------------------------------------------------------------------------
 // POST /api/agents/credentials  { identity }   with a `Proof` header
 //   -> { identity, owner, manager, idp, access_mint, device_cert, holder,
-//        grants: [{ audience, bundle, expires_at }], limits, paused, refresh }
+//        grants: [{ audience, bundle, expires_at }],
+//        sign_in: { audience, grant, expires_at }, limits, paused, refresh }
+// `sign_in` is the agent's own sign-in here (`manager::sign_in_grant`), for
+// the calls about money.
 // Fresh agent records, for an agent whose 24-hour ones are running out.
 // The proof is by the agent's key, for this address, covering the body.
 // --------------------------------------------------------------------------
@@ -297,6 +300,7 @@ async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<Value, NoCre
         .into_iter()
         .map(|b| json!({ "audience": b.audience, "bundle": b.bundle, "expires_at": b.expires_at }))
         .collect();
+    let (sign_in, sign_in_expires) = manager::sign_in_grant(st, &agent)?;
     let idp = st.config.handle_origin();
     Ok(Ok(json!({
         "identity": agent.identity,
@@ -307,6 +311,7 @@ async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<Value, NoCre
         "device_cert": device_cert,
         "holder": holder,
         "grants": grants,
+        "sign_in": { "audience": st.config.origin, "grant": sign_in, "expires_at": sign_in_expires },
         "kind": agent.kind,
         "limits": limit_strings(&agent.kind, &agent.limits),
         "refresh": credentials_url(st),

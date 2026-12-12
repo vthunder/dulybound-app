@@ -23,7 +23,6 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::{Form, Json};
-use browserid_core::PublicKey;
 use serde_json::{json, Map, Value};
 use tower_cookies::Cookies;
 
@@ -298,7 +297,7 @@ impl Seen {
             "raise_single_deal": d(m.price), "raise_budget": d(self.used + total),
             "answer": r.answer.clone().unwrap_or_default(),
             "committed": committed,
-            "not_committed": r.result.as_ref().filter(|x| x["ok"] != true).and_then(|x| x["message"].as_str()).unwrap_or_default(),
+            "not_committed": r.result.as_ref().filter(|x| x["ok"] != true).and_then(|x| x["detail"].as_str()).unwrap_or_default(),
         })
     }
 }
@@ -525,36 +524,43 @@ pub async fn answer(
 }
 
 // --------------------------------------------------------------------------
-// POST /api/requests/poll  { id }   with a `Proof` header by the agent's key
-//   -> { status: open, expires_at }
+// POST /api/requests/poll  { presentation, id }
+//   -> { status: open, expires_at, interval }
 //    | { status: allowed, commit: { ok, … } | null }
-//    | { status: declined } | { status: expired }
-// `commit` is what committing came to, for a request made at commit; `null`
-// for one made before signing (the agent goes on to sign and commit).
+//    | { status: declined | expired, detail }
+// `presentation`: the agent signed in as itself (`money::agent_call`); only
+// its own requests are found. `commit` is what committing came to, for a
+// request made at commit; `null` for one made before signing (the agent
+// goes on to sign and commit).
 // --------------------------------------------------------------------------
 pub async fn api_poll(State(st): State<Shared>, headers: HeaderMap, body: String) -> Response {
     if let Err(e) = crate::connect::limited(&st, &headers, "request-poll", POLLS_PER_MINUTE) {
         return e.into_response();
     }
+    let (agent, _, req) = match money::agent_call(&st, &body).await {
+        Ok(found) => found,
+        Err(away) => return away,
+    };
+    let Some(id) = req["id"].as_i64() else {
+        return money::Refusal::new(StatusCode::BAD_REQUEST, "bad_request", "agent", "id is the request's number.").response();
+    };
+    let unknown = || money::Refusal::new(StatusCode::NOT_FOUND, "unknown_request", "agent", "This agent has no request of that number.").response();
     let answer: Result<Response, AppError> = async {
-        let req: Value = serde_json::from_str(&body).map_err(|_| AppError::BadRequest("the body is JSON: { id }".into()))?;
-        let id = req["id"].as_i64().ok_or_else(|| AppError::BadRequest("id is the request's number".into()))?;
-        let mut request = st.store.request(id, st.now())?.ok_or(AppError::NotFound)?;
-        let agent = st.store.agent(request.agent_id)?.ok_or(AppError::NotFound)?;
-        let key = PublicKey::parse(&agent.public_key).map_err(|e| AppError::Internal(format!("stored key: {e}")))?;
-        let proof = headers.get("proof").and_then(|v| v.to_str().ok()).unwrap_or_default();
-        if let Err(detail) = crate::proof::verify(proof, &key, "POST", &money::poll_url(&st), &body) {
-            tracing::info!(agent = %agent.identity, "request poll refused: {detail}");
-            return Err(AppError::Forbidden);
-        }
+        let mine = |r: Option<Request>| r.filter(|r| r.agent_id == agent.id);
+        let Some(mut request) = mine(st.store.request(id, st.now())?) else {
+            return Ok(unknown());
+        };
         if request.state == REQUEST_OPEN && request.raising {
             after_ceiling(&st, &request).await?;
-            request = st.store.request(id, st.now())?.ok_or(AppError::NotFound)?;
+            request = match mine(st.store.request(id, st.now())?) {
+                Some(request) => request,
+                None => return Ok(unknown()),
+            };
         }
         let body = match request.state.as_str() {
             REQUEST_OPEN => json!({ "status": "open", "expires_at": request.expires_at, "interval": POLL_INTERVAL_SECS }),
             REQUEST_ALLOWED => json!({ "status": "allowed", "commit": request.result }),
-            state => json!({ "status": state, "message": "No money moved." }),
+            state => json!({ "status": state, "detail": "No money moved." }),
         };
         Ok(Json(body).into_response())
     }

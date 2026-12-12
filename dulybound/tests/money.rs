@@ -12,9 +12,12 @@ mod common;
 
 use std::sync::atomic::Ordering;
 
-use axum::http::{header, Request, StatusCode};
-use browserid_agent::manager::request_proof;
-use browserid_core::KeyPair;
+use axum::http::StatusCode;
+use browserid_agent::manager::RecordRequest;
+use browserid_agent::DeviceAgent;
+use browserid_core::chain::{AgentRegistration, MANAGE_AGENTS};
+use browserid_core::device::{Binding, HolderMatcher, Warrant};
+use browserid_core::StatusRef;
 use common::record::{agreement_id, Canned, Deal};
 use common::world::*;
 use common::*;
@@ -33,6 +36,10 @@ struct Scene {
     browser: Browser,
     wallet: Wallet,
     agent: TestAgent,
+    /// What the agent was handed when it was connected.
+    handed: Value,
+    /// The agent itself (the real SDK): it signs in here as itself.
+    sdk: tokio::sync::Mutex<DeviceAgent>,
     /// The agent's identity.
     identity: String,
     canned: Canned,
@@ -56,7 +63,8 @@ async fn scene(ceiling: &str) -> Scene {
     let mut canned = Canned::tests_record();
     canned.cards.push(card(GLOSSA, GLOSSA_OWNER, 92.0));
     w.app.indexer.set(canned.clone());
-    Scene { w, browser, wallet, agent, identity, canned }
+    let sdk = tokio::sync::Mutex::new(sdk_agent(&w, &agent.key, &handed));
+    Scene { w, browser, wallet, agent, handed, sdk, identity, canned }
 }
 
 impl Scene {
@@ -91,31 +99,35 @@ impl Scene {
         agreement_id(tag)
     }
 
-    /// A call by the agent: the body, and a `Proof` header over it by `key`.
-    async fn call_signed_by(&self, key: &KeyPair, path: &str, body: Value) -> Reply {
-        let body = body.to_string();
-        let proof = request_proof(key, "POST", &format!("{ORIGIN}{path}"), Some(&body));
-        let request = Request::post(path)
-            .header(header::CONTENT_TYPE, "application/json")
-            .header("proof", proof)
-            .body(axum::body::Body::from(body))
-            .unwrap();
-        send(self.app(), request).await
+    /// The agent signed in as itself for this origin: four objects, under
+    /// the `login` grant Dulybound handed it.
+    async fn presentation(&self) -> String {
+        let p = self.sdk.lock().await.assertion_for(ORIGIN).await.unwrap();
+        assert_eq!(p.split('~').count(), 4);
+        p
     }
 
+    /// A call carrying `presentation` in its body.
+    async fn call_as(&self, presentation: &str, path: &str, mut body: Value) -> Reply {
+        body["presentation"] = json!(presentation);
+        post_json(self.app(), path, None, None, body).await
+    }
+
+    /// A call by the agent, signed in as itself.
     async fn call(&self, path: &str, body: Value) -> Reply {
-        self.call_signed_by(&self.agent.key, path, body).await
+        let presentation = self.presentation().await;
+        self.call_as(&presentation, path, body).await
     }
 
     /// Ask before signing a deal with Glossa at this price.
     async fn check(&self, price: &str) -> Value {
-        let reply = self.call("/api/agents/check", json!({ "identity": self.identity, "deal": deal(price) })).await;
+        let reply = self.call("/api/agents/check", json!({ "deal": deal(price) })).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         reply.json()
     }
 
     async fn commit(&self, agreement: &str, price: &str) -> Reply {
-        self.call("/api/commit", json!({ "identity": self.identity, "agreement": agreement, "terms": terms(price) })).await
+        self.call("/api/commit", json!({ "agreement": agreement, "terms": terms(price) })).await
     }
 
     async fn poll(&self, id: i64) -> Value {
@@ -272,45 +284,48 @@ async fn the_paymaster_section_in_each_state() {
 #[tokio::test]
 async fn asking_before_a_deal_gives_every_reason() {
     let mut s = scene("$1,000.00").await;
-    let reason = |answer: &Value| answer["reason"].as_str().unwrap_or_default().to_string();
+    let reason = |answer: &Value| answer["error"].as_str().unwrap_or_default().to_string();
 
     // Inside everything.
     let answer = s.check("100.00").await;
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(answer["deal"]["total"], "107.00");
 
-    // Who is asking: the agent's own key, over the body, for a known agent.
-    let other = KeyPair::generate();
-    let body = json!({ "identity": s.identity, "deal": deal("100.00") });
-    assert_eq!(s.call_signed_by(&other, "/api/agents/check", body.clone()).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(post_json(s.app(), "/api/agents/check", None, None, body).await.status, StatusCode::FORBIDDEN);
-    let unknown = s.call("/api/agents/check", json!({ "identity": "ada+nobody@users.dulybound.test", "deal": deal("100.00") })).await;
-    assert_eq!((unknown.status, unknown.json()["reason"].as_str().unwrap().to_string()), (StatusCode::NOT_FOUND, "unknown_agent".into()));
+    // Who is asking: an agent connected here, signed in as itself for this
+    // origin. Without a presentation, or with one for another origin, nobody;
+    // a person signed in is no agent of Dulybound's.
+    let body = json!({ "deal": deal("100.00") });
+    let none = post_json(s.app(), "/api/agents/check", None, None, body.clone()).await;
+    assert_eq!((none.status, reason(&none.json())), (StatusCode::UNAUTHORIZED, "not_signed_in".into()));
+    let elsewhere = s.call_as(&presentation(ADA, "https://elsewhere.example"), "/api/agents/check", body.clone()).await;
+    assert_eq!((elsewhere.status, reason(&elsewhere.json())), (StatusCode::UNAUTHORIZED, "not_signed_in".into()));
+    let unknown = s.call_as(&presentation(ADA, ORIGIN), "/api/agents/check", body).await;
+    assert_eq!((unknown.status, reason(&unknown.json())), (StatusCode::NOT_FOUND, "unknown_agent".into()));
 
     // The deal itself.
     let mut wrong = deal("100.00");
     wrong["paymaster"] = json!("paymaster@elsewhere.example");
-    let answer = s.call("/api/agents/check", json!({ "identity": s.identity, "deal": wrong })).await.json();
+    let answer = s.call("/api/agents/check", json!({ "deal": wrong })).await.json();
     assert_eq!(reason(&answer), "unsupported_paymaster");
-    assert!(answer["message"].as_str().unwrap().contains("only through Paymaster (paymaster@pay.test)"), "{answer}");
+    assert!(answer["detail"].as_str().unwrap().contains("only through Paymaster (paymaster@pay.test)"), "{answer}");
     let mut euros = deal("100.00");
     euros["price"]["currency"] = json!("EUR");
-    assert_eq!(reason(&s.call("/api/agents/check", json!({ "identity": s.identity, "deal": euros })).await.json()), "unsupported_currency");
+    assert_eq!(reason(&s.call("/api/agents/check", json!({ "deal": euros })).await.json()), "unsupported_currency");
     let mut cheap = deal("100.00");
     cheap["fees"]["paymaster"] = json!("0.50");
-    assert_eq!(reason(&s.call("/api/agents/check", json!({ "identity": s.identity, "deal": cheap })).await.json()), "fee_too_low");
+    assert_eq!(reason(&s.call("/api/agents/check", json!({ "deal": cheap })).await.json()), "fee_too_low");
     let mut priceless = deal("100.00");
     priceless["price"] = json!(null);
-    assert_eq!(reason(&s.call("/api/agents/check", json!({ "identity": s.identity, "deal": priceless })).await.json()), "bad_request");
+    assert_eq!(reason(&s.call("/api/agents/check", json!({ "deal": priceless })).await.json()), "bad_request");
 
     // The other side's rating is below the agent's minimum (80), or unknown to be above it.
     let mut low = deal("100.00");
     low["counterparty"] = json!("carol+cheap@example.org");
     s.canned.cards.push(card("carol+cheap@example.org", "carol@example.org", 61.4));
     s.app().indexer.set(s.canned.clone());
-    let answer = s.call("/api/agents/check", json!({ "identity": s.identity, "deal": low })).await.json();
+    let answer = s.call("/api/agents/check", json!({ "deal": low })).await.json();
     assert_eq!(reason(&answer), "reputation_below_minimum");
-    assert!(answer["message"].as_str().unwrap().contains("is rated 61") && answer["message"].as_str().unwrap().contains("rated 80 or higher"), "{answer}");
+    assert!(answer["detail"].as_str().unwrap().contains("is rated 61") && answer["detail"].as_str().unwrap().contains("rated 80 or higher"), "{answer}");
 
     // The person's account at the paymaster cannot pay.
     s.app().paymaster.set(ADA_ID, false, true);
@@ -331,7 +346,7 @@ async fn asking_before_a_deal_gives_every_reason() {
     assert_eq!(reason(&answer), "over_limit");
     assert_eq!(answer["poll"], format!("{ORIGIN}/api/requests/poll"));
     let asked = answer["asked"].as_i64().expect("a request id");
-    assert!(answer["message"].as_str().unwrap().contains("No money moved"));
+    assert!(answer["detail"].as_str().unwrap().contains("No money moved"));
     // Asked again: the same request, not another.
     assert_eq!(s.check("250.00").await["asked"], asked);
     assert_eq!(s.app().state.store.outbox().unwrap().len(), 1);
@@ -341,7 +356,7 @@ async fn asking_before_a_deal_gives_every_reason() {
     let small = scene("$150.00").await;
     let answer = small.check("180.00").await;
     assert_eq!(reason(&answer), "over_ceiling");
-    assert!(answer["asked"].is_i64() && answer["message"].as_str().unwrap().contains("ceiling"), "{answer}");
+    assert!(answer["asked"].is_i64() && answer["detail"].as_str().unwrap().contains("ceiling"), "{answer}");
 
     // Paused, then cut off: nothing may be done, and nobody is asked.
     let id = s.agent_id();
@@ -382,7 +397,7 @@ async fn over_the_budget_and_without_a_ceiling() {
         })
         .unwrap();
     let answer = s.check("100.00").await;
-    assert_eq!(answer["reason"], "over_budget", "{answer}");
+    assert_eq!(answer["error"], "over_budget", "{answer}");
     let id = answer["asked"].as_i64().unwrap();
     let page = s.page(&format!("/requests/{id}")).await;
     has(
@@ -401,7 +416,7 @@ async fn over_the_budget_and_without_a_ceiling() {
     s.app().state.store.withdraw_grants(account_id, &[PAYMASTER], "here").unwrap();
     s.fresh();
     let answer = s.check("10.00").await;
-    assert_eq!((answer["reason"].clone(), answer["fix"].clone()), (json!("no_ceiling"), json!("owner")), "{answer}");
+    assert_eq!((answer["error"].clone(), answer["fix"].clone()), (json!("no_ceiling"), json!("owner")), "{answer}");
     assert!(answer["asked"].is_null());
 }
 
@@ -455,7 +470,7 @@ async fn a_deal_inside_the_limits_is_committed_once() {
 #[tokio::test]
 async fn an_agent_commits_only_for_its_own_signed_deals() {
     let mut s = scene("$1,000.00").await;
-    let reason = |reply: &Reply| (reply.status, reply.json()["reason"].as_str().unwrap_or_default().to_string());
+    let reason = |reply: &Reply| (reply.status, reply.json()["error"].as_str().unwrap_or_default().to_string());
 
     // Someone else's deal: another agent pays.
     let theirs = s.deal("theirs", ("bo+smith@users.dulybound.test", "bo@users.dulybound.test"), (GLOSSA, GLOSSA_OWNER), true);
@@ -474,13 +489,13 @@ async fn an_agent_commits_only_for_its_own_signed_deals() {
     s.canned.agreements.push(row);
     s.app().indexer.set(s.canned.clone());
     assert_eq!(reason(&s.commit(&agreement_id("elsewhere"), "100.00").await), (StatusCode::BAD_REQUEST, "unsupported_paymaster".into()));
-    // Malformed, and signed by another key.
+    // Malformed, and not signed in for this origin.
     let mine = s.signed("mine");
     assert_eq!(reason(&s.commit("agr_short", "100.00").await), (StatusCode::BAD_REQUEST, "bad_request".into()));
-    let no_hash = s.call("/api/commit", json!({ "identity": s.identity, "agreement": mine, "terms": { "money": money("100.00") } })).await;
+    let no_hash = s.call("/api/commit", json!({ "agreement": mine, "terms": { "money": money("100.00") } })).await;
     assert_eq!(reason(&no_hash), (StatusCode::BAD_REQUEST, "bad_request".into()));
-    let body = json!({ "identity": s.identity, "agreement": mine, "terms": terms("100.00") });
-    assert_eq!(s.call_signed_by(&KeyPair::generate(), "/api/commit", body).await.status, StatusCode::FORBIDDEN);
+    let body = json!({ "agreement": mine, "terms": terms("100.00") });
+    assert_eq!(reason(&s.call_as(&presentation(ADA, "https://elsewhere.example"), "/api/commit", body).await), (StatusCode::UNAUTHORIZED, "not_signed_in".into()));
     // The record cannot be read.
     s.app().indexer.set_down(true);
     assert_eq!(reason(&s.commit(&mine, "100.00").await), (StatusCode::SERVICE_UNAVAILABLE, "record_unavailable".into()));
@@ -495,11 +510,86 @@ async fn an_agent_commits_only_for_its_own_signed_deals() {
     let ben_wallet = wallet(s.app(), &ben).await;
     allow_dulybound(&s.w, &ben, &ben_wallet, "$1,000.00").await;
     let (bens, handed) = connect(&s.w, &ben, "Runner").await;
-    let body = json!({ "identity": handed["identity"], "agreement": mine, "terms": terms("100.00") });
-    let reply = s.call_signed_by(&bens.key, "/api/commit", body).await;
+    let mut runner = sdk_agent(&s.w, &bens.key, &handed);
+    // Naming Ada's agent in the body changes nothing: the caller is who the
+    // presentation says.
+    let body = json!({ "identity": s.identity, "agreement": mine, "terms": terms("100.00") });
+    let reply = s.call_as(&runner.assertion_for(ORIGIN).await.unwrap(), "/api/commit", body).await;
     assert_eq!(reason(&reply), (StatusCode::FORBIDDEN, "not_your_agent".into()));
-    assert!(reply.json()["message"].as_str().unwrap().contains("No money moved"));
+    assert!(reply.json()["detail"].as_str().unwrap().contains("No money moved"));
     assert_eq!(s.app().paymaster.commits_asked(), 0);
+}
+
+#[tokio::test]
+async fn only_the_agent_signed_in_as_itself_is_heard() {
+    let mut s = scene("$1,000.00").await;
+    let mine = s.signed("mine");
+
+    // What it was handed to sign in with: a `login` grant from the manager,
+    // for this origin, bound to its holder.
+    let sign_in = &s.handed["sign_in"];
+    assert_eq!(sign_in["audience"], ORIGIN);
+    let warrant = Warrant::parse(sign_in["grant"].as_str().unwrap().split('~').next().unwrap()).unwrap();
+    let c = warrant.claims();
+    assert_eq!((c.grantor.as_str(), c.grantee.as_str(), c.audience.as_str()), (MANAGER, s.identity.as_str(), ORIGIN));
+    assert_eq!(c.scope_strings(), ["login"]);
+    assert_eq!(sign_in["expires_at"], c.exp);
+
+    // What the verifier reads from the agent's four objects: the agent acts,
+    // and nobody's grant to pass on is behind it.
+    let four = s.presentation().await;
+    let verified = s.app().state.verifier.verify(&four, ORIGIN).await.unwrap();
+    assert_eq!((verified.grantee.as_str(), verified.manager.as_deref()), (s.identity.as_str(), None));
+    assert_eq!(verified.as_itself(), Ok(s.identity.as_str()));
+
+    // A managed agent's seven objects for this origin are its person's
+    // authority, passed on by Dulybound: refused, even carrying `login`.
+    let grant = Warrant::create_v2(
+        ADA_ID,
+        MANAGER,
+        Binding::Holder { matcher: HolderMatcher::new(dulybound::manager::MANAGER_HOLDER).unwrap() },
+        ORIGIN,
+        vec![MANAGE_AGENTS.into(), "login".into()],
+        chrono::Duration::days(1),
+        &s.wallet.config,
+        StatusRef { uri: s.w.fake.status_uri.clone(), idx: 900 },
+    )
+    .unwrap();
+    let mut manager = dulybound::manager::manager_with(&s.app().state, &[]).unwrap();
+    manager.add_grant(grant.encoded(), &s.wallet.config_cert).unwrap();
+    let agent = s.app().state.store.agent(s.agent_id()).unwrap().unwrap();
+    let registration = AgentRegistration::parse(&agent.registration).unwrap();
+    let record = manager
+        .sign_record(RecordRequest {
+            audience: ORIGIN,
+            agent_identity: &s.identity,
+            holder: HolderMatcher::new(agent.holder.as_str()).unwrap(),
+            scopes: vec!["login".into()],
+            registration: &registration,
+            validity: None,
+        })
+        .unwrap();
+    let mut chained = sdk_agent(&s.w, &s.agent.key, &s.handed);
+    chained.add_managed_grant(&manager.bundle_for(ORIGIN, &record, &registration).unwrap()).unwrap();
+    let seven = chained.assertion_for(ORIGIN).await.unwrap();
+    assert_eq!(seven.split('~').count(), 7);
+    let verified = s.app().state.verifier.verify(&seven, ORIGIN).await.expect("the seven objects verify");
+    assert_eq!((verified.grantee.as_str(), verified.manager.as_deref()), (s.identity.as_str(), Some(MANAGER)));
+    for (path, body) in [
+        ("/api/agents/check", json!({ "deal": deal("100.00") })),
+        ("/api/commit", json!({ "agreement": mine, "terms": terms("100.00") })),
+        ("/api/requests/poll", json!({ "id": 1 })),
+    ] {
+        let reply = s.call_as(&seven, path, body).await;
+        assert_eq!((reply.status, reply.json()["error"].clone()), (StatusCode::UNAUTHORIZED, json!("not_signed_in")), "{path}: {}", reply.body);
+    }
+    assert_eq!(s.app().paymaster.commits_asked(), 0);
+
+    // A body that names the agent is not who is asking: the presentation is.
+    let reply = s.call_as(&presentation(ADA, ORIGIN), "/api/commit", json!({ "identity": s.identity, "agreement": mine, "terms": terms("100.00") })).await;
+    assert_eq!((reply.status, reply.json()["error"].clone()), (StatusCode::NOT_FOUND, json!("unknown_agent")));
+    // And with its own four objects it commits.
+    assert_eq!(s.commit(&mine, "100.00").await.json(), json!({ "ok": true, "state": "committed", "repeat": false }));
 }
 
 #[tokio::test]
@@ -524,9 +614,9 @@ async fn each_refusal_of_the_paymaster_has_its_outcome() {
         s.app().paymaster.refuse(Some((status, code)));
         let reply = s.commit(&agreement, "100.00").await;
         let body = reply.json();
-        assert_eq!((reply.status, body["reason"].as_str().unwrap()), (expect_status, expect_reason), "{code}: {body}");
+        assert_eq!((reply.status, body["error"].as_str().unwrap()), (expect_status, expect_reason), "{code}: {body}");
         assert_eq!((body["ok"].clone(), body["fix"].clone(), body["error"].clone()), (json!(false), json!(fix), json!(expect_reason)), "{code}");
-        assert!(body["message"].as_str().unwrap().ends_with("No money moved."), "{code}: {body}");
+        assert!(body["detail"].as_str().unwrap().ends_with("No money moved."), "{code}: {body}");
         assert!(body["asked"].is_null(), "{code}");
     }
     // None of it was kept as committed, and a refusal can be tried again.
@@ -537,7 +627,7 @@ async fn each_refusal_of_the_paymaster_has_its_outcome() {
     s.app().paymaster.refuse(None);
     s.app().paymaster.down.store(true, Ordering::SeqCst);
     let reply = s.commit(&agreement, "100.00").await;
-    assert_eq!((reply.status, reply.json()["reason"].clone()), (StatusCode::SERVICE_UNAVAILABLE, json!("paymaster_unreachable")));
+    assert_eq!((reply.status, reply.json()["error"].clone()), (StatusCode::SERVICE_UNAVAILABLE, json!("paymaster_unreachable")));
     s.app().paymaster.down.store(false, Ordering::SeqCst);
 
     // over_ceiling: not a refusal to the agent but a request to the person.
@@ -545,18 +635,18 @@ async fn each_refusal_of_the_paymaster_has_its_outcome() {
     s.app().paymaster.refuse(Some((403, "over_ceiling")));
     let reply = s.commit(&other, "100.00").await;
     let body = reply.json();
-    assert_eq!((reply.status, body["ok"].clone(), body["reason"].clone()), (StatusCode::OK, json!(false), json!("over_ceiling")), "{body}");
-    assert!(body["asked"].is_i64() && body["message"].as_str().unwrap().contains("No money moved"), "{body}");
+    assert_eq!((reply.status, body["ok"].clone(), body["error"].clone()), (StatusCode::OK, json!(false), json!("over_ceiling")), "{body}");
+    assert!(body["asked"].is_i64() && body["detail"].as_str().unwrap().contains("No money moved"), "{body}");
 
     // no_grant: Dulybound stops using what it holds, and says so in the history.
     s.app().paymaster.refuse(Some((403, "no_grant")));
     let reply = s.commit(&agreement, "100.00").await;
-    assert_eq!((reply.status, reply.json()["reason"].clone()), (StatusCode::FORBIDDEN, json!("no_ceiling")), "{}", reply.body);
+    assert_eq!((reply.status, reply.json()["error"].clone()), (StatusCode::FORBIDDEN, json!("no_ceiling")), "{}", reply.body);
     let history = s.app().state.store.history(s.account_id()).unwrap();
     assert!(history.iter().any(|h| h.what == "Committing money stopped"), "{history:?}");
     s.app().paymaster.refuse(None);
     let calls = s.app().paymaster.commits_asked();
-    assert_eq!(s.commit(&agreement, "100.00").await.json()["reason"], "no_ceiling");
+    assert_eq!(s.commit(&agreement, "100.00").await.json()["error"], "no_ceiling");
     assert_eq!(s.app().paymaster.commits_asked(), calls);
     has(&s.page("/settings").await, &["Dulybound may not commit your money through Paymaster"]);
 }
@@ -573,7 +663,7 @@ async fn over_the_limit_then_allowed_once() {
     let reply = s.commit(&agreement, "250.00").await;
     assert_eq!(reply.status, StatusCode::OK);
     let body = reply.json();
-    assert_eq!((body["ok"].clone(), body["reason"].clone()), (json!(false), json!("over_limit")), "{body}");
+    assert_eq!((body["ok"].clone(), body["error"].clone()), (json!(false), json!("over_limit")), "{body}");
     let id = body["asked"].as_i64().unwrap();
     assert_eq!(s.app().paymaster.commits_asked(), 0);
     assert_eq!(s.commit(&agreement, "250.00").await.json()["asked"], id);
@@ -613,9 +703,11 @@ async fn over_the_limit_then_allowed_once() {
     assert_eq!(theirs.status, StatusCode::NOT_FOUND);
     assert_eq!(get(s.app(), &format!("/requests/{id}"), None).await.status, StatusCode::SEE_OTHER);
     assert_eq!(post_form(s.app(), &format!("/requests/{id}/once"), Some(&s.browser), "").await.status, StatusCode::FORBIDDEN);
-    // Nor can another agent learn what became of it.
-    let stranger = s.call_signed_by(&KeyPair::generate(), "/api/requests/poll", json!({ "id": id })).await;
-    assert_eq!(stranger.status, StatusCode::FORBIDDEN);
+    // Nor can another agent learn what became of it, even one of Ada's.
+    let (other, handed) = connect(&s.w, &s.browser, "Other").await;
+    let mut other = sdk_agent(&s.w, &other.key, &handed);
+    let stranger = s.call_as(&other.assertion_for(ORIGIN).await.unwrap(), "/api/requests/poll", json!({ "id": id })).await;
+    assert_eq!((stranger.status, stranger.json()["error"].clone()), (StatusCode::NOT_FOUND, json!("unknown_request")));
     assert_eq!(s.poll(id).await["status"], "open");
 
     // Allow this one: the deal is committed there and then, and the limits stay.
@@ -672,7 +764,7 @@ async fn asked_before_signing_then_allowed_and_the_limit_raised() {
     // The agent signs and commits; with the limit raised a deal of $280.00 goes through as well.
     let agreement = s.signed("raised");
     assert_eq!(s.commit(&agreement, "250.00").await.json()["ok"], true);
-    assert_eq!(s.check("280.00").await["reason"], "over_budget");
+    assert_eq!(s.check("280.00").await["error"], "over_budget");
 }
 
 #[tokio::test]
@@ -685,13 +777,13 @@ async fn allowed_once_before_signing_lets_that_deal_through_and_no_other() {
     let answer = s.check("250.00").await;
     assert_eq!((answer["ok"].clone(), answer["allowed_by"].clone()), (json!(true), json!(id)));
     // A dearer deal is not what was allowed.
-    assert_eq!(s.check("260.00").await["reason"], "over_limit");
+    assert_eq!(s.check("260.00").await["error"], "over_limit");
     // The deal allowed is committed, once; a second like it is asked about again.
     let first = s.signed("first");
     assert_eq!(s.commit(&first, "250.00").await.json(), json!({ "ok": true, "state": "committed", "repeat": false }));
     let second = s.signed("second");
     let reply = s.commit(&second, "250.00").await.json();
-    assert_eq!(reply["reason"], "over_limit", "{reply}");
+    assert_eq!(reply["error"], "over_limit", "{reply}");
     assert_ne!(reply["asked"], id);
     assert_eq!(s.app().paymaster.commits_asked(), 1);
     assert_eq!(s.app().state.store.agent(s.agent_id()).unwrap().unwrap().limits["single_deal"], 20_000);
@@ -706,7 +798,7 @@ async fn a_declined_request_and_one_that_runs_out() {
     assert_eq!(reply.status, StatusCode::SEE_OTHER);
     let polled = s.poll(id).await;
     assert_eq!(polled["status"], "declined");
-    assert!(polled["message"].as_str().unwrap().contains("No money moved"));
+    assert!(polled["detail"].as_str().unwrap().contains("No money moved"));
     let page = s.page(&format!("/requests/{id}")).await;
     has(&page, &["<h1 class=\"h2\">Declined</h1>", "No deal", "No money moved. Its limits are unchanged."]);
     assert_eq!(s.app().paymaster.commits_asked(), 0);
@@ -741,8 +833,8 @@ async fn over_the_ceiling_then_committed_once_it_is_raised() {
     let agreement = s.signed("ceiling");
     let reply = s.commit(&agreement, "180.00").await;
     let body = reply.json();
-    assert_eq!((reply.status, body["ok"].clone(), body["reason"].clone()), (StatusCode::OK, json!(false), json!("over_ceiling")), "{body}");
-    assert!(body["message"].as_str().unwrap().contains("No money moved"));
+    assert_eq!((reply.status, body["ok"].clone(), body["error"].clone()), (StatusCode::OK, json!(false), json!("over_ceiling")), "{body}");
+    assert!(body["detail"].as_str().unwrap().contains("No money moved"));
     let id = body["asked"].as_i64().unwrap();
     // The paymaster was asked, and refused; nothing was kept.
     assert_eq!(s.app().paymaster.commits_asked(), 1);
@@ -849,8 +941,8 @@ async fn the_budget_counts_a_calendar_month_and_starts_again() {
     // A third would make $593.70: over the budget, though each deal is inside the largest single deal.
     let third = s.signed("three");
     let body = s.commit(&third, "190.00").await.json();
-    assert_eq!((body["ok"].clone(), body["reason"].clone()), (json!(false), json!("over_budget")), "{body}");
-    assert_eq!(s.check("190.00").await["reason"], "over_budget");
+    assert_eq!((body["ok"].clone(), body["error"].clone()), (json!(false), json!("over_budget")), "{body}");
+    assert_eq!(s.check("190.00").await["error"], "over_budget");
     // A small one still fits: $90.00 is $96.90.
     let small = s.signed("small");
     assert_eq!(s.commit(&small, "90.00").await.json()["ok"], true);
@@ -858,7 +950,7 @@ async fn the_budget_counts_a_calendar_month_and_starts_again() {
 
     // The last second of the month: still over. The first of the next: the budget starts again.
     s.app().set_time(month_after - 1);
-    assert_eq!(s.check("190.00").await["reason"], "over_budget");
+    assert_eq!(s.check("190.00").await["error"], "over_budget");
     s.app().set_time(month_after + 9 * DAY);
     s.fresh();
     assert_eq!(s.check("190.00").await["ok"], true);

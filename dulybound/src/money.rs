@@ -11,12 +11,14 @@
 //!     `agents.limits` and enforced here, against Dulybound's own ledger of
 //!     committed deals (`commitments`).
 //!
-//! For agents (JSON, no session; each call carries a `Proof` header by the
-//! agent's own key over the body, as `/api/agents/credentials` does):
+//! For agents: browserid-pay agreement-v1, "The manager's route". JSON, no
+//! session; each body carries `presentation`, the agent signed in as itself
+//! for this origin ([`agent_call`]), and the agent is the one it names:
 //!
-//!   * `POST /api/agents/check { identity, deal }`: may I make this deal?
-//!   * `POST /api/commit { identity, agreement, terms: { money, rest_hash } }`:
+//!   * `POST /api/agents/check { presentation, deal }`: may I make this deal?
+//!   * `POST /api/commit { presentation, agreement, terms: { money, rest_hash } }`:
 //!     commit the money for a deal both sides have signed.
+//!   * `POST /api/requests/poll { presentation, id }` (`requests.rs`).
 //!
 //! A deal over a limit, the budget or the ceiling is not refused: a request
 //! is opened to the person (`requests.rs`) and the agent is told `asked`.
@@ -28,7 +30,6 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use browserid_core::PublicKey;
 use serde_json::{json, Value};
 
 use crate::error::AppError;
@@ -54,8 +55,8 @@ pub const OVER_CEILING: &str = "over_ceiling";
 // What an agent is told
 // --------------------------------------------------------------------------
 
-/// A plain "no", for the agent's code (`reason`) and for whoever reads its
-/// log (`message`). `fix` says who can do something about it: `owner`,
+/// A plain "no": `error` for the agent's code, `detail` for whoever reads
+/// its log (agreement-v1's names). `fix` says who can do something about it: `owner`,
 /// `agent`, `other_side`, `later` (try again), or `nobody`.
 #[derive(Debug, Clone)]
 pub struct Refusal {
@@ -66,14 +67,16 @@ pub struct Refusal {
 }
 
 impl Refusal {
-    fn new(status: StatusCode, reason: &'static str, fix: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(status: StatusCode, reason: &'static str, fix: &'static str, message: impl Into<String>) -> Self {
         Self { status, reason, message: message.into(), fix }
     }
 
-    /// `error` and `detail` repeat `reason` and `message` under the names
-    /// agreement-v1 gives a manager's refusal.
     pub fn json(&self) -> Value {
-        json!({ "ok": false, "reason": self.reason, "message": self.message, "fix": self.fix, "error": self.reason, "detail": self.message })
+        json!({ "ok": false, "error": self.reason, "detail": self.message, "fix": self.fix })
+    }
+
+    pub(crate) fn response(&self) -> Response {
+        (self.status, Json(self.json())).into_response()
     }
 }
 
@@ -102,7 +105,7 @@ fn asked_message(kind: &str) -> &'static str {
 /// `{ ok: false, asked, … }`: the answer when the person has been asked.
 pub fn asked_json(st: &AppState, id: i64, kind: &str, expires_at: i64) -> Value {
     json!({
-        "ok": false, "asked": id, "reason": kind, "message": asked_message(kind),
+        "ok": false, "asked": id, "error": kind, "detail": asked_message(kind),
         "poll": poll_url(st), "interval": requests::POLL_INTERVAL_SECS, "expires_at": expires_at,
     })
 }
@@ -128,28 +131,33 @@ impl Outcome {
 // Who is calling
 // --------------------------------------------------------------------------
 
-/// The agent a call is from: `identity` in the body names it, and the
-/// `Proof` header is by its key, for this address, covering the body.
-pub(crate) fn agent_call(st: &AppState, headers: &HeaderMap, path: &str, body: &str) -> Result<(Agent, Account, Value), Response> {
-    let bad = |m: &str| (StatusCode::BAD_REQUEST, Json(json!({ "ok": false, "reason": "bad_request", "message": m, "error": "bad_request", "detail": m }))).into_response();
-    let req: Value = serde_json::from_str(body).map_err(|_| bad("the body is JSON"))?;
-    let identity = req["identity"].as_str().ok_or_else(|| bad("identity is missing"))?;
-    let unknown = || {
-        let refusal = Refusal::new(StatusCode::NOT_FOUND, "unknown_agent", "agent", "No agent with that identity is connected here.");
-        (refusal.status, Json(refusal.json())).into_response()
+/// The agent a call is from, and its body: `presentation` in the body is
+/// the agent signed in as itself for this origin, verified as a sign-in is
+/// (`verify.rs`). The agent is the one the presentation names, never one a
+/// body names. 401 `not_signed_in` when it does not verify or is not an
+/// agent signed in as itself (a managed agent's seven objects included); 404
+/// `unknown_agent` when no agent of that identity was ever connected here.
+pub(crate) async fn agent_call(st: &AppState, body: &str) -> Result<(Agent, Account, Value), Response> {
+    let req: Value = serde_json::from_str(body)
+        .map_err(|_| Refusal::new(StatusCode::BAD_REQUEST, "bad_request", "agent", "The body is JSON.").response())?;
+    let not_signed_in = |detail: String| {
+        tracing::info!("an agent's call refused: {detail}");
+        Refusal::new(
+            StatusCode::UNAUTHORIZED,
+            "not_signed_in",
+            "agent",
+            "presentation must be this agent signed in as itself for this origin (its own grant, or one carrying `login`; not a managed agent's chain).",
+        )
+        .response()
     };
+    let presentation = req["presentation"].as_str().ok_or_else(|| not_signed_in("no presentation".into()))?;
+    let verified = st.verifier.verify(presentation, &st.config.origin).await.map_err(not_signed_in)?;
+    let identity = verified.as_itself().map_err(not_signed_in)?;
     let agent = match st.store.agent_by_identity(identity) {
         Ok(Some(agent)) => agent,
-        Ok(None) => return Err(unknown()),
+        Ok(None) => return Err(Refusal::new(StatusCode::NOT_FOUND, "unknown_agent", "agent", "No agent with that identity is connected here.").response()),
         Err(e) => return Err(AppError::from(e).into_response()),
     };
-    let key = PublicKey::parse(&agent.public_key).map_err(|e| AppError::Internal(format!("stored key: {e}")).into_response())?;
-    let proof = headers.get("proof").and_then(|v| v.to_str().ok()).unwrap_or_default();
-    if let Err(detail) = crate::proof::verify(proof, &key, "POST", &format!("{}{path}", st.config.origin), body) {
-        tracing::info!(agent = %agent.identity, "{path} refused: {detail}");
-        let refusal = Refusal::new(StatusCode::FORBIDDEN, "bad_proof", "agent", "The Proof header is not by this agent's key for this call.");
-        return Err((refusal.status, Json(refusal.json())).into_response());
-    }
     let account = match st.store.get_account(agent.account_id) {
         Ok(Some(account)) => account,
         Ok(None) => return Err(AppError::Internal("an agent without an owner".into()).into_response()),
@@ -277,10 +285,10 @@ async fn rating_refusal(st: &AppState, agent: &Agent, counterparty: &str) -> Opt
 }
 
 // --------------------------------------------------------------------------
-// POST /api/agents/check  { identity, deal }   with a `Proof` header
+// POST /api/agents/check  { presentation, deal }
 //   -> { ok: true, deal }
-//    | { ok: false, reason, message, fix }
-//    | { ok: false, asked: <request id>, reason, message, poll, interval, expires_at }
+//    | { ok: false, error, detail, fix }
+//    | { ok: false, asked: <request id>, error, detail, poll, interval, expires_at }
 // `deal`: { counterparty, paymaster, adjudicator?, title?, price: { amount,
 // currency }, fees: { paymaster, adjudicator }, contribution?: { percentage } }
 // (the money members as the terms carry them). Asked before the agent signs.
@@ -289,7 +297,7 @@ pub async fn api_check(State(st): State<Shared>, headers: HeaderMap, body: Strin
     if let Err(e) = crate::connect::limited(&st, &headers, "check", CHECKS_PER_MINUTE) {
         return e.into_response();
     }
-    let (agent, account, req) = match agent_call(&st, &headers, "/api/agents/check", &body) {
+    let (agent, account, req) = match agent_call(&st, &body).await {
         Ok(found) => found,
         Err(away) => return away,
     };
@@ -439,17 +447,16 @@ fn no_ceiling_refusal(paymaster: &str) -> Refusal {
 }
 
 // --------------------------------------------------------------------------
-// POST /api/commit  { identity, agreement, terms: { money, rest_hash } }
-//   with a `Proof` header
+// POST /api/commit  { presentation, agreement, terms: { money, rest_hash } }
 //   -> 200 { ok: true, state: "committed", repeat }
-//    | 200 { ok: false, asked: <request id>, reason, message, poll, … }
-//    | 4xx/5xx { ok: false, reason, message, fix, error, detail }
+//    | 200 { ok: false, asked: <request id>, error, detail, poll, … }
+//    | 4xx/5xx { ok: false, error, detail, fix }
 // --------------------------------------------------------------------------
 pub async fn api_commit(State(st): State<Shared>, headers: HeaderMap, body: String) -> Response {
     if let Err(e) = crate::connect::limited(&st, &headers, "commit", COMMITS_PER_MINUTE) {
         return e.into_response();
     }
-    let (agent, account, req) = match agent_call(&st, &headers, "/api/commit", &body) {
+    let (agent, account, req) = match agent_call(&st, &body).await {
         Ok(found) => found,
         Err(away) => return away,
     };

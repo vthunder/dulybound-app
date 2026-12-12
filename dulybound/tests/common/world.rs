@@ -235,6 +235,8 @@ pub async fn world() -> World {
     let mut config = config(false);
     config.broker_domain = fake.domain.clone();
     let app = app_with_config(config, Store::open_in_memory().unwrap(), record::Canned::tests_record());
+    // The registry signs registrations under its host name.
+    app.trust("127.0.0.1", fake.registry.public_key());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let served = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
     let router = app.router.clone();
@@ -401,6 +403,26 @@ pub async fn connect(w: &World, browser: &Browser, name: &str) -> (TestAgent, Va
     assert_eq!(done.json()["status"], "done", "{}", done.body);
     let handed = done.json();
     (agent, handed)
+}
+
+/// The real agent SDK holding what the agent was handed: its device cert
+/// (minting at the app, served on a loopback port), its managed grants, and
+/// its own sign-in here.
+pub fn sdk_agent(w: &World, key: &KeyPair, handed: &Value) -> DeviceAgent {
+    let mut sdk = DeviceAgent::new(DeviceCredential {
+        device_key: browserid_agent::stored_key(key),
+        agent_device_cert: handed["device_cert"].as_str().unwrap().to_string(),
+        idp: handed["idp"].as_str().unwrap().to_string(),
+        access_mint: Some(format!("{}/access/mint", w.served)),
+        identity: None,
+    })
+    .unwrap();
+    for grant in handed["grants"].as_array().unwrap() {
+        sdk.add_managed_grant(grant["bundle"].as_str().unwrap()).unwrap();
+    }
+    let (warrant, cert) = handed["sign_in"]["grant"].as_str().unwrap().split_once('~').unwrap();
+    assert_eq!(sdk.add_grant(warrant, cert).unwrap(), ORIGIN);
+    sdk
 }
 
 /// The real agent SDK holds what was handed, presents at `audience`, and the

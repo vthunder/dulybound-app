@@ -460,6 +460,31 @@ pub fn bundles(st: &AppState, standing: &Standing, agent: &Agent) -> Result<Vec<
     Ok(out)
 }
 
+/// How long an agent's sign-in grant lasts: as long as its agent records.
+const SIGN_IN_HOURS: i64 = 24;
+
+/// An agent's sign-in to this server, as itself (agreement-v1, "Signed in as
+/// itself"; "The manager's route"): a `login` grant from the manager to the
+/// agent for this origin, bound to the agent's holder, as
+/// `warrant~config_cert`. With it the agent presents four objects whose
+/// acting identity is its own; nobody's money or record grant is behind it.
+/// Returns the pair and when it runs out.
+pub fn sign_in_grant(st: &AppState, agent: &Agent) -> Result<(String, i64), AppError> {
+    let (_, config_cert) = manager_certs(st)?;
+    let warrant = Warrant::create(
+        &st.config.manager_identity,
+        &agent.identity,
+        HolderMatcher::new(agent.holder.as_str()).map_err(|e| internal("agent holder", e))?,
+        &st.config.origin,
+        vec![crate::verify::LOGIN_SCOPE.to_string()],
+        chrono::Duration::hours(SIGN_IN_HOURS),
+        &st.manager_keys.config,
+        None,
+    )
+    .map_err(|e| internal("sign-in grant", e))?;
+    Ok((format!("{}~{config_cert}", warrant.encoded()), warrant.claims().exp))
+}
+
 // --------------------------------------------------------------------------
 // Presenting the person's grant at the paymaster
 // --------------------------------------------------------------------------

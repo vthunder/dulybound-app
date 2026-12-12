@@ -117,8 +117,8 @@ dulybound/
   src/pay_pages.rs  the Paymaster section and page; budget and ceiling figures on My agents and connect
   src/mail.rs       the outbox's sender: Resend over HTTP, or the log; retries
   src/limits.rs     money as typed; an agent's limits; what changed between two sets
-  src/proof.rs      checking a request an agent signed with its own key
-  src/verify.rs     verifying a sign-in presentation (a trait; tests stub it)
+  src/proof.rs      checking a request an agent signed with its own key (connect poll, credentials)
+  src/verify.rs     verifying a presentation: a person signing in, an agent signed in as itself (a trait; tests stub it)
   src/handles.rs    what a handle may be; reserved names; personal mail domains
   src/store.rs      SQLite: SCHEMA, MIGRATIONS, accounts, sessions, deal numbers, grants, agents, links, history,
                     requests, commitments, outbox
@@ -137,7 +137,7 @@ dulybound/
                     registry's manager lane; what an agent is handed is held by the real agent SDK and
                     checked by the real verifier (ChainPresentation::verify_at)
   tests/money.rs    stage 4 whole: the paymaster section, asking, committing, requests, the budget's month, mail
-  tests/common/     the in-process app, the stub verifier, the fake paymaster (verifies what is presented, keeps
+  tests/common/     the in-process app, the stub verifier (real presentations against pinned keys), the fake paymaster (verifies what is presented, keeps
                     the ceiling), the mail sender that keeps mail, the fake indexer (record.rs), and the fake
                     broker and registry of the agent and money tests (world.rs)
 deploy/dulybound/Dockerfile
@@ -329,12 +329,16 @@ by the first address in `x-forwarded-for`):
 |---|---|---|
 | `POST /api/connect` | `{ name, kind: hiring\|selling, wants, public_key, label? }`. `wants`: `{ budget, single_deal, min_rating? }` or `{ max_job, min_rating? }`, amounts as decimal strings or whole dollars. `public_key`: the agent's own, typed (`mldsa44:…`) | `{ link, code, expires_at, expires_in, poll, interval }`. The code is like `7Q4-M2K`; the link works for 15 minutes, once |
 | `POST /api/connect/poll` | `{ code, proof }`. `proof`: a request proof (`browserid-registry-proof-v1`, as `browserid_agent::manager::request_proof` makes) by the agent's key for `POST <origin>/api/connect/poll`, covering the code | `{ status: pending \| declined \| expired }`, or `{ status: done, … }` with the credentials below; 403 with a `reason` once the agent is paused, cut off or removed |
-| `POST /api/agents/credentials` | `{ identity }`, with a `Proof` header by the agent's key for this address, covering the body | fresh 24-hour agent records: `{ identity, owner, manager, idp, access_mint, device_cert, holder, grants: [{ audience, bundle, expires_at }], kind, limits, refresh }`. 403 `{ error, reason: paused \| cut_off \| removed \| not_allowed }` |
+| `POST /api/agents/credentials` | `{ identity }`, with a `Proof` header by the agent's key for this address, covering the body | fresh 24-hour agent records: `{ identity, owner, manager, idp, access_mint, device_cert, holder, grants: [{ audience, bundle, expires_at }], sign_in: { audience, grant, expires_at }, kind, limits, refresh }`. 403 `{ error, reason: paused \| cut_off \| removed \| not_allowed }` |
 
 `bundle` is the five objects of `Manager::bundle_for`
 (`agent_record~manager_config_cert~registration~manager_grant~owner_config_cert`),
 one per managed audience (the record, the relay), which
-`DeviceAgent::add_managed_grant` takes. Before signing fresh records the
+`DeviceAgent::add_managed_grant` takes. `sign_in` is the agent's own
+sign-in here, for the calls about money: a `login` grant from the manager to
+the agent for this origin, bound to its holder, as `warrant~config_cert`
+(`DeviceAgent::add_grant`); presented, it is four objects whose acting
+identity is the agent's (`manager::sign_in_grant`). Before signing fresh records the
 server asks the person's registry for the registration again; that is where
 it learns that the person cut the agent off, or withdrew the grant, at their
 identity provider.
@@ -394,19 +398,23 @@ account and dropped on any commit, setup or change of the grant; `POST
 in a frame with a link to open it in a new tab (it is never stored or put in
 a URL of Dulybound's); `POST /api/commit { agreement, terms }` commits.
 
-**For agents** (JSON; each call carries a `Proof` header by the agent's own
-key, `browserid-registry-proof-v1`, over the exact body, for `POST` and the
-route's full URL, as `/api/agents/credentials` does):
+**For agents**: browserid-pay agreement-v1, "The manager's route", whose
+section is this interface. JSON; each body carries `presentation`, the agent
+signed in as itself for this origin (its four objects under the `sign_in`
+grant), verified as a sign-in is, with audience `DULYBOUND_ORIGIN`. The agent
+is the one the presentation names; nothing in the body names it. A managed
+agent's seven objects are refused here: they are its person's authority.
 
 | route | body | answer |
 |---|---|---|
-| `POST /api/agents/check` | `{ identity, deal: { counterparty, paymaster, adjudicator?, title?, price: { amount, currency }, fees: { paymaster, adjudicator }, contribution?: { percentage \| amount, fn? }, latest_deadline_at? } }` | always 200 once the caller is known: `{ ok: true, deal: { currency, price, paymaster_fee, adjudicator_fee, contribution, total }, allowed_by? }`, or `{ ok: false, reason, message, fix, error, detail }`, or `{ ok: false, asked: <request id>, reason, message, poll, interval, expires_at }` |
-| `POST /api/commit` | `{ identity, agreement: "agr_…", terms: { money, rest_hash } }` | `200 { ok: true, state: "committed", repeat }`; `200 { ok: false, asked, reason, message, poll, interval, expires_at }`; or `4xx/5xx { ok: false, reason, message, fix, error, detail }` |
-| `POST /api/requests/poll` | `{ id }` | `{ status: "open", expires_at, interval }`, `{ status: "allowed", commit }` (`commit` is the commit's answer for a request made at commit, `null` for one made before signing), `{ status: "declined" \| "expired", message }` |
+| `POST /api/agents/check` | `{ presentation, deal: { counterparty, paymaster, adjudicator?, title?, price: { amount, currency }, fees: { paymaster, adjudicator }, contribution?: { percentage \| amount, fn? }, latest_deadline_at? } }` | always 200 once the caller is known: `{ ok: true, deal: { currency, price, paymaster_fee, adjudicator_fee, contribution, total }, allowed_by? }`, or `{ ok: false, error, detail, fix }`, or `{ ok: false, asked: <request id>, error, detail, poll, interval, expires_at }` |
+| `POST /api/commit` | `{ presentation, agreement: "agr_…", terms: { money, rest_hash } }` | `200 { ok: true, state: "committed", repeat }`; `200 { ok: false, asked, error, detail, poll, interval, expires_at }`; or `4xx/5xx { ok: false, error, detail, fix }` |
+| `POST /api/requests/poll` | `{ presentation, id }` | `{ status: "open", expires_at, interval }`, `{ status: "allowed", commit }` (`commit` is the commit's answer for a request made at commit, `null` for one made before signing), `{ status: "declined" \| "expired", detail }`. Only the caller's own requests: anyone else's is 404 `unknown_request` |
 
-Unknown agent: 404 `unknown_agent`. A missing or wrong proof: 403. `fix` says
-who can do something: `owner`, `agent`, `other_side`, `later`, `nobody`.
-`error` and `detail` repeat `reason` and `message` under agreement-v1's names.
+No presentation, one that does not verify for this origin, or one that is not
+an agent signed in as itself: 401 `not_signed_in`. Not an agent of
+Dulybound's: 404 `unknown_agent`. `fix` says who can do something: `owner`,
+`agent`, `other_side`, `later`, `nobody`.
 
 `check` reasons: `paused`, `cut_off`, `removed`, `not_allowed` (the person
 withdrew managing agents), `no_ceiling`, `unsupported_paymaster` (only the

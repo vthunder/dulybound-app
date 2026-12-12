@@ -1,13 +1,17 @@
-//! Verifying the presentation a person signs in with.
+//! Verifying presentations: a person signing in, and an agent signed in as
+//! itself.
 //!
 //! The sign-in page hands us the access presentation the broker's sign-in
 //! window produced for the person's own address, addressed to this site's
-//! origin. [`DnssecVerifier`] checks it the conformant way,
+//! origin. An agent's calls about money carry the agent's own presentation
+//! for the same origin (browserid-pay agreement-v1, "The manager's route").
+//! [`DnssecVerifier`] checks both the conformant way,
 //! `browserid_rp::Verifier::verify_dnssec`: each issuer's keys are resolved
 //! from its authenticated `_browserid` record, a hosted identity provider's
 //! `host=` is honoured, an address's own domain is authoritative if it is an
 //! issuer and otherwise the accepted fallback broker may vouch for it, and
-//! the revocation references are checked fail-closed.
+//! the revocation references are checked fail-closed. What it reports is
+//! read by [`Verified::sign_in`] or [`Verified::as_itself`].
 //!
 //! Verification sits behind [`PresentationVerifier`] so tests can boot the
 //! router with a stub and no network.
@@ -15,23 +19,71 @@
 use std::future::Future;
 use std::pin::Pin;
 
+use browserid_core::identity::identity_eq;
 use browserid_dnssec::DnsFetcher;
 use browserid_rp::Verifier;
 
-/// A verified sign-in.
+/// The scope that lets a grantee act as itself (agreement-v1, "Signed in as itself").
+pub const LOGIN_SCOPE: &str = "login";
+
+/// A verified presentation.
 #[derive(Debug, Clone)]
 pub struct Verified {
-    /// The address the presentation certifies.
+    /// The grantor: the address the presentation certifies. For a person
+    /// signing in, their own.
     pub address: String,
     /// The identity provider that confirmed it.
     pub issuer: String,
+    /// The acting identity.
+    pub grantee: String,
+    /// The grant's scopes (for a managed agent, its agent record's).
+    pub scopes: Vec<String>,
+    /// Set for a managed agent's seven objects: the manager that passed the
+    /// person's grant on.
+    pub manager: Option<String>,
+}
+
+impl Verified {
+    /// A person signing in: an unscoped presentation of nobody's grant but
+    /// their own. A presentation with scopes is a grant to act within them
+    /// (an agent's), not a person signing in.
+    pub fn sign_in(self) -> Result<Self, String> {
+        if self.manager.is_some() || !self.scopes.is_empty() {
+            return Err(format!("presentation is scoped ({:?}), not a sign-in", self.scopes));
+        }
+        Ok(self)
+    }
+
+    /// The acting identity, when this is an agent (or anyone) signed in as
+    /// itself, as agreement-v1 defines it: no `pay:` scope, and the grant is
+    /// the acting identity's own or carries `login`. A managed agent's seven
+    /// objects are refused here: they carry its person's authority, passed on
+    /// by its manager, not the agent signed in as itself.
+    pub fn as_itself(&self) -> Result<&str, String> {
+        if let Some(manager) = &self.manager {
+            return Err(format!("a managed agent's presentation (manager {manager}) is its person's grant, not the agent signed in as itself"));
+        }
+        if let Some(pay) = self.scopes.iter().find(|s| s.starts_with("pay:")) {
+            return Err(format!("the presentation carries '{pay}': it acts for its grantor"));
+        }
+        if !identity_eq(&self.address, &self.grantee) && !self.scopes.iter().any(|s| s == LOGIN_SCOPE) {
+            return Err(format!("a grant from {} to {} without `login` is not {} signed in as itself", self.address, self.grantee, self.grantee));
+        }
+        Ok(&self.grantee)
+    }
+}
+
+impl From<browserid_rp::VerifiedIdentity> for Verified {
+    fn from(v: browserid_rp::VerifiedIdentity) -> Self {
+        Verified { address: v.email, issuer: v.issuer, grantee: v.grantee, scopes: v.scopes, manager: v.manager }
+    }
 }
 
 pub type VerifyFuture<'a> = Pin<Box<dyn Future<Output = Result<Verified, String>> + Send + 'a>>;
 
 pub trait PresentationVerifier: Send + Sync {
-    /// Verify `presentation` (`access_cert~assertion~warrant~config_cert`)
-    /// as addressed to `audience`. The error is a detail for the log.
+    /// Verify `presentation` (four objects, or a managed agent's seven) as
+    /// addressed to `audience`. The error is a detail for the log.
     fn verify<'a>(&'a self, presentation: &'a str, audience: &'a str) -> VerifyFuture<'a>;
 }
 
@@ -49,12 +101,44 @@ impl PresentationVerifier for DnssecVerifier {
                 .verify_dnssec(presentation, &fetcher)
                 .await
                 .map_err(|e| format!("presentation invalid: {e:?}"))?;
-            // A presentation with scopes is a grant to act within them (an
-            // agent's), not a person signing in.
-            if !verified.scopes.is_empty() {
-                return Err(format!("presentation is scoped ({:?}), not a sign-in", verified.scopes));
-            }
-            Ok(Verified { address: verified.email, issuer: verified.issuer })
+            Ok(verified.into())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn verified(grantor: &str, grantee: &str, scopes: &[&str], manager: Option<&str>) -> Verified {
+        Verified {
+            address: grantor.into(),
+            issuer: "users.dulybound.test".into(),
+            grantee: grantee.into(),
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+            manager: manager.map(String::from),
+        }
+    }
+
+    #[test]
+    fn signed_in_as_itself_is_agreement_v1s_rule() {
+        let agent = "ada+scout@users.dulybound.test";
+        // Its own grant, or one carrying `login`: the agent itself.
+        assert_eq!(verified(agent, agent, &[], None).as_itself(), Ok(agent));
+        assert_eq!(verified("manager@dulybound.test", agent, &[LOGIN_SCOPE], None).as_itself(), Ok(agent));
+        // Someone else's grant without `login` acts for that someone.
+        assert!(verified("ada@users.dulybound.test", agent, &["action:post"], None).as_itself().is_err());
+        // A `pay:` scope acts for the grantor, `login` or not.
+        assert!(verified("ada@users.dulybound.test", agent, &[LOGIN_SCOPE, "pay:commit"], None).as_itself().is_err());
+        assert!(verified(agent, agent, &["pay:setup"], None).as_itself().is_err());
+        // A managed agent's seven objects are its person's authority, even with `login`.
+        assert!(verified("ada@users.dulybound.test", agent, &[LOGIN_SCOPE], Some("manager@dulybound.test")).as_itself().is_err());
+    }
+
+    #[test]
+    fn a_sign_in_is_unscoped_and_nobody_elses() {
+        assert!(verified("ada@example.com", "ada@example.com", &[], None).sign_in().is_ok());
+        assert!(verified("ada@example.com", "ada@example.com", &[LOGIN_SCOPE], None).sign_in().is_err());
+        assert!(verified("ada@example.com", "ada+x@example.com", &[], Some("m@example.com")).sign_in().is_err());
     }
 }
