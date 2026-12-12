@@ -24,6 +24,10 @@ pub struct Config {
     pub idp_contact: Option<String>,
     /// Path to the SQLite store.
     pub db_path: PathBuf,
+    /// A parent domain of both the site and the handle domain to set the
+    /// session cookie for, when neither is under the other
+    /// (app.dulybound.org and users.dulybound.org share dulybound.org).
+    pub cookie_parent: Option<String>,
     /// Base URL of the indexer the public pages read the record through
     /// (browserid-pay's `crates/indexer`), no trailing slash.
     pub indexer: String,
@@ -91,6 +95,7 @@ impl Config {
             db_path: std::env::var("DULYBOUND_DB")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| home().join(".dulybound").join("dulybound.sqlite")),
+            cookie_parent: std::env::var("DULYBOUND_COOKIE_DOMAIN").ok().map(|d| d.trim().trim_start_matches('.').to_lowercase()).filter(|d| !d.is_empty()),
             indexer: env_or("DULYBOUND_INDEXER", "https://index.dsp.fyi").trim_end_matches('/').to_string(),
             dev: std::env::var("DULYBOUND_DEV")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -139,8 +144,9 @@ impl Config {
 
     /// The `Domain` of the session cookie. When the handle domain is a
     /// subdomain of the site's host (users.dulybound.org under dulybound.org)
-    /// the cookie is set for the site's host and so reaches both; otherwise
-    /// it is left host-only.
+    /// the cookie is set for the site's host and so reaches both. Otherwise
+    /// `DULYBOUND_COOKIE_DOMAIN`, if it is a parent of both (never guessed:
+    /// a shared parent such as dsp.fyi hosts other apps); else host-only.
     pub fn cookie_domain(&self) -> Option<String> {
         let host_of = |s: &str| {
             let s = s.split("://").last().unwrap_or(s);
@@ -148,7 +154,12 @@ impl Config {
         };
         let site = host_of(&self.origin);
         let handles = host_of(&self.handle_domain);
-        handles.ends_with(&format!(".{site}")).then_some(site)
+        if handles.ends_with(&format!(".{site}")) {
+            return Some(site);
+        }
+        let parent = self.cookie_parent.as_ref()?;
+        let under = |h: &str| h.ends_with(&format!(".{parent}"));
+        (parent.contains('.') && under(&site) && under(&handles)).then(|| parent.clone())
     }
 }
 
@@ -267,6 +278,7 @@ mod tests {
             idp_key_file: PathBuf::from("/nonexistent"),
             idp_contact: None,
             db_path: PathBuf::from("/nonexistent"),
+            cookie_parent: None,
             indexer: "http://indexer.invalid".into(),
             manager_identity: format!("manager@{}", host_of_origin(origin)),
             manager_key_file: PathBuf::from("/nonexistent"),
@@ -307,6 +319,15 @@ mod tests {
         assert_eq!(config("http://localhost:7895", "localhost:7895").cookie_domain(), None);
         assert_eq!(config("https://dulybound-staging.dsp.fyi", "users-staging.dsp.fyi").cookie_domain(), None);
         assert_eq!(config("https://bound.org", "users.dulybound.org").cookie_domain(), None);
+        // Siblings: only a configured parent of both.
+        let mut c = config("https://app.dulybound.org", "users.dulybound.org");
+        assert_eq!(c.cookie_domain(), None);
+        c.cookie_parent = Some("dulybound.org".into());
+        assert_eq!(c.cookie_domain().as_deref(), Some("dulybound.org"));
+        c.cookie_parent = Some("example.org".into());
+        assert_eq!(c.cookie_domain(), None, "not a parent of both");
+        c.cookie_parent = Some("org".into());
+        assert_eq!(c.cookie_domain(), None, "never a top-level domain");
     }
 
     #[test]

@@ -61,6 +61,7 @@ Configuration is by environment only:
 | `DULYBOUND_IDP_KEY_FILE` | `~/.dulybound/idp-key.json` | the identity provider's signing key, generated on first start (the image sets `/data/idp-key.json`) |
 | `DULYBOUND_IDP_SECRET` | unset | the same key as a bare base64url seed; wins over the file |
 | `DULYBOUND_IDP_CONTACT` | unset | `contact` in the support document: where notices about the `_browserid` record go |
+| `DULYBOUND_COOKIE_DOMAIN` | unset | a parent of both the site and the handle domain to set the session cookie for, when neither is under the other (`dulybound.org` for `app.dulybound.org` + `users.dulybound.org`) |
 | `DULYBOUND_DB` | `~/.dulybound/dulybound.sqlite` | the SQLite file (the image sets `/data/dulybound.sqlite`) |
 | `DULYBOUND_INDEXER` | `https://index.dsp.fyi` | the indexer the public pages read the record through (browserid-pay `crates/indexer`) |
 | `DULYBOUND_MANAGER` | `manager@<host of DULYBOUND_ORIGIN>` | the manager's identity. Its domain must publish the same `_browserid` record as the handle domain |
@@ -634,6 +635,14 @@ and a `before` the indexer did not issue are the 404 page.
 
 ## Deploy
 
-Not yet. `deploy/dulybound/Dockerfile` builds the image (port 5000, database
-at `/data`), and the release-candidate workflow builds and probes it. The
-stage and promote workflows follow mingo's when the staging app exists.
+`https://app.dulybound.org`, on the hobby dokku host (app `dulybound-app`,
+declared in sandmill-infra `apps/hobby/dulybound-app.conf`, config in
+`secrets/dulybound-app.env.age`). A push to main is a release:
+`release.yml` runs every release-candidate check, then `deploy.yml` builds
+`deploy/dulybound/Dockerfile` into `ghcr.io/vthunder/dulybound-app/dulybound`
+and releases it with `dokku git:from-image`. `make deploy` pushes and
+watches; `make release` releases HEAD's image by hand. The app answers on
+`users.dulybound.org` too (the identity provider), and the session cookie is
+set for `dulybound.org` (`DULYBOUND_COOKIE_DOMAIN`) so both see it. The
+`_browserid` TXT records of `users.dulybound.org` and `app.dulybound.org`
+(the manager's domain) hold the value the server logs at start.

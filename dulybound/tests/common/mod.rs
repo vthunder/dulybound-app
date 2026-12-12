@@ -355,6 +355,7 @@ pub fn config(dev: bool) -> Config {
         idp_key_file: PathBuf::from("/nonexistent"),
         idp_contact: Some("hostmaster@example.org".into()),
         db_path: PathBuf::from("/nonexistent"),
+        cookie_parent: None,
         indexer: "http://indexer.invalid".into(),
         manager_identity: MANAGER.into(),
         manager_key_file: PathBuf::from("/nonexistent"),

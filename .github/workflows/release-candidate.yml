@@ -1,7 +1,6 @@
 # Release candidate: every check that will decide a deploy, run on the exact
-# commit. For now it runs on every push to main and on pull requests; there
-# is no deploy workflow yet. When one is added (release.yml, on mingo's
-# pattern) it calls this file and stages only if every job passed.
+# commit. release.yml calls it on every push to main and deploys only if every
+# job passed; it also runs on pull requests.
 # No path filters: a job that does not run is a failure, never a pass by absence.
 #
 # Jobs: the workspace tests under the pinned toolchain, and the image the
@@ -10,11 +9,6 @@
 name: release-candidate
 on:
   workflow_call: {}
-  push:
-    branches: [main]
-    # A push that only touches the issue tracker's files changes nothing
-    # that is built or tested.
-    paths-ignore: ['.beans/**']
   pull_request:
     branches: [main]
   workflow_dispatch: {}

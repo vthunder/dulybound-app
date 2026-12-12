@@ -45,10 +45,12 @@ RUN apt-get update \
     && mkdir -p /data
 COPY --from=build /dulybound /usr/local/bin/dulybound
 WORKDIR /app
-# /data is where the dokku storage mount goes: the database, and the identity
-# provider's key unless DULYBOUND_IDP_SECRET supplies it.
+# /data is where the dokku storage mount goes: the database, and the
+# identity provider's and the manager's keys unless DULYBOUND_IDP_SECRET and
+# DULYBOUND_MANAGER_SECRET supply them.
 ENV DULYBOUND_BIND=0.0.0.0:5000 \
     DULYBOUND_DB=/data/dulybound.sqlite \
-    DULYBOUND_IDP_KEY_FILE=/data/idp-key.json
+    DULYBOUND_IDP_KEY_FILE=/data/idp-key.json \
+    DULYBOUND_MANAGER_KEY_FILE=/data/manager-key.json
 EXPOSE 5000
 CMD ["dulybound"]

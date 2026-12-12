@@ -1,0 +1,32 @@
+# Push to main = release (as browserid-pay; no staging copy yet). Every
+# release-candidate check runs once on the pushed commit, and the app deploys
+# only if every check passed. A failed check blocks the deploy, not the push:
+# fix forward, or re-run. deploy.yml keeps workflow_dispatch for a manual
+# deploy that skips the checks.
+name: release
+
+on:
+  push:
+    branches: [main]
+    # A push that only touches the issue tracker's files changes nothing
+    # that is built or tested.
+    paths-ignore: ['.beans/**']
+  workflow_dispatch: {}
+
+# One release at a time, never cancelled half-way through a deploy.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/release-candidate.yml
+
+  deploy:
+    needs: [checks]
+    uses: ./.github/workflows/deploy.yml
+    secrets: inherit
+    permissions: { contents: read, packages: write }
