@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-12T20:55:42Z
-updated_at: 2026-12-12T21:53:14Z
+updated_at: 2026-12-12T22:10:39Z
 ---
 
 Dan, 2026-12-12: public repo on GitHub, set up as the other deployments (sandmill-infra), deployed at app.dulybound.org.
@@ -26,6 +26,7 @@ Push to main stages (dulybound-staging at staging.dulybound.org); make promote d
 
 - [x] release.yml -> stage.yml; promote.yml + scripts/promote-plan.sh (mingo's); Makefile; README
 - [x] DULYBOUND_COOKIE_NAME
-- [ ] sandmill-infra dulybound-staging app, first staging deploy, TLS
+- [x] sandmill-infra dulybound-staging app, first staging deploy, TLS; first promote done by hand (staged digest deployed to dulybound-app)
+- [ ] Tag :production (the by-hand promote could not: no packages:write locally); the next promote.yml run does it, and apps/hobby/dulybound-app.conf needs that tag
 - [ ] Staging _browserid TXT records (Dan): _browserid.users.staging and _browserid.staging
 - [x] Mail: the account's send-only key, From requests@dulybound.org (app.dulybound.org is not a verified sender)
