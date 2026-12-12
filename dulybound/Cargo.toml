@@ -22,7 +22,6 @@ browserid-dnssec = { git = "https://github.com/vthunder/browserid-ng", rev = "19
 browserid-rp = { git = "https://github.com/vthunder/browserid-ng", rev = "1919117a25d0d211180e2c139580ea043753d213" }
 # The manager side of managed agents (`browserid_agent::manager::Manager`):
 # registering agents at a person's registry and signing their agent records.
-# TEMPORARY: this rev predates managed agents; the workspace Cargo.toml
 browserid-agent = { git = "https://github.com/vthunder/browserid-ng", rev = "1919117a25d0d211180e2c139580ea043753d213" }
 
 tokio = { version = "1", features = ["full"] }
