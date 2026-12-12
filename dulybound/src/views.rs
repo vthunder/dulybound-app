@@ -115,13 +115,29 @@ impl Views {
         Ok(sample.get(template).and_then(Value::as_object).cloned().unwrap_or_default())
     }
 
-    /// A canvas screen with its sample content.
-    pub fn screen(&self, screen: &Screen, origin: &str) -> Result<String, AppError> {
-        let mut ctx = self.sample_for(screen.template)?;
-        ctx.insert("title".into(), json!(screen.title));
-        ctx.insert("nav".into(), json!(screen.nav));
+    /// A template with the variables every page takes (`title`, `nav`,
+    /// `origin`) and the page's own.
+    pub fn page(
+        &self,
+        template: &str,
+        title: &str,
+        nav: Value,
+        origin: &str,
+        vars: Map<String, Value>,
+    ) -> Result<String, AppError> {
+        let mut ctx = vars;
+        ctx.insert("title".into(), json!(title));
+        ctx.insert("nav".into(), nav);
         ctx.insert("origin".into(), json!(origin));
-        self.render(screen.template, &Value::Object(ctx))
+        self.render(template, &Value::Object(ctx))
+    }
+
+    /// A canvas screen with its sample content, under the given nav bar.
+    /// `vars` are the page's real values; they win over the sample's.
+    pub fn screen(&self, screen: &Screen, nav: Value, origin: &str, vars: Map<String, Value>) -> Result<String, AppError> {
+        let mut ctx = self.sample_for(screen.template)?;
+        ctx.extend(vars);
+        self.page(screen.template, screen.title, nav, origin, ctx)
     }
 
     /// The list of design-reference boards.
@@ -131,8 +147,9 @@ impl Views {
             .filter(|s| s.is_design())
             .map(|s| json!({ "href": s.example, "title": s.title, "canvas": s.canvas.trim_end_matches(".dc.html") }))
             .collect();
-        let ctx = json!({ "title": DESIGN_INDEX_TITLE, "nav": null, "origin": origin, "boards": boards });
-        self.render("design/index.html", &ctx)
+        let mut vars = Map::new();
+        vars.insert("boards".into(), json!(boards));
+        self.page("design/index.html", DESIGN_INDEX_TITLE, Value::Null, origin, vars)
     }
 
     /// A file under `static/`, with its content type.

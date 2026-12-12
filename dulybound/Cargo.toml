@@ -14,9 +14,20 @@ name = "dulybound"
 path = "src/main.rs"
 
 [dependencies]
+# BrowserID protocol pieces, at the same pinned revision mingo uses: the
+# device-cert types the identity provider issues (core), and verification of
+# the presentation a person signs in with (rp, dnssec).
+browserid-core = { git = "https://github.com/vthunder/browserid-ng", rev = "1a309f9dc8ae2c5148d50bb1860e713278075df9" }
+browserid-dnssec = { git = "https://github.com/vthunder/browserid-ng", rev = "1a309f9dc8ae2c5148d50bb1860e713278075df9" }
+browserid-rp = { git = "https://github.com/vthunder/browserid-ng", rev = "1a309f9dc8ae2c5148d50bb1860e713278075df9" }
+
 tokio = { version = "1", features = ["full"] }
 axum = "0.7"
-tower-http = { version = "0.6", features = ["set-header"] }
+tower-cookies = "0.10"
+tower-http = { version = "0.6", features = ["cors", "set-header"] }
+base64 = "0.22"
+chrono = "0.4"
+uuid = { version = "1", features = ["v4"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.41.1", features = ["bundled"] }

@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
-# dulybound (the site; later also the identity provider and the manager) →
-# dulybound.org. One binary: the templates, db.css and the sample content are
+# dulybound (the site and the identity provider; later also the manager) →
+# dulybound.org and users.dulybound.org. One binary: the templates, db.css and the sample content are
 # embedded at build time, so the runtime image carries nothing else.
 #
 # cargo-chef layering caches the dependency compile (keyed on Cargo.lock), the
@@ -45,8 +45,10 @@ RUN apt-get update \
     && mkdir -p /data
 COPY --from=build /dulybound /usr/local/bin/dulybound
 WORKDIR /app
-# /data is where the dokku storage mount goes.
+# /data is where the dokku storage mount goes: the database, and the identity
+# provider's key unless DULYBOUND_IDP_SECRET supplies it.
 ENV DULYBOUND_BIND=0.0.0.0:5000 \
-    DULYBOUND_DB=/data/dulybound.sqlite
+    DULYBOUND_DB=/data/dulybound.sqlite \
+    DULYBOUND_IDP_KEY_FILE=/data/idp-key.json
 EXPOSE 5000
 CMD ["dulybound"]

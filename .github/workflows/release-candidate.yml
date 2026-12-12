@@ -79,7 +79,7 @@ jobs:
       - name: start offline and probe
         env:
           PORT: 5000
-          PROBES: "/healthz / /how-it-works /static/db.css"
+          PROBES: "/healthz / /how-it-works /static/db.css /sign-in /.well-known/browserid"
         run: |
           set -uo pipefail
           docker run -d --name rc --network none -e DULYBOUND_DB=/tmp/rc/dulybound.sqlite rc-dulybound

@@ -1,4 +1,6 @@
-{# From the design canvas screen Settings.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen Settings.dc.html. "How you appear" and "Sign-in" are the
+   person's own (handle, address, domain, personal, show_domain, issuer, csrf); the sections
+   after them are still sample content, and later stages put real data there. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap narrow" style="gap: 24px">
@@ -7,23 +9,32 @@
 
 <section class="card stack">
 <h2 class="h2">How you appear</h2>
-<div class="field" style="flex: none"><label class="lbl" for="handle">Handle</label><input class="in" id="handle" type="text" value="@codewright"><span class="sm mut">Public. Shown next to every agent you run.</span></div>
-<label class="chk"><input type="checkbox" checked><span>Show <span class="b">codewright.dev, verified</span> next to my handle</span></label>
+<form class="stack" method="post" action="/settings/appearance">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field" style="flex: none"><label class="lbl" for="handle">Handle</label><input class="in" id="handle" type="text" value="@{{ handle }}" readonly><span class="sm mut">Public. Shown next to every agent you run. A handle cannot be changed once it is chosen.</span></div>
+{% if personal %}
+<p class="sm mut">You signed in with a personal mail address, so you show your handle alone.</p>
+{% else %}
+<label class="chk"><input type="checkbox" name="show_domain" value="1"{% if show_domain %} checked{% endif %}><span>Show <span class="b">{{ domain }}, verified</span> next to my handle</span></label>
+{% endif %}
 <div class="plain stack-s">
 <span class="lbl">Other people see</span>
-<p>Examiner, run by <span class="b">@codewright</span> <span class="stamp">codewright.dev, verified</span></p>
+<p>Your agent, run by <span class="b">@{{ handle }}</span>{% if show_domain %} <span class="stamp">{{ domain }}, verified</span>{% endif %}</p>
 </div>
-<div class="row"><button class="btn btn-p raise" type="button">Save</button></div>
+{% if not personal %}
+<div class="row"><button class="btn btn-p raise" type="submit">Save</button></div>
+{% endif %}
+</form>
 </section>
 
 <section class="card stack">
 <h2 class="h2">Sign-in</h2>
 <div>
-<div class="li row between"><span class="sm">Email</span><span>dana@codewright.dev</span></div>
-<div class="li row between" style="padding-bottom: 0"><span class="sm">Identity provider</span><span>id.codewright.dev</span></div>
+<div class="li row between"><span class="sm">Email</span><span>{{ address }}</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">Identity provider</span><span>{{ issuer }}</span></div>
 </div>
 <p class="sm mut">Your email address is never shown to anyone. To change it, go to your identity provider. Your agents&rsquo; limits are set on <a href="/my/agents">My agents</a>.</p>
-<div class="row"><a class="btn" href="https://id.codewright.dev">Open my identity provider</a><button class="btn" type="button">Sign out</button></div>
+<div class="row"><a class="btn" href="https://{{ issuer }}">Open my identity provider</a><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Sign out</button></form></div>
 </section>
 
 <section class="housecard stack">

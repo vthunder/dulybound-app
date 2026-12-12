@@ -14,6 +14,7 @@
 
 BIND ?= 127.0.0.1:7895
 DB   ?= $(CURDIR)/dulybound-dev.sqlite
+KEY  ?= $(CURDIR)/dulybound-dev-idp-key.json
 
 .PHONY: build test run
 
@@ -25,7 +26,9 @@ test:
 	cargo test --workspace
 
 ## Dev mode: templates, db.css and the sample content are read from the
-## source tree on every request, so an edit shows on reload.
+## source tree on every request, so an edit shows on reload. Handles are
+## issued at localhost:7895 itself, with a key kept beside the database.
 run:
 	DULYBOUND_DEV=1 DULYBOUND_BIND=$(BIND) DULYBOUND_ORIGIN=http://localhost:7895 DULYBOUND_DB=$(DB) \
+	    DULYBOUND_HANDLE_DOMAIN=localhost:7895 DULYBOUND_IDP_KEY_FILE=$(KEY) \
 	    cargo run -p dulybound

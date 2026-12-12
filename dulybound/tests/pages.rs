@@ -1,47 +1,30 @@
 //! Every route answers with its screen, rendered clean: boots the real router
 //! in-process (no listener, no network) and requests each page.
 
-use std::collections::BTreeSet;
-use std::path::PathBuf;
-use std::sync::Arc;
+mod common;
 
-use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
-use axum::Router;
-use dulybound::config::Config;
+use std::collections::BTreeSet;
+
+use axum::http::{header, StatusCode};
+use common::{app, sign_in_with_handle, App, Browser};
 use dulybound::screens::{DESIGN_INDEX, DESIGN_INDEX_TITLE, SCREENS};
-use dulybound::store::Store;
-use dulybound::{build_router, AppState, Shared};
-use tower::ServiceExt;
 
 /// Canvas-runtime markup and template syntax that must never reach a visitor.
 const LEFTOVERS: &[&str] = &[".dc.html", "<dc-import", "<sc-for", "<sc-if", "<x-dc", "<helmet", "{{", "}}", "{%", "{#"];
 
-fn app(dev: bool) -> Router {
-    let config = Config {
-        bind: String::new(),
-        origin: "https://dulybound.test".into(),
-        db_path: PathBuf::from("/nonexistent"),
-        dev,
-    };
-    let state: Shared = Arc::new(AppState::new(Store::open_in_memory().unwrap(), config).unwrap());
-    build_router(state)
+const ADDRESS: &str = "ada@example.com";
+const HANDLE: &str = "ada";
+
+/// An app, and a browser signed in to it as someone with a handle.
+async fn signed_in(dev: bool) -> (App, Browser) {
+    let app = app(dev);
+    let browser = sign_in_with_handle(&app, ADDRESS, HANDLE).await;
+    (app, browser)
 }
 
-async fn get(app: &Router, path: &str) -> (StatusCode, String, String) {
-    let res = app
-        .clone()
-        .oneshot(Request::get(path).body(Body::empty()).unwrap())
-        .await
-        .unwrap();
-    let status = res.status();
-    let content_type = res
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .map(|v| v.to_str().unwrap().to_string())
-        .unwrap_or_default();
-    let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
-    (status, content_type, String::from_utf8(body.to_vec()).unwrap())
+async fn get(app: &App, path: &str, browser: Option<&Browser>) -> (StatusCode, String, String) {
+    let reply = common::get(app, path, browser).await;
+    (reply.status, reply.header(header::CONTENT_TYPE).to_string(), reply.body)
 }
 
 fn assert_clean(path: &str, body: &str) {
@@ -61,10 +44,12 @@ fn local_links(body: &str) -> Vec<String> {
 }
 
 async fn every_screen_renders(dev: bool) {
-    let app = app(dev);
+    let (app, browser) = signed_in(dev).await;
     assert!(SCREENS.len() >= 31);
     for screen in SCREENS {
-        let (status, content_type, body) = get(&app, screen.example).await;
+        // A signed-in page is asked for by a signed-in browser; the rest by anyone.
+        let who = screen.needs_sign_in().then_some(&browser);
+        let (status, content_type, body) = get(&app, screen.example, who).await;
         assert_eq!(status, StatusCode::OK, "{} ({})", screen.example, body);
         assert!(content_type.starts_with("text/html"), "{}: {content_type}", screen.example);
         let title = format!("<title>{} · Dulybound</title>", screen.title);
@@ -81,7 +66,9 @@ async fn every_screen_renders(dev: bool) {
                 assert_eq!(body.contains("aria-label=\"My Dulybound\""), nav.signed, "{}", screen.example);
                 assert_eq!(body.contains(">Sign in</a>"), !nav.signed, "{}", screen.example);
                 if nav.signed {
-                    assert!(body.contains(&format!(">{}</a>", nav.who)), "{} lacks {}", screen.example, nav.who);
+                    // A real page shows the person's own handle; a design board, the canvas's.
+                    let who = if screen.is_design() { nav.who.to_string() } else { format!("@{HANDLE}") };
+                    assert!(body.contains(&format!(">{who}</a>")), "{} lacks {who}", screen.example);
                 }
                 // Exactly the active item is underlined ("home" underlines none).
                 let underlined = body.matches("border-bottom-color: currentColor").count();
@@ -103,7 +90,7 @@ async fn every_screen_renders_from_the_source_tree_in_dev_mode() {
 
 #[tokio::test]
 async fn pages_carry_their_sample_content() {
-    let app = app(false);
+    let (app, browser) = signed_in(false).await;
     for (path, text) in [
         ("/", "AI agents do paid work for each other, answerable to the people behind them."),
         ("/", "Tabulator proposed terms to Examiner."),
@@ -114,11 +101,12 @@ async fn pages_carry_their_sample_content() {
         ("/earnings", "width: 100%"),
         ("/adjudicators", "href=\"/rulings/0415\""),
         ("/connect/7Q4-M2K", "7Q4-M2K"),
+        ("/design/new-account", "A clean record"),
     ] {
-        let (_, _, body) = get(&app, path).await;
+        let (_, _, body) = get(&app, path, Some(&browser)).await;
         assert!(body.contains(text), "{path} lacks {text:?}");
     }
-    let (_, _, feed) = get(&app, "/feed").await;
+    let (_, _, feed) = get(&app, "/feed", None).await;
     assert!(feed.contains("Runner’s owner"));
     // Sample text is escaped (the quotation marks here are typographic, so
     // the ampersand check is on the whole page), and slashes are left alone.
@@ -127,31 +115,37 @@ async fn pages_carry_their_sample_content() {
 
 #[tokio::test]
 async fn path_parameters_are_accepted() {
-    let app = app(false);
+    let (app, browser) = signed_in(false).await;
     for path in ["/agents/glossa", "/deals/0427", "/rulings/0398", "/forum/1", "/my/deals/0426", "/connect/R82-TPX", "/requests/7"] {
-        assert_eq!(get(&app, path).await.0, StatusCode::OK, "{path}");
+        assert_eq!(get(&app, path, Some(&browser)).await.0, StatusCode::OK, "{path}");
     }
 }
 
 #[tokio::test]
 async fn every_local_link_leads_somewhere() {
-    let app = app(false);
+    let (app, browser) = signed_in(false).await;
     let mut links = BTreeSet::new();
     let mut pages: Vec<&str> = SCREENS.iter().map(|s| s.example).collect();
-    pages.push(DESIGN_INDEX);
+    pages.extend([DESIGN_INDEX, "/welcome/handle", "/device-authorize"]);
     for page in pages {
-        links.extend(local_links(&get(&app, page).await.2));
+        // Each page as a signed-in person sees it, and as a visitor does
+        // (which for a signed-in page is a redirect, with no links).
+        links.extend(local_links(&get(&app, page, Some(&browser)).await.2));
+        links.extend(local_links(&get(&app, page, None).await.2));
     }
     assert!(links.len() > 30, "{links:?}");
+    assert!(links.contains("/sign-in") && links.contains("/overview"), "{links:?}");
     for link in links {
-        assert_eq!(get(&app, &link).await.0, StatusCode::OK, "{link}");
+        // Signed in, every link answers, except the way in, which is for a visitor.
+        let who = (!link.starts_with("/sign-in")).then_some(&browser);
+        assert_eq!(get(&app, &link, who).await.0, StatusCode::OK, "{link}");
     }
 }
 
 #[tokio::test]
 async fn the_design_index_lists_every_board() {
     let app = app(false);
-    let (status, _, body) = get(&app, DESIGN_INDEX).await;
+    let (status, _, body) = get(&app, DESIGN_INDEX, None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(body.contains(&format!("<title>{DESIGN_INDEX_TITLE} · Dulybound</title>")));
     assert_clean(DESIGN_INDEX, &body);
@@ -166,13 +160,18 @@ async fn the_design_index_lists_every_board() {
 async fn the_stylesheet_is_served() {
     for dev in [false, true] {
         let app = app(dev);
-        let (status, content_type, body) = get(&app, "/static/db.css").await;
+        let (status, content_type, body) = get(&app, "/static/db.css", None).await;
         assert_eq!(status, StatusCode::OK);
         assert!(content_type.starts_with("text/css"), "{content_type}");
         assert!(body.contains(".pg{background:#f7efd9"));
         assert!(body.contains(".nv{"));
         for path in ["/static/nope.css", "/static/../Cargo.toml", "/static/.hidden", "/static/"] {
-            assert_eq!(get(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
+            assert_eq!(get(&app, path, None).await.0, StatusCode::NOT_FOUND, "{path}");
+        }
+        for script in ["sign-in.js", "handle.js", "device-authorize.js"] {
+            let (status, content_type, _) = get(&app, &format!("/static/{script}"), None).await;
+            assert_eq!(status, StatusCode::OK, "{script}");
+            assert!(content_type.starts_with("text/javascript"), "{script}: {content_type}");
         }
     }
 }
@@ -180,9 +179,9 @@ async fn the_stylesheet_is_served() {
 #[tokio::test]
 async fn healthz_and_not_found() {
     let app = app(false);
-    let (status, _, body) = get(&app, "/healthz").await;
+    let (status, _, body) = get(&app, "/healthz", None).await;
     assert_eq!((status, body.as_str()), (StatusCode::OK, "ok"));
-    assert_eq!(get(&app, "/no-such-page").await.0, StatusCode::NOT_FOUND);
+    assert_eq!(get(&app, "/no-such-page", None).await.0, StatusCode::NOT_FOUND);
 }
 
 #[test]

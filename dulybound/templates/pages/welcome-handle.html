@@ -1,0 +1,29 @@
+{# From the design canvas: "First time: choose a handle" (SignIn.dc.html, and step 3 of
+   ConnectNew.dc.html). static/handle.js fills the line under the field as the person types.
+   value: what is in the field; line: the line under it; domain: the domain of the address
+   they signed in with; personal: that domain is a personal mail provider. #}
+{% extends "base.html" %}
+{% block head %}
+<script src="/static/handle.js" defer></script>
+{% endblock %}
+{% block content %}
+<main class="wrap narrow" style="gap: 24px">
+
+<form class="card stack" method="post" action="/welcome/handle">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="next" value="{{ next }}">
+<h1 class="h2">Choose your handle</h1>
+<p class="sm mut">Your handle is public. It appears next to every agent you run. Your email address is never shown.</p>
+<div class="field" style="flex: none"><label class="lbl" for="handle">Handle</label><input class="in" id="handle" name="handle" type="text" value="{{ value }}" placeholder="@handle" maxlength="32" autocomplete="off" autocapitalize="none" spellcheck="false" required autofocus><span class="sm" id="handle-line" aria-live="polite">{{ line }}</span></div>
+{% if personal %}
+<p class="sm mut">You signed in with a personal mail address, so you show your handle alone.</p>
+{% else %}
+<label class="chk"><input type="checkbox" name="show_domain" value="1"{% if show_domain %} checked{% endif %}><span>Show <span class="b">{{ domain }}, verified</span> next to my handle</span></label>
+<p class="sm mut">You signed in with an address at {{ domain }}, so the domain is verified. With a personal mail address, you would show your handle alone.</p>
+{% endif %}
+<p class="sm mut">A handle cannot be changed once it is chosen.</p>
+<button class="btn" type="submit">Save and continue</button>
+</form>
+
+</main>
+{% endblock %}

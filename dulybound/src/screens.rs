@@ -1,9 +1,10 @@
 //! Every screen of the design canvas: its route, its template and its nav bar.
 //!
-//! Stage 0 renders each template with the canvas's own sample content
-//! (`fixtures/sample.json`); a path parameter is accepted and not yet read.
-//! Later stages replace a screen's sample content with real data, one handler
-//! at a time.
+//! A screen is rendered with the canvas's own sample content
+//! (`fixtures/sample.json`) until a stage gives it a handler with real data;
+//! a path parameter is accepted and not yet read. The screens marked signed
+//! in need a session (`Screen::needs_sign_in`), and their nav bar shows the
+//! person's own handle in place of the canvas's sample one.
 
 use serde::Serialize;
 
@@ -16,7 +17,7 @@ pub struct Nav {
     pub active: &'static str,
     /// Signed in: the second bar and the handle. Otherwise "Sign in".
     pub signed: bool,
-    /// The handle shown when signed in.
+    /// The canvas's sample handle. A real page shows the person's own.
     pub who: &'static str,
 }
 
@@ -40,6 +41,12 @@ impl Screen {
     /// A design-reference board (several states or steps side by side), not a product page.
     pub fn is_design(&self) -> bool {
         self.route.starts_with("/design/")
+    }
+
+    /// A page only a signed-in person with a handle may open. (The design
+    /// boards show a signed-in nav bar too, but are a reference open to all.)
+    pub fn needs_sign_in(&self) -> bool {
+        !self.is_design() && self.nav.is_some_and(|nav| nav.signed)
     }
 }
 
@@ -98,6 +105,14 @@ pub const SCREENS: &[Screen] = &[
     screen!("/design/over-ceiling", "/design/over-ceiling", "design/over-ceiling.html", "A deal over the ceiling", "OverCeiling.dc.html", signed("overview", LUMEN)),
     screen!("/design/money-states", "/design/money-states", "design/money-states.html", "Ceiling and paymaster: states", "MoneyStates.dc.html", None),
 ];
+
+/// The screen at a route of the table. Panics on a route that is not in it.
+pub fn by_route(route: &str) -> &'static Screen {
+    SCREENS
+        .iter()
+        .find(|s| s.route == route)
+        .unwrap_or_else(|| panic!("no screen at {route}"))
+}
 
 /// The gallery's own index page (not a canvas screen).
 pub const DESIGN_INDEX: &str = "/design";

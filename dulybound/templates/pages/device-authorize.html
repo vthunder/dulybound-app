@@ -1,0 +1,18 @@
+{# The identity provider's page for handle@<handle domain>: the broker's sign-in window
+   opens it to get this browser's two certs for the handle. Not on the design canvas.
+   static/device-authorize.js does the work and writes the line below. #}
+{% extends "base.html" %}
+{% block head %}
+<script src="/static/device-authorize.js" defer></script>
+{% endblock %}
+{% block content %}
+<main class="wrap narrow" style="gap: 24px">
+
+<div class="card stack">
+<h1 class="h2">Dulybound</h1>
+<p id="msg" class="mut" aria-live="polite">Setting up your handle on this browser.</p>
+<div id="act" style="display: none"><a class="btn" id="act-link" href="/sign-in?next=%2Fdevice-authorize">Sign in to Dulybound</a></div>
+</div>
+
+</main>
+{% endblock %}

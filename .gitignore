@@ -1,6 +1,8 @@
 target/
 *.sqlite
 *.sqlite-journal
+# The dev identity provider key (`make run`): a secret.
+*-idp-key.json
 
 .DS_Store
 **/.DS_Store

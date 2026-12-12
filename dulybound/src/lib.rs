@@ -3,35 +3,71 @@
 //! The binary (`src/main.rs`) is a thin wrapper; the router lives here so
 //! integration tests can boot the real app in-process.
 //!
-//! Stage 0: every screen of the design canvas is a server-rendered template
-//! showing the canvas's sample content. See `screens.rs` for the route table.
+//! Stage 1: people sign in, have an account and a handle, and this server
+//! is the identity provider for `handle@<handle domain>`. Every other
+//! screen of the design canvas is still a server-rendered template showing
+//! the canvas's sample content. See `screens.rs` for the route table.
 
 pub mod config;
 pub mod error;
+pub mod handles;
+pub mod idp;
 pub mod routes;
 pub mod screens;
 pub mod store;
+pub mod verify;
 pub mod views;
 
 use axum::extract::State;
-use axum::http::{header, HeaderValue};
-use axum::routing::get;
+use axum::http::{header, HeaderValue, Method, Uri};
+use axum::routing::{get, post};
 use axum::Router;
+use tower_cookies::{CookieManagerLayer, Cookies};
+use tower_http::cors::{Any, CorsLayer};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 pub use routes::{AppState, Shared};
 
 /// Build the full application router.
 pub fn build_router(state: Shared) -> Router {
+    // The headless access-cert mint is called cross-origin (by the broker's
+    // sign-in window, without credentials), so it gets permissive CORS.
+    let mint = Router::new().route("/access/mint", post(idp::access_mint)).layer(
+        CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods([Method::POST, Method::OPTIONS])
+            .allow_headers([header::CONTENT_TYPE, header::ACCEPT]),
+    );
     let mut router = Router::new()
         .route("/healthz", get(routes::healthz))
         .route("/static/*path", get(routes::static_file))
-        .route(screens::DESIGN_INDEX, get(routes::design_index));
+        .route(screens::DESIGN_INDEX, get(routes::design_index))
+        // Sign-in, sessions, accounts, handles.
+        .route("/session/from-presentation", post(routes::session_from_presentation))
+        .route("/logout", post(routes::logout))
+        .route("/whoami", get(routes::whoami))
+        .route("/welcome/handle", get(routes::welcome_handle).post(routes::choose_handle))
+        .route("/api/handles/check", get(routes::check_handle))
+        .route("/settings/appearance", post(routes::save_appearance))
+        // The identity provider for handle@<handle domain>.
+        .route("/.well-known/browserid", get(idp::well_known))
+        .route("/device_cert", post(idp::device_cert))
+        .route("/device-authorize", get(idp::device_authorize))
+        .merge(mint);
     for screen in screens::SCREENS {
-        router = router.route(
-            screen.route,
-            get(move |State(state): State<Shared>| routes::screen(state, screen)),
-        );
+        router = match screen.route {
+            // Screens with a handler of their own (real data).
+            "/sign-in" => router.route(screen.route, get(routes::sign_in)),
+            "/overview" => router.route(screen.route, get(routes::overview)),
+            "/settings" => router.route(screen.route, get(routes::settings)),
+            // The rest: the canvas's sample content.
+            _ => router.route(
+                screen.route,
+                get(move |State(state): State<Shared>, cookies: Cookies, uri: Uri| {
+                    routes::screen(state, cookies, uri, screen)
+                }),
+            ),
+        };
     }
     router
         .fallback(routes::not_found)
@@ -41,5 +77,6 @@ pub fn build_router(state: Shared) -> Router {
             header::CACHE_CONTROL,
             HeaderValue::from_static("no-cache"),
         ))
+        .layer(CookieManagerLayer::new())
         .with_state(state)
 }

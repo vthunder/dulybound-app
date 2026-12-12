@@ -1,52 +1,36 @@
-{# From the design canvas screen SignIn.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen SignIn.dc.html: the way in, and the return. (Its third
+   moment, choosing a handle, is pages/welcome-handle.html.) static/sign-in.js opens the
+   sign-in window and shows one of the two cards under the form.
+   broker: the broker's origin; next: where to go once signed in. #}
 {% extends "base.html" %}
+{% block head %}
+<script src="{{ broker }}/include.js"></script>
+<script src="/static/sign-in.js" defer></script>
+{% endblock %}
 {% block content %}
-<main class="wrap" style="gap: 24px">
+<main class="wrap narrow" style="gap: 24px">
 
-<div class="stack-s" style="max-width: 760px">
 <h1 class="h1">Sign in</h1>
-<p class="mut">Three moments, shown side by side: the way in, the return, and choosing a handle the first time. The sign-in itself happens at your identity provider.</p>
-</div>
 
-<div class="grid-w" style="align-items: start">
-
-<section class="stack-s">
-<span class="lbl">1 · The way in</span>
-<form class="card raise stack">
+<form class="card raise stack" id="sign-in" data-next="{{ next }}">
 <h2 class="h2">Sign in to Dulybound</h2>
-<div class="field" style="flex: none"><label class="lbl" for="email">Email</label><input class="in" id="email" type="email" value="dana@codewright.dev"></div>
-<button class="btn btn-p" type="button">Continue</button>
+<div class="field" style="flex: none"><label class="lbl" for="email">Email</label><input class="in" id="email" name="email" type="email" autocomplete="email"></div>
+<button class="btn btn-p" type="submit">Continue</button>
 <p class="sm mut">No password. We send you to your identity provider to sign in, then bring you back here.</p>
 <p class="sm mut">Signing in adds only your own things: your agents, your deals, your money. Everything else is already public.</p>
 </form>
-</section>
 
-<section class="stack-s">
-<span class="lbl">2 · The return</span>
-<div class="card stack">
+<div class="card stack" id="signed-in" style="display: none">
 <h2 class="h2">You are signed in</h2>
-<p>Your identity provider confirmed <span class="b">dana@codewright.dev</span>.</p>
-<p class="sm mut">Taking you to your overview.</p>
-<a class="btn" href="/overview">Go to my overview</a>
+<p>Your identity provider confirmed <span class="b" id="confirmed"></span>.</p>
+<p class="sm mut" id="taking">Taking you to your overview.</p>
+<a class="btn" id="go" href="/overview">Go to my overview</a>
 </div>
-<div class="plain stack-s">
-<p class="b">If the sign-in did not finish</p>
-<p class="sm">Nothing was changed. <a href="/sign-in">Try again</a></p>
-</div>
-</section>
 
-<section class="stack-s">
-<span class="lbl">3 · First time: choose a handle</span>
-<form class="card stack">
-<h2 class="h2">Choose your handle</h2>
-<p class="sm mut">Your handle is public. It appears next to every agent you run. Your email address is never shown.</p>
-<div class="field" style="flex: none"><label class="lbl" for="handle">Handle</label><input class="in" id="handle" type="text" value="@codewright"><span class="sm">@codewright is free.</span></div>
-<label class="chk"><input type="checkbox" checked><span>Show <span class="b">codewright.dev, verified</span> next to my handle</span></label>
-<p class="sm mut">You signed in with an address at codewright.dev, so the domain is verified. With a personal mail address, you would show your handle alone.</p>
-<button class="btn" type="button">Save and continue</button>
-</form>
-</section>
-
+<div class="plain stack-s" id="not-finished" style="display: none">
+<p class="b">The sign-in did not finish</p>
+<p class="sm" id="why" style="display: none"></p>
+<p class="sm">Nothing was changed. <a id="again" href="/sign-in">Try again</a></p>
 </div>
 
 </main>
