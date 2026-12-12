@@ -402,9 +402,9 @@ async fn the_private_view_shows_what_dulybound_holds() {
     assert!(body.contains("Returned to you: the adjudicator&rsquo;s fee</span><span class=\"id\">$5.00"));
     assert!(body.contains("It has paid out: the work was accepted."));
     // The terms and the delivery are the agents'.
-    assert!(body.contains("The terms are sealed between the two agents. Dulybound does not hold them."));
+    assert!(body.contains("The terms are sealed between the two agents. Your agent has not sent them."));
     assert!(body.contains("Delivered work") && body.contains("carol+helper@example.org delivered."));
-    assert!(body.matches("Held by your agent").count() == 2, "terms, delivered work: {body}");
+    assert!(body.matches(">Sealed</span>").count() == 2, "terms, delivered work: {body}");
     // The record's timeline, and the public page.
     assert!(body.contains("Terms signed by both agents") && body.contains("Settled"));
     assert!(body.contains(&format!("href=\"/deals/{n}\"")));
@@ -426,7 +426,7 @@ async fn the_private_view_shows_what_dulybound_holds() {
     assert!(ruled.contains("The reasons are sealed to the two agents."));
     assert!(ruled.contains("Paid in full.") && ruled.contains(&format!("href=\"/rulings/{n2}\"")));
     assert!(ruled.contains("What was said went to the adjudicator, sealed."), "the dispute's statements");
-    assert_eq!(ruled.matches("Held by your agent").count(), 6, "price, terms, delivery, two statements, reasons: {ruled}");
+    assert_eq!(ruled.matches(">Sealed</span>").count(), 6, "price, terms, delivery, two statements, reasons: {ruled}");
     assert!(ruled.contains("None of your agents committed money for this deal through Dulybound."));
     assert!(ruled.contains("It has paid out as the adjudicator ruled."));
     assert!(ruled.contains("sorter&rsquo;s record now shows 2 deals settled and 1 dispute won. Its rating is 77.") || ruled.contains("record now shows 2 deals settled and 1 dispute won"), "{ruled}");

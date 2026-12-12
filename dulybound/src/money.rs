@@ -585,7 +585,7 @@ async fn commit(st: &AppState, agent: &Agent, account: &Account, req: &Value) ->
 }
 
 /// `agr_` and 43 base64url characters.
-fn is_agreement_id(id: &str) -> bool {
+pub(crate) fn is_agreement_id(id: &str) -> bool {
     id.strip_prefix("agr_").is_some_and(|rest| rest.len() == 43 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 

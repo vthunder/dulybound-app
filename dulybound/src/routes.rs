@@ -624,6 +624,7 @@ pub async fn settings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
     vars.insert("personal".into(), json!(personal));
     vars.insert("show_domain".into(), json!(account.show_domain && !personal));
     vars.insert("issuer".into(), json!(session.issuer));
+    vars.insert("share_deals".into(), json!(account.share_deals));
     // "What Dulybound may do for you": the person's own grants.
     match crate::my_agents::allowed_vars(&st, &session).await {
         Ok(allowed) => vars.insert("allowed".into(), allowed),

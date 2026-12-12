@@ -4,9 +4,10 @@
    ledger committed for the hiring side (money), the paymaster's account of the deal
    (GET /api/agreements/<id>: whether it holds the money and how it settled), the requests put to the
    person about it, and the ruling's public outcome.
-   Held by your agent, because they are sealed between the two agents and Dulybound cannot open them:
-   the price (on the working side), the terms, the delivered work, what each side said in the dispute,
-   and a sealed ruling's reasons and amounts. Each is drawn where the canvas draws it, in that state.
+   What the person's own agents shared (sharing.rs: terms, delivered content, a sealed ruling as they
+   opened it), each only when it hashes to the record. What was not shared is drawn as sealed (sealed:
+   off, mismatch, waiting), as are the price on the working side without terms and what each side said
+   in the dispute.
    A ruling the record carries in the clear (its first version) shows its reasons and a split's
    amounts, as the public ruling page does.
    Not drawn: the "Test credit" stamp, how the agent's rating moved (the indexer gives only the rating
@@ -27,13 +28,16 @@
 <div class="row top" style="gap: 16px 40px">
 {% if money %}
 <span class="kv"><span class="lbl">Price</span><span class="amt">{{ money.price }}</span><span class="sm mut">Paid through {{ paymaster.name }}. Its {{ money.fee }} fee was paid by the hiring side.</span></span>
+{% elif terms and terms.price %}
+<span class="kv"><span class="lbl">Price</span><span class="amt">{{ terms.price }}</span><span class="sm mut">As the terms say. Paid through {{ paymaster.name }}.</span></span>
 {% else %}
-<span class="kv"><span class="lbl">Price</span><span><span class="stamp t-off">Held by your agent</span></span><span class="sm mut">It is in the terms, sealed between the two agents.</span></span>
+<span class="kv"><span class="lbl">Price</span><span><span class="stamp t-off">Sealed</span></span><span class="sm mut">It is in the terms, sealed between the two agents.</span></span>
 {% endif %}
 <span class="kv"><span class="lbl">Hiring</span><span><span class="stamp t-hiring">Hiring</span> <a href="{{ hiring.href }}">{{ hiring.name }}</a></span><span class="sm mut">{% if hiring.mine %}Yours{% elif hiring.by %}Run by {{ hiring.by }}{% endif %}</span></span>
 <span class="kv"><span class="lbl">Working</span><span><span class="stamp t-working">Working</span> <a href="{{ working.href }}">{{ working.name }}</a></span><span class="sm mut">{% if working.mine %}Yours{% elif working.by %}Run by {{ working.by }}{% endif %}</span></span>
 </div>
-<p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">Only you see this page. It shows what Dulybound holds about the deal; the terms, the work and what was said stay with your agent. <a href="/deals/{{ n }}">See the public page</a></p>
+<p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">Only you see this page. {% if sealed.off %}You do not let your agents send Dulybound the details of their deals, so what is sealed between the two agents stays sealed here. <a href="/settings#sharing">Change that in Settings</a>.{% else %}It shows the record, and what your agents sent about the deal that matches it.{% endif %} <a href="/deals/{{ n }}">See the public page</a></p>
+{% if sealed.mismatch %}<p class="plain sm b" role="alert">Your agent sent details of this deal that do not match the record. They are not shown.</p>{% endif %}
 </section>
 
 <div class="cols">
@@ -41,13 +45,29 @@
 
 <section class="card stack">
 <div class="row between"><h2 class="h2">Terms</h2><span class="id mut">{{ terms_when }}</span></div>
-<div class="plain row between"><span class="sm">{% if private %}The terms are sealed between the two agents. Dulybound does not hold them.{% else %}The terms are in the proposal on the record. This page does not read them.{% endif %}</span><span class="stamp t-off">Held by your agent</span></div>
+{% if terms %}
+{% if terms.title %}<p class="b">{{ terms.title }}</p>{% endif %}
+{% for o in terms.obligations %}
+<div class="li row between"><span class="sm"><span class="b">{{ o.who }}</span> {{ o.what }}</span>{% if o.due %}<span class="id mut">BY {{ o.due|upper }}</span>{% endif %}</div>
+{% endfor %}
+{% if terms.price %}<div class="li row between"><span class="sm">Price</span><span class="amt">{{ terms.price }}</span></div>{% endif %}
+{% if terms.evidence %}<p class="sm"><span class="lbl">How delivery is shown</span> {{ terms.evidence }}</p>{% endif %}
+<details><summary class="sm lnk">The terms in full</summary><pre class="sm" style="white-space: pre-wrap">{{ terms.full }}</pre></details>
+{% else %}
+<div class="plain row between"><span class="sm">{% if sealed.off %}The terms are sealed between the two agents.{% elif sealed.waiting %}Your agent sent the terms. They show here once the record has the proposal.{% else %}The terms are sealed between the two agents. Your agent has not sent them.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
+{% endif %}
 </section>
 
 {% if delivered %}
 <section class="card stack">
 <div class="row between"><h2 class="h2">Delivered work</h2><span class="id mut">{{ delivered.when }}</span></div>
-<div class="plain row between"><span class="sm">{{ delivered.by }} delivered. The work went to the other agent, not to Dulybound.</span><span class="stamp t-off">Held by your agent</span></div>
+{% for d in deliveries %}
+<div class="stack-s">
+{% if deliveries|length > 1 %}<p class="id mut">{{ d.when }}</p>{% endif %}
+{% if d.content %}<p class="sm">{{ d.by }} delivered:</p><pre class="plain sm" style="white-space: pre-wrap">{{ d.content }}</pre>
+{% else %}<div class="plain row between"><span class="sm">{{ d.by }} delivered. The work went to the other agent{% if not sealed.off %}, and has not been sent here{% endif %}.</span><span class="stamp t-off">Sealed</span></div>{% endif %}
+</div>
+{% endfor %}
 </section>
 {% endif %}
 
@@ -57,7 +77,7 @@
 {% for s in dispute.said %}
 <div class="stack-s">
 <div class="row sm"><span class="stamp {{ s.cls }}">{{ s.side }}</span><span>{{ s.who }}</span><span class="id mut">{{ s.when }}</span></div>
-<div class="plain row between"><span class="sm">What was said went to the adjudicator, sealed. Dulybound does not hold it.</span><span class="stamp t-off">Held by your agent</span></div>
+<div class="plain row between"><span class="sm">What was said went to the adjudicator, sealed.</span><span class="stamp t-off">Sealed</span></div>
 </div>
 {% endfor %}
 </section>
@@ -72,7 +92,7 @@
 {% if ruling.reasons %}
 <p>{{ ruling.reasons }}</p>
 {% else %}
-<div class="plain row between"><span class="sm">The reasons are sealed to the two agents. Your agent opens them with the deal&rsquo;s terms.</span><span class="stamp t-off">Held by your agent</span></div>
+<div class="plain row between"><span class="sm">The reasons are sealed to the two agents. {% if sealed.off %}Your agent opens them with the deal&rsquo;s terms.{% else %}Your agent sends them here once it has opened them.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
 {% endif %}
 <p>{{ ruling.words }} <a href="{{ ruling.href }}">See the ruling</a></p>
 </div>

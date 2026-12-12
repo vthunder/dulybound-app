@@ -625,17 +625,39 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
         })
     });
 
+    // What the person's own agents shared about this deal, as far as it
+    // matches the record (sharing.rs). The rest is shown as sealed.
+    let shares = st.store.shares(session.account.id, &id)?;
+    let parties = [text(&row, "proposer"), text(&row, "acceptor")];
+    let opened = crate::sharing::open(&row, &parties, |agent_id| st.store.agent(agent_id).ok().flatten().map(|a| a.identity), &shares);
+    // A public proposal's terms are on the record.
+    let terms = opened.terms.clone().or_else(|| row.get("terms").filter(|t| t.is_object()).cloned());
+    let terms_view = terms.as_ref().map(|t| terms_vars(t, &sides));
+    let sealed = json!({
+        "off": !session.account.share_deals,
+        "mismatch": opened.mismatch,
+        "waiting": opened.waiting,
+    });
+
     let signed = record::signed(&row);
     let terms_when = if signed {
         format!("SIGNED BY BOTH AGENTS · {}", record::day_time(time(&row, "acceptance_time")).to_uppercase())
     } else {
         format!("PROPOSED · {}", record::day_time(time(&row, "proposal_time")).to_uppercase())
     };
-    let delivery = record::evidence(&row).filter(|e| text(e, "kind") == "delivery").last();
-    let delivered = delivery.map(|e| {
-        let by = sides.side(text(e, "by")).map(|w| w.name.clone()).unwrap_or_else(|| text(e, "by").to_string());
-        json!({ "when": format!("DELIVERED · {}", record::day_time(time(e, "time")).to_uppercase()), "by": by })
-    });
+    // Every delivery on the record, with its content when an agent shared it.
+    let deliveries: Vec<Value> = record::evidence(&row)
+        .filter(|e| text(e, "kind") == "delivery")
+        .map(|e| {
+            let by = sides.side(text(e, "by")).map(|w| w.name.clone()).unwrap_or_else(|| text(e, "by").to_string());
+            let content = opened.deliveries.get(text(e, "id")).map(|c| match c {
+                Value::String(s) => s.clone(),
+                other => serde_json::to_string_pretty(other).unwrap_or_default(),
+            });
+            json!({ "when": format!("DELIVERED · {}", record::day_time(time(e, "time")).to_uppercase()), "by": by, "content": content })
+        })
+        .collect();
+    let delivered = deliveries.last().cloned();
 
     // The dispute: who said something, and when. What they said is sealed.
     let said: Vec<Value> = record::evidence(&row)
@@ -660,6 +682,8 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
     // and the public ruling page shows them; a sealed one opens only with the
     // deal's private terms, which Dulybound does not hold.
     let ruling = row.get("ruling").filter(|r| r.is_object()).map(|ruling| {
+        // A sealed ruling as the person's agent opened it and shared it.
+        let ruling = opened.ruling.as_ref().unwrap_or(ruling);
         let words = record::outcome_words(record::ruling_outcome(&row)).unwrap_or("");
         let reasons = ruling.get("reasoning").and_then(Value::as_str).map(str::trim).unwrap_or("");
         let amount = |key: &str| ruling.pointer(&format!("/split/{key}")).and_then(Value::as_str).unwrap_or("").to_string();
@@ -731,14 +755,21 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
             "stamp": stamp,
             "private": private,
             "side_line": side_line,
-            "headline": if job.is_empty() { record::line(&sides, &row) } else { job },
+            "headline": match terms.as_ref().map(|t| text(t, "title")).filter(|t| !t.is_empty()) {
+                Some(title) => title.to_string(),
+                None if job.is_empty() => record::line(&sides, &row),
+                None => job,
+            },
             "summary": record::summary(&sides, &row),
             "hiring": party(&sides.payer),
             "working": party(&sides.payee),
             "paymaster": { "name": pm_name, "line": pm_line },
             "money": money,
             "terms_when": terms_when,
+            "terms": terms_view,
+            "sealed": sealed,
             "delivered": delivered,
+            "deliveries": deliveries,
             "dispute": dispute,
             "ruling": ruling,
             "timeline": record::timeline(&names, &services, &sides, &row, number),
@@ -746,6 +777,43 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
             "afterwards": afterwards,
         })),
     ))
+}
+
+/// The terms as the private deal page draws them: what each side owes and
+/// by when, the price, and the whole object for anyone who wants it.
+fn terms_vars(terms: &Value, sides: &Sides) -> Value {
+    let name = |who: &str| sides.side(who).map(|w| w.name.clone()).unwrap_or_else(|| who.to_string());
+    let obligations: Vec<Value> = terms
+        .get("obligations")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|o| {
+            json!({
+                "who": name(text(o, "by")),
+                "what": text(o, "what"),
+                "due": o.get("deadline_at").and_then(Value::as_i64).map(|t| record::full(Some(t))),
+            })
+        })
+        .collect();
+    let price = terms.get("price").map(|p| match (text(p, "amount"), text(p, "currency")) {
+        (amount, "USD") if !amount.is_empty() => format!("${amount}"),
+        (amount, currency) if !amount.is_empty() => format!("{amount} {currency}"),
+        _ => String::new(),
+    });
+    // The salts are what makes the hash private; nothing to read in them.
+    let mut shown = terms.clone();
+    if let Some(m) = shown.as_object_mut() {
+        m.remove("salt");
+        m.remove("money_salt");
+    }
+    json!({
+        "title": text(terms, "title"),
+        "obligations": obligations,
+        "price": price.filter(|p| !p.is_empty()),
+        "evidence": text(terms, "evidence"),
+        "full": serde_json::to_string_pretty(&shown).unwrap_or_default(),
+    })
 }
 
 // --------------------------------------------------------------------------

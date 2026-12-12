@@ -405,6 +405,7 @@ async fn with_a_personal_mail_address_the_handle_is_shown_alone() {
         ),
         ("pay", json!({ "state": "no_ceiling", "name": "pay.test" })),
         ("updated", json!(false)),
+        ("share_deals", json!(true)),
     ] {
         vars.insert(key.into(), value);
     }

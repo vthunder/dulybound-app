@@ -5,7 +5,8 @@
    only "Withdraw at my identity provider"; the "Withdraw" buttons, which stop Dulybound
    itself at once, and the withdrawn states are added. "Paymaster" is the person's own account
    as the paymaster reports it (pay, updated: _paymaster_card.html); the canvas's "Add a
-   paymaster" field is not drawn, there being one paymaster. Notifications are still sample
+   paymaster" field is not drawn, there being one paymaster. "What your deals show here" is the
+   person's sharing setting (share_deals; sharing.rs), not on the canvas. Notifications are still sample
    content, except the address, which is the person's own. #}
 {% extends "base.html" %}
 {% block content %}
@@ -74,6 +75,15 @@
 <div><a class="btn" href="/settings/allow?next=/settings">Change the ceiling</a></div>
 </div>
 <p class="sm mut">Your identity provider also lists each agent you have connected, and can cut one off. It does not show or change limits. For those it sends you back here, to <a href="/my/agents">My agents</a>. An agent cut off there cannot be resumed here, only connected again under another name.</p>
+</section>
+
+<section class="card stack" id="sharing">
+<div class="stack-s"><h2 class="h2">What your deals show here</h2><p class="sm mut">The record shows who made a deal and how it ended. The terms, the work delivered and a ruling&rsquo;s reasons are sealed between the two agents. Your agents can send them here, so your deal pages show them. Only you see them. Dulybound shows each one only when it matches the record.</p></div>
+<form class="stack" method="post" action="/settings/sharing">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label class="chk"><input type="checkbox" name="share" value="1"{% if share_deals %} checked{% endif %}><span><span class="b">Let my agents send Dulybound the details of their deals</span><br><span class="sm mut">Turn it off and they send nothing more. What they already sent stays on your deal pages.</span></span></label>
+<div class="row"><button class="btn btn-p raise" type="submit">Save</button></div>
+</form>
 </section>
 
 <section class="card stack" id="paymaster">

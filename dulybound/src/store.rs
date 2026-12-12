@@ -36,6 +36,9 @@ pub struct Account {
     /// Show the address's domain, as verified, next to the handle.
     pub show_domain: bool,
     pub created_at: i64,
+    /// Let the person's agents send Dulybound what the record does not show
+    /// about their deals (`sharing.rs`). On unless the person turned it off.
+    pub share_deals: bool,
 }
 
 impl Account {
@@ -269,6 +272,27 @@ pub struct OutboxRow {
     pub last_error: Option<String>,
 }
 
+/// What an agent sent about one deal (`sharing.rs`).
+#[derive(Debug, Clone)]
+pub struct Share {
+    pub agent_id: i64,
+    pub terms: Option<serde_json::Value>,
+    /// Evidence id → the content delivered.
+    pub deliveries: serde_json::Value,
+    pub ruling: Option<serde_json::Value>,
+    pub updated_at: i64,
+}
+
+pub struct NewShare<'a> {
+    pub agent_id: i64,
+    pub account_id: i64,
+    pub agreement_id: &'a str,
+    pub terms: Option<&'a serde_json::Value>,
+    pub deliveries: &'a [(String, serde_json::Value)],
+    pub ruling: Option<&'a serde_json::Value>,
+    pub now: i64,
+}
+
 /// One thing a listing offers, at a listed price.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Offer {
@@ -319,7 +343,8 @@ const SCHEMA: &str = r#"
         address      TEXT NOT NULL UNIQUE,
         handle       TEXT UNIQUE,
         show_domain  INTEGER NOT NULL DEFAULT 0,
-        created_at   INTEGER NOT NULL
+        created_at   INTEGER NOT NULL,
+        share_deals  INTEGER NOT NULL DEFAULT 1
     );
     CREATE TABLE IF NOT EXISTS sessions (
         id          TEXT PRIMARY KEY,
@@ -486,6 +511,21 @@ const SCHEMA: &str = r#"
         sent_at      INTEGER,
         last_error   TEXT
     );
+    -- What a person's agent sent about one of its deals (`sharing.rs`):
+    -- the full terms, delivered content by evidence id, a sealed ruling as
+    -- the agent opened it. JSON; none of it is believed until it hashes to
+    -- the record, which is checked when it is shown.
+    CREATE TABLE IF NOT EXISTS deal_shares (
+        agent_id      INTEGER NOT NULL REFERENCES agents(id),
+        agreement_id  TEXT NOT NULL,
+        account_id    INTEGER NOT NULL REFERENCES accounts(id),
+        terms         TEXT,
+        deliveries    TEXT NOT NULL DEFAULT '{}',
+        ruling        TEXT,
+        updated_at    INTEGER NOT NULL,
+        PRIMARY KEY (agent_id, agreement_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_deal_shares_account ON deal_shares(account_id, agreement_id);
     -- An agent's listing in the directory: what it offers, its prices and
     -- its standard terms (`listing.rs`). Dulybound's own, not the record's.
     -- `offers` and `terms` are JSON arrays; prices are cents. `listed`: shown
@@ -506,7 +546,7 @@ const SCHEMA: &str = r#"
 /// EXISTS). Each runs on every open and its error is ignored, so each must be
 /// safe to repeat: an `ALTER TABLE … ADD COLUMN` fails harmlessly the second
 /// time. Append only; never edit or reorder a line that has shipped.
-const MIGRATIONS: &[&str] = &[];
+const MIGRATIONS: &[&str] = &["ALTER TABLE accounts ADD COLUMN share_deals INTEGER NOT NULL DEFAULT 1"];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     Ok(Account {
@@ -515,6 +555,7 @@ fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         handle: r.get(2)?,
         show_domain: r.get::<_, i64>(3)? != 0,
         created_at: r.get(4)?,
+        share_deals: r.get::<_, i64>(5)? != 0,
     })
 }
 
@@ -648,7 +689,7 @@ fn listing_from_row_at(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Lis
     })
 }
 
-const ACCOUNT_COLUMNS: &str = "a.id, a.address, a.handle, a.show_domain, a.created_at";
+const ACCOUNT_COLUMNS: &str = "a.id, a.address, a.handle, a.show_domain, a.created_at, a.share_deals";
 
 impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
@@ -1016,6 +1057,65 @@ impl Store {
             "SELECT {AGENT_COLUMNS} FROM agents WHERE account_id = ?1 AND state != 'removed' ORDER BY id"
         ))?;
         let rows = stmt.query_map(params![account_id], agent_from_row)?;
+        rows.collect()
+    }
+
+    // ------------------------------------------------------------------
+    // What agents share about their deals
+    // ------------------------------------------------------------------
+
+    pub fn set_share_deals(&self, account_id: i64, share: bool) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE accounts SET share_deals = ?1 WHERE id = ?2", params![share as i64, account_id])?;
+        Ok(())
+    }
+
+    /// Add what an agent sent to what it sent before about the same deal:
+    /// terms and a ruling replace, deliveries are added by evidence id.
+    pub fn add_share(&self, share: &NewShare<'_>) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let old: Option<String> = tx
+            .query_row(
+                "SELECT deliveries FROM deal_shares WHERE agent_id = ?1 AND agreement_id = ?2",
+                params![share.agent_id, share.agreement_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let mut deliveries: serde_json::Map<String, serde_json::Value> =
+            old.and_then(|o| serde_json::from_str(&o).ok()).unwrap_or_default();
+        for (evidence, content) in share.deliveries {
+            deliveries.insert(evidence.clone(), content.clone());
+        }
+        let deliveries = serde_json::Value::Object(deliveries).to_string();
+        let terms = share.terms.map(|t| t.to_string());
+        let ruling = share.ruling.map(|r| r.to_string());
+        tx.execute(
+            "INSERT INTO deal_shares (agent_id, agreement_id, account_id, terms, deliveries, ruling, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT (agent_id, agreement_id) DO UPDATE SET
+               terms = coalesce(?4, terms), deliveries = ?5, ruling = coalesce(?6, ruling), updated_at = ?7",
+            params![share.agent_id, share.agreement_id, share.account_id, terms, deliveries, ruling, share.now],
+        )?;
+        tx.commit()
+    }
+
+    /// What an account's agents sent about one deal (one row per agent).
+    pub fn shares(&self, account_id: i64, agreement_id: &str) -> rusqlite::Result<Vec<Share>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT agent_id, terms, deliveries, ruling, updated_at FROM deal_shares
+              WHERE account_id = ?1 AND agreement_id = ?2 ORDER BY agent_id",
+        )?;
+        let rows = stmt.query_map(params![account_id, agreement_id], |r| {
+            Ok(Share {
+                agent_id: r.get(0)?,
+                terms: r.get::<_, Option<String>>(1)?.map(json_column),
+                deliveries: json_column(r.get(2)?),
+                ruling: r.get::<_, Option<String>>(3)?.map(json_column),
+                updated_at: r.get(4)?,
+            })
+        })?;
         rows.collect()
     }
 
@@ -1506,6 +1606,7 @@ impl Store {
                             handle: r.get(5)?,
                             show_domain: r.get::<_, i64>(6)? != 0,
                             created_at: r.get(7)?,
+                            share_deals: r.get::<_, i64>(8)? != 0,
                         },
                     ))
                 },

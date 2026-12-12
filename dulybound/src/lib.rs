@@ -42,6 +42,7 @@ pub mod record;
 pub mod requests;
 pub mod routes;
 pub mod screens;
+pub mod sharing;
 pub mod store;
 pub mod verify;
 pub mod views;
@@ -86,6 +87,10 @@ pub fn build_router(state: Shared) -> Router {
         .route("/api/agents/check", post(money::api_check))
         .route("/api/commit", post(money::api_commit))
         .route("/api/requests/poll", post(requests::api_poll))
+        // What agents share about their deals, if their person lets them.
+        .route("/api/deals/sharing", post(sharing::api_sharing))
+        .route("/api/deals/share", post(sharing::api_share))
+        .route("/settings/sharing", post(sharing::save_setting))
         // The person's answer to a request, and their account at the paymaster.
         .route("/requests/:id/:answer", post(requests::answer))
         .route("/settings/paymaster/setup", post(pay_pages::setup))
