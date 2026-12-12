@@ -131,7 +131,7 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
         };
         vars.insert("gate".into(), json!(gate));
         vars.insert("withdrawn".into(), withdrawn_vars(st, session, &standing));
-        vars.insert("connect_api".into(), json!(format!("{}/api/connect", st.config.origin)));
+        vars.insert("connect_origin".into(), json!(st.config.origin));
         let screen = screens::by_route(MY_AGENTS);
         st.views.page(screen.template, screen.title, nav_for("agents", Some(session)), &st.config.origin, vars)
     };
