@@ -17,9 +17,13 @@ path = "src/main.rs"
 # BrowserID protocol pieces, at the same pinned revision mingo uses: the
 # device-cert types the identity provider issues (core), and verification of
 # the presentation a person signs in with (rp, dnssec).
-browserid-core = { git = "https://github.com/vthunder/browserid-ng", rev = "1a309f9dc8ae2c5148d50bb1860e713278075df9" }
-browserid-dnssec = { git = "https://github.com/vthunder/browserid-ng", rev = "1a309f9dc8ae2c5148d50bb1860e713278075df9" }
-browserid-rp = { git = "https://github.com/vthunder/browserid-ng", rev = "1a309f9dc8ae2c5148d50bb1860e713278075df9" }
+browserid-core = { git = "https://github.com/vthunder/browserid-ng", rev = "1919117a25d0d211180e2c139580ea043753d213" }
+browserid-dnssec = { git = "https://github.com/vthunder/browserid-ng", rev = "1919117a25d0d211180e2c139580ea043753d213" }
+browserid-rp = { git = "https://github.com/vthunder/browserid-ng", rev = "1919117a25d0d211180e2c139580ea043753d213" }
+# The manager side of managed agents (`browserid_agent::manager::Manager`):
+# registering agents at a person's registry and signing their agent records.
+# TEMPORARY: this rev predates managed agents; the workspace Cargo.toml
+browserid-agent = { git = "https://github.com/vthunder/browserid-ng", rev = "1919117a25d0d211180e2c139580ea043753d213" }
 
 tokio = { version = "1", features = ["full"] }
 axum = "0.7"

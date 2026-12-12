@@ -27,6 +27,21 @@ pub struct Config {
     /// Base URL of the indexer the public pages read the record through
     /// (browserid-pay's `crates/indexer`), no trailing slash.
     pub indexer: String,
+    /// The manager's identity (`manager@<site domain>`): the grantee of what a
+    /// person allows Dulybound to do. Its certs are issued by this server's
+    /// identity provider key, so its domain publishes the same `_browserid`
+    /// record as the handle domain.
+    pub manager_identity: String,
+    /// Where the manager's two keys are kept (authentication and
+    /// authorization seeds). Generated on first start.
+    pub manager_key_file: PathBuf,
+    /// The record, as an audience: where agents write agreements.
+    pub record_audience: String,
+    /// The relay, as an audience: where agents message each other.
+    pub relay_audience: String,
+    /// The paymaster's origin. Its `/.well-known/paymaster` document names
+    /// it, and its origin is the audience of the grant that carries the ceiling.
+    pub paymaster: String,
     /// Dev mode: templates, static files and sample data are read from the
     /// source tree on every request instead of from the copies in the binary,
     /// and the session cookie is not marked Secure (plain http on localhost).
@@ -41,13 +56,25 @@ fn env_or(key: &str, default: impl Into<String>) -> String {
     std::env::var(key).unwrap_or_else(|_| default.into())
 }
 
+/// The host (with any port) of an origin: `https://dulybound.org` → `dulybound.org`.
+pub fn host_of_origin(origin: &str) -> String {
+    let rest = origin.split("://").last().unwrap_or(origin);
+    rest.split('/').next().unwrap_or(rest).to_lowercase()
+}
+
 impl Config {
     pub fn from_env() -> Self {
+        let origin = env_or("DULYBOUND_ORIGIN", "http://localhost:7895").trim_end_matches('/').to_string();
         Self {
             bind: env_or("DULYBOUND_BIND", "0.0.0.0:7895"),
-            origin: env_or("DULYBOUND_ORIGIN", "http://localhost:7895")
-                .trim_end_matches('/')
-                .to_string(),
+            manager_identity: env_or("DULYBOUND_MANAGER", format!("manager@{}", host_of_origin(&origin))).to_lowercase(),
+            manager_key_file: std::env::var("DULYBOUND_MANAGER_KEY_FILE")
+                .map(PathBuf::from)
+                .unwrap_or_else(|_| home().join(".dulybound").join("manager-key.json")),
+            record_audience: env_or("DULYBOUND_RECORD_AUDIENCE", "sbo+raw://avail:turing:506/"),
+            relay_audience: env_or("DULYBOUND_RELAY_AUDIENCE", "https://relay.dsp.fyi").trim_end_matches('/').to_string(),
+            paymaster: env_or("DULYBOUND_PAYMASTER", "https://pay.dsp.fyi").trim_end_matches('/').to_string(),
+            origin,
             handle_domain: env_or("DULYBOUND_HANDLE_DOMAIN", "users.dulybound.org").to_lowercase(),
             broker_domain: env_or("DULYBOUND_BROKER_DOMAIN", "browserid.me"),
             idp_key_file: std::env::var("DULYBOUND_IDP_KEY_FILE")
@@ -88,6 +115,11 @@ impl Config {
         }
     }
 
+    /// The domain of the manager's identity: the issuer of its certs.
+    pub fn manager_domain(&self) -> &str {
+        self.manager_identity.rsplit('@').next().unwrap_or("")
+    }
+
     /// `scheme://host` of the broker: https, except on localhost (dev).
     pub fn broker_origin(&self) -> String {
         let d = &self.broker_domain;
@@ -122,10 +154,7 @@ impl Config {
 pub fn load_or_generate_keypair(path: &std::path::Path) -> anyhow::Result<KeyPair> {
     use base64::Engine;
     let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let from_seed = |secret: &str| -> anyhow::Result<KeyPair> {
-        let seed = b64.decode(secret.trim())?;
-        KeyPair::from_seed(&seed).map_err(|e| anyhow::anyhow!("invalid key seed: {}", e))
-    };
+    let from_seed = key_from_seed;
 
     if let Ok(secret) = std::env::var("DULYBOUND_IDP_SECRET") {
         return from_seed(&secret);
@@ -156,6 +185,68 @@ pub fn load_or_generate_keypair(path: &std::path::Path) -> anyhow::Result<KeyPai
     }
 }
 
+fn key_from_seed(secret: &str) -> anyhow::Result<KeyPair> {
+    use base64::Engine;
+    let seed = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(secret.trim())?;
+    KeyPair::from_seed(&seed).map_err(|e| anyhow::anyhow!("invalid key seed: {}", e))
+}
+
+/// The manager's two keys: the authentication key signs its calls to a
+/// person's registry, the authorization (config) key signs agent records.
+pub struct ManagerKeys {
+    pub auth: KeyPair,
+    pub config: KeyPair,
+}
+
+impl ManagerKeys {
+    pub fn generate() -> Self {
+        Self { auth: KeyPair::generate(), config: KeyPair::generate() }
+    }
+}
+
+/// Load the manager's keys, or generate and save them: `{ "auth_key": …,
+/// "config_key": … }`, each a base64url 32-byte seed, file mode 0600.
+///
+/// `DULYBOUND_MANAGER_SECRET` (`<auth seed>.<config seed>`) wins over the
+/// file, as `DULYBOUND_IDP_SECRET` does for the identity provider's key.
+/// Losing these keys loses nothing a person allowed: the certs are issued
+/// again at start, and a grant names the manager's identity and holder, not
+/// its keys.
+pub fn load_or_generate_manager_keys(path: &std::path::Path) -> anyhow::Result<ManagerKeys> {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    if let Ok(secret) = std::env::var("DULYBOUND_MANAGER_SECRET") {
+        let (auth, config) = secret
+            .trim()
+            .split_once('.')
+            .ok_or_else(|| anyhow::anyhow!("DULYBOUND_MANAGER_SECRET is not <auth seed>.<config seed>"))?;
+        return Ok(ManagerKeys { auth: key_from_seed(auth)?, config: key_from_seed(config)? });
+    }
+    if path.exists() {
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        let seed = |name: &str| {
+            v.get(name).and_then(|s| s.as_str()).ok_or_else(|| anyhow::anyhow!("manager key file missing {name}"))
+        };
+        return Ok(ManagerKeys { auth: key_from_seed(seed("auth_key")?)?, config: key_from_seed(seed("config_key")?)? });
+    }
+    let keys = ManagerKeys::generate();
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).ok();
+    }
+    let json = serde_json::to_string_pretty(&serde_json::json!({
+        "auth_key": b64.encode(keys.auth.secret_bytes()),
+        "config_key": b64.encode(keys.config.secret_bytes()),
+    }))?;
+    std::fs::write(path, json)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    tracing::info!("generated new manager keys at {}", path.display());
+    Ok(keys)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,8 +261,32 @@ mod tests {
             idp_contact: None,
             db_path: PathBuf::from("/nonexistent"),
             indexer: "http://indexer.invalid".into(),
+            manager_identity: format!("manager@{}", host_of_origin(origin)),
+            manager_key_file: PathBuf::from("/nonexistent"),
+            record_audience: "sbo+raw://record.test/".into(),
+            relay_audience: "https://relay.test".into(),
+            paymaster: "https://pay.test".into(),
             dev: false,
         }
+    }
+
+    #[test]
+    fn the_manager_is_named_at_the_site_domain() {
+        let c = config("https://dulybound.org", "users.dulybound.org");
+        assert_eq!((c.manager_identity.as_str(), c.manager_domain()), ("manager@dulybound.org", "dulybound.org"));
+        assert_eq!(host_of_origin("http://localhost:7895"), "localhost:7895");
+    }
+
+    #[test]
+    fn generated_manager_keys_are_read_back() {
+        let dir = std::env::temp_dir().join(format!("dulybound-mkey-{}", std::process::id()));
+        let path = dir.join("manager-key.json");
+        let first = load_or_generate_manager_keys(&path).unwrap();
+        let second = load_or_generate_manager_keys(&path).unwrap();
+        assert_eq!(first.auth.public_key().key_hash(), second.auth.public_key().key_hash());
+        assert_eq!(first.config.public_key().key_hash(), second.config.public_key().key_hash());
+        assert_ne!(first.auth.public_key().key_hash(), first.config.public_key().key_hash());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

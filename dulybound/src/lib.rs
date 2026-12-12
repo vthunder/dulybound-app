@@ -3,17 +3,26 @@
 //! The binary (`src/main.rs`) is a thin wrapper; the router lives here so
 //! integration tests can boot the real app in-process.
 //!
-//! Stage 2: people sign in, have an account and a handle, this server is
-//! the identity provider for `handle@<handle domain>`, and the public pages
-//! show the record, read through the indexer (`public.rs`). The signed-in
-//! screens of the design canvas are still server-rendered templates showing
-//! the canvas's sample content. See `screens.rs` for the route table.
+//! Stage 3: people sign in, have an account and a handle, this server is
+//! the identity provider for `handle@<handle domain>` and for their agents
+//! (`handle+name@…`), the public pages show the record, read through the
+//! indexer (`public.rs`), and the server is the manager (`manager.rs`): a
+//! person allows it two things at their wallet, and it connects their
+//! agents (`connect.rs`) and keeps their limits (`my_agents.rs`). The other
+//! signed-in screens of the design canvas are still server-rendered
+//! templates showing the canvas's sample content. See `screens.rs` for the
+//! route table.
 
 pub mod config;
+pub mod connect;
 pub mod error;
 pub mod handles;
 pub mod idp;
 pub mod indexer;
+pub mod limits;
+pub mod manager;
+pub mod my_agents;
+pub mod proof;
 pub mod public;
 pub mod record;
 pub mod routes;
@@ -53,6 +62,21 @@ pub fn build_router(state: Shared) -> Router {
         .route("/welcome/handle", get(routes::welcome_handle).post(routes::choose_handle))
         .route("/api/handles/check", get(routes::check_handle))
         .route("/settings/appearance", post(routes::save_appearance))
+        // The agent-facing API: asking to be connected, and credentials.
+        .route("/api/connect", post(connect::api_connect))
+        .route("/api/connect/poll", post(connect::api_poll))
+        .route("/api/agents/credentials", post(connect::api_credentials))
+        // What a person allows Dulybound: the lead-in, and the trip to the wallet.
+        .route("/settings/allow", get(connect::allow_page))
+        .route("/api/grants/request", post(connect::api_grants_request))
+        .route("/api/grants/poll", post(connect::api_grants_poll))
+        .route("/settings/grants/withdraw", post(my_agents::withdraw))
+        // Answering a connect link.
+        .route("/connect/:code/allow", post(connect::allow))
+        .route("/connect/:code/:answer", post(connect::decline))
+        // My agents.
+        .route("/my/agents/pause-all", post(my_agents::pause_all))
+        .route("/my/agents/:id/:action", post(my_agents::agent_action))
         // The identity provider for handle@<handle domain>.
         .route("/.well-known/browserid", get(idp::well_known))
         .route("/device_cert", post(idp::device_cert))
@@ -67,6 +91,8 @@ pub fn build_router(state: Shared) -> Router {
             "/sign-in" => router.route(screen.route, get(routes::sign_in)),
             "/overview" => router.route(screen.route, get(routes::overview)),
             "/settings" => router.route(screen.route, get(routes::settings)),
+            "/my/agents" => router.route(screen.route, get(my_agents::my_agents)),
+            "/connect/:code" => router.route(screen.route, get(connect::connect)),
             // The public pages: the record, through the indexer.
             "/" => router.route(screen.route, get(public::home)),
             "/directory" => router.route(screen.route, get(public::directory)),

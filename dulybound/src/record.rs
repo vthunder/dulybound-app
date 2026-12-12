@@ -364,6 +364,11 @@ pub fn full(t: Option<i64>) -> String {
     fmt(t, "%-d %b %Y, %H:%M").to_uppercase()
 }
 
+/// "2 OCT 2026"
+pub fn day_year(t: Option<i64>) -> String {
+    fmt(t, "%-d %b %Y").to_uppercase()
+}
+
 /// "JUNE 2026"
 pub fn month(t: Option<i64>) -> String {
     fmt(t, "%B %Y").to_uppercase()

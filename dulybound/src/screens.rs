@@ -66,9 +66,11 @@ impl Screen {
     }
 
     /// A page only a signed-in person with a handle may open. (The design
-    /// boards show a signed-in nav bar too, but are a reference open to all.)
+    /// boards show a signed-in nav bar too, but are a reference open to all.
+    /// A connect link opens for a visitor too: it shows who is asking, and
+    /// the way in.)
     pub fn needs_sign_in(&self) -> bool {
-        !self.is_design() && self.nav.is_some_and(|nav| nav.signed)
+        !self.is_design() && self.route != "/connect/:code" && self.nav.is_some_and(|nav| nav.signed)
     }
 }
 

@@ -140,7 +140,7 @@ async fn on_the_handle_domains_host_the_audience_is_that_origin() {
 async fn signed_in_pages_send_a_visitor_to_sign_in() {
     let app = app(false);
     let gated: Vec<_> = SCREENS.iter().filter(|s| s.needs_sign_in()).collect();
-    assert_eq!(gated.len(), 11);
+    assert_eq!(gated.len(), 10);
     for screen in &gated {
         let reply = get(&app, screen.example, None).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", screen.example);
@@ -395,6 +395,14 @@ async fn with_a_personal_mail_address_the_handle_is_shown_alone() {
         ("handle", json!("ada")),
         ("address", json!("the address")),
         ("issuer", json!("broker.example")),
+        (
+            "allowed",
+            json!({
+                "idp": "broker.example", "idp_href": "https://broker.example", "paymaster": "pay.test", "ceiling": null,
+                "agents": { "state": "none", "since": "", "when": "" },
+                "money": { "state": "none", "since": "", "when": "" },
+            }),
+        ),
     ] {
         vars.insert(key.into(), value);
     }

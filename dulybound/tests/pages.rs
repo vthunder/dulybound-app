@@ -55,7 +55,8 @@ async fn every_screen_renders(dev: bool) {
     assert!(SCREENS.len() >= 31);
     for screen in SCREENS {
         // A signed-in page is asked for by a signed-in browser; the rest by anyone.
-        let who = screen.needs_sign_in().then_some(&browser);
+        // (A connect link opens for both; the table gives it its signed-in nav bar.)
+        let who = (screen.needs_sign_in() || screen.route == "/connect/:code").then_some(&browser);
         let (status, content_type, body) = get(&app, screen.example, who).await;
         assert_eq!(status, StatusCode::OK, "{} ({})", screen.example, body);
         assert!(content_type.starts_with("text/html"), "{}: {content_type}", screen.example);
@@ -105,7 +106,7 @@ async fn pages_carry_their_sample_content() {
         ("/my/deals", "Runner, from Probe"),
         ("/earnings", "width: 100%"),
         ("/my/listing", "href=\"/agents/codewright/examiner\""),
-        ("/connect/7Q4-M2K", "7Q4-M2K"),
+        ("/connect/7Q4-M2K", "Two things to allow, once"),
         ("/design/new-account", "A clean record"),
     ] {
         let (_, _, body) = get(&app, path, Some(&browser)).await;
@@ -121,9 +122,11 @@ async fn path_parameters_are_accepted() {
     let (app, browser) = signed_in(false).await;
     // (On the pages that still show sample content. A public page reads its
     // parameter: public.rs.)
-    for path in ["/my/deals/0426", "/connect/R82-TPX", "/requests/7"] {
+    for path in ["/my/deals/0426", "/requests/7"] {
         assert_eq!(get(&app, path, Some(&browser)).await.0, StatusCode::OK, "{path}");
     }
+    // A connect link is a real one, or nothing.
+    assert_eq!(get(&app, "/connect/R82-TPX", Some(&browser)).await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

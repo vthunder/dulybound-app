@@ -5,7 +5,7 @@
 
 use std::sync::Arc;
 
-use dulybound::config::{load_or_generate_keypair, Config};
+use dulybound::config::{load_or_generate_keypair, load_or_generate_manager_keys, Config};
 use dulybound::store::Store;
 use dulybound::{build_router, AppState, Shared};
 
@@ -40,7 +40,24 @@ async fn main() -> anyhow::Result<()> {
         config.handle_domain
     );
 
-    let state: Shared = Arc::new(AppState::new(store, config, keypair)?);
+    // The manager. Its certs are issued by the same key, so the site domain
+    // is an issuer too and needs the same record.
+    let manager_keys = load_or_generate_manager_keys(&config.manager_key_file)?;
+    tracing::info!(
+        manager = %config.manager_identity,
+        holder = dulybound::manager::MANAGER_HOLDER,
+        record = %dulybound::idp::browserid_record(&keypair.public_key()),
+        "manager keys loaded (`record` must also be the _browserid.{} TXT)",
+        config.manager_domain()
+    );
+    tracing::info!(
+        record_audience = %config.record_audience,
+        relay_audience = %config.relay_audience,
+        paymaster = %config.paymaster,
+        "manager audiences"
+    );
+
+    let state: Shared = Arc::new(AppState::new(store, config, keypair, manager_keys)?);
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(&bind).await?;

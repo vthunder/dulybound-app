@@ -12,16 +12,41 @@ use axum::body::Body;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
 use browserid_core::keys::KeyPair;
-use dulybound::config::Config;
+use dulybound::config::{Config, ManagerKeys};
+use dulybound::manager::{ListingFuture, Paymaster, PaymasterListing};
 use dulybound::store::Store;
 use dulybound::verify::{PresentationVerifier, Verified, VerifyFuture};
 use dulybound::{build_router, AppState, Shared};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 pub const ORIGIN: &str = "https://dulybound.test";
 pub const HANDLE_DOMAIN: &str = "users.dulybound.test";
 pub const COOKIE: &str = "dulybound_session";
+/// The connect link every test app starts with (`screens.rs` names it).
+pub const SAMPLE_CODE: &str = "7Q4-M2K";
+pub const MANAGER: &str = "manager@dulybound.test";
+pub const RECORD_AUDIENCE: &str = "sbo+raw://record.test/";
+pub const RELAY_AUDIENCE: &str = "https://relay.test";
+pub const PAYMASTER: &str = "https://pay.test";
+pub const PAYMASTER_IDENTITY: &str = "paymaster@pay.test";
+
+/// Stands in for the paymaster's `/.well-known/paymaster`. It can be taken down.
+#[derive(Clone, Default)]
+pub struct FakePaymaster {
+    pub down: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Paymaster for FakePaymaster {
+    fn listing(&self) -> ListingFuture<'_> {
+        Box::pin(async move {
+            match self.down.load(std::sync::atomic::Ordering::SeqCst) {
+                true => Err("the fake paymaster is down".to_string()),
+                false => Ok(PaymasterListing { identity: PAYMASTER_IDENTITY.into(), origin: PAYMASTER.into() }),
+            }
+        })
+    }
+}
 
 /// Stands in for DNSSEC verification. A presentation made by
 /// [`presentation`] verifies when it was made for the audience the server
@@ -53,6 +78,7 @@ pub struct App {
     pub state: Shared,
     /// The record the app reads: a test may change it, or take it down.
     pub indexer: record::FakeIndexer,
+    pub paymaster: FakePaymaster,
 }
 
 pub fn config(dev: bool) -> Config {
@@ -65,6 +91,11 @@ pub fn config(dev: bool) -> Config {
         idp_contact: Some("hostmaster@example.org".into()),
         db_path: PathBuf::from("/nonexistent"),
         indexer: "http://indexer.invalid".into(),
+        manager_identity: MANAGER.into(),
+        manager_key_file: PathBuf::from("/nonexistent"),
+        record_audience: RECORD_AUDIENCE.into(),
+        relay_audience: RELAY_AUDIENCE.into(),
+        paymaster: PAYMASTER.into(),
         dev,
     }
 }
@@ -76,12 +107,39 @@ pub fn app(dev: bool) -> App {
 
 /// An app over the given database and record.
 pub fn app_with(dev: bool, store: Store, canned: record::Canned) -> App {
+    app_with_config(config(dev), store, canned)
+}
+
+/// An app with the given configuration (the managed-agents tests point its
+/// broker at a loopback fake).
+pub fn app_with_config(config: Config, store: Store, canned: record::Canned) -> App {
     let indexer = record::FakeIndexer::new(canned);
+    let paymaster = FakePaymaster::default();
+    // The link the screen table's example path names: open, from a hiring agent.
+    store
+        .create_connect_link(
+            SAMPLE_CODE,
+            "Claude Code on a test machine",
+            "Scout",
+            "hiring",
+            &json!({ "budget": 50_000, "single_deal": 40_000, "min_rating": 80 }),
+            &KeyPair::generate().public_key().to_string(),
+            900,
+        )
+        .unwrap();
     let state: Shared = Arc::new(
-        AppState::with_parts(store, config(dev), KeyPair::generate(), Box::new(StubVerifier), Box::new(indexer.clone()))
-            .unwrap(),
+        AppState::with_parts(
+            store,
+            config,
+            KeyPair::generate(),
+            ManagerKeys::generate(),
+            Box::new(StubVerifier),
+            Box::new(indexer.clone()),
+            Box::new(paymaster.clone()),
+        )
+        .unwrap(),
     );
-    App { router: build_router(state.clone()), state, indexer }
+    App { router: build_router(state.clone()), state, indexer, paymaster }
 }
 
 pub struct Reply {
@@ -164,7 +222,7 @@ pub async fn sign_in(app: &App, address: &str) -> Browser {
         "/session/from-presentation",
         None,
         None,
-        serde_json::json!({ "presentation": presentation(address, ORIGIN) }),
+        json!({ "presentation": presentation(address, ORIGIN) }),
     )
     .await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);

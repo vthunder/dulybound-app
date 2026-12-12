@@ -25,6 +25,10 @@ pub enum AppError {
     BadRequest(String),
     #[error("Too many requests")]
     TooManyRequests,
+    /// Something this server depends on could not be reached. The message
+    /// is shown to the caller.
+    #[error("{0}")]
+    Unavailable(String),
     #[error("Internal error")]
     Internal(String),
 }
@@ -37,6 +41,7 @@ impl AppError {
             AppError::Forbidden => StatusCode::FORBIDDEN,
             AppError::InvalidPresentation(_) | AppError::BadRequest(_) => StatusCode::BAD_REQUEST,
             AppError::TooManyRequests => StatusCode::TOO_MANY_REQUESTS,
+            AppError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             AppError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }
     }

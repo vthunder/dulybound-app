@@ -15,10 +15,11 @@ use serde_json::{json, Map, Value};
 use tower_cookies::cookie::{time::Duration as CookieDuration, SameSite};
 use tower_cookies::{Cookie, Cookies};
 
-use crate::config::Config;
+use crate::config::{Config, ManagerKeys};
 use crate::error::{ApiError, AppError};
 use crate::handles::{is_personal_mail_domain, normalize_handle};
 use crate::indexer::{HttpIndexer, Indexer};
+use crate::manager::{HttpPaymaster, Paymaster};
 use crate::screens::{self, Screen};
 use crate::store::{HandleOutcome, Session, Store};
 use crate::verify::{DnssecVerifier, PresentationVerifier};
@@ -44,40 +45,80 @@ pub struct AppState {
     pub verifier: Box<dyn PresentationVerifier>,
     /// The record, as the public pages read it.
     pub indexer: Box<dyn Indexer>,
+    /// The manager's two keys (`manager.rs`). Its certs are issued by `keypair`.
+    pub manager_keys: ManagerKeys,
+    /// The paymaster's account of itself.
+    pub paymaster: Box<dyn Paymaster>,
+    /// For the calls to the broker (the request for a person's grants).
+    pub http: reqwest::Client,
     /// Session id → (start of the current minute, checks made in it).
     handle_checks: Mutex<HashMap<String, (Instant, u32)>>,
+    /// The agent-facing API, by caller and call: (start of the minute, calls in it).
+    api_calls: Mutex<HashMap<String, (Instant, u32)>>,
 }
 
 pub type Shared = Arc<AppState>;
 
+/// The client for this server's own calls out (the broker, the paymaster's
+/// document). No proxy from the environment: these are direct calls.
+fn http_client() -> anyhow::Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .no_proxy()
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(Duration::from_secs(15))
+        .build()?)
+}
+
 impl AppState {
-    pub fn new(store: Store, config: Config, keypair: KeyPair) -> anyhow::Result<Self> {
+    pub fn new(store: Store, config: Config, keypair: KeyPair, manager_keys: ManagerKeys) -> anyhow::Result<Self> {
         let verifier = Box::new(DnssecVerifier { broker_domain: config.broker_domain.clone() });
-        Self::with_verifier(store, config, keypair, verifier)
-    }
-
-    /// As [`AppState::new`], with the given presentation verifier (tests).
-    pub fn with_verifier(
-        store: Store,
-        config: Config,
-        keypair: KeyPair,
-        verifier: Box<dyn PresentationVerifier>,
-    ) -> anyhow::Result<Self> {
         let indexer = Box::new(HttpIndexer::new(&config.indexer)?);
-        Self::with_parts(store, config, keypair, verifier, indexer)
+        let paymaster = Box::new(HttpPaymaster::new(&config.paymaster, http_client()?));
+        Self::with_parts(store, config, keypair, manager_keys, verifier, indexer, paymaster)
     }
 
-    /// As [`AppState::new`], with the given presentation verifier and
-    /// indexer (tests: a stub and an in-process fake, so no network).
+    /// As [`AppState::new`], with the given presentation verifier, indexer
+    /// and paymaster (tests: a stub and in-process fakes).
     pub fn with_parts(
         store: Store,
         config: Config,
         keypair: KeyPair,
+        manager_keys: ManagerKeys,
         verifier: Box<dyn PresentationVerifier>,
         indexer: Box<dyn Indexer>,
+        paymaster: Box<dyn Paymaster>,
     ) -> anyhow::Result<Self> {
         let views = Views::new(config.dev)?;
-        Ok(Self { config, store, views, keypair, verifier, indexer, handle_checks: Mutex::new(HashMap::new()) })
+        Ok(Self {
+            config,
+            store,
+            views,
+            keypair,
+            verifier,
+            indexer,
+            manager_keys,
+            paymaster,
+            http: http_client()?,
+            handle_checks: Mutex::new(HashMap::new()),
+            api_calls: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Count one call of the agent-facing API against `who` (a caller and a
+    /// call, `connect:203.0.113.9`); false when that is over `per_minute`.
+    pub(crate) fn allow_api_call(&self, who: &str, per_minute: u32) -> bool {
+        const WINDOW: Duration = Duration::from_secs(60);
+        let now = Instant::now();
+        let mut calls = self.api_calls.lock().unwrap();
+        if calls.len() > 10_000 {
+            calls.retain(|_, (start, _)| now.duration_since(*start) < WINDOW);
+        }
+        let entry = calls.entry(who.to_string()).or_insert((now, 0));
+        if now.duration_since(entry.0) >= WINDOW {
+            *entry = (now, 0);
+        }
+        entry.1 += 1;
+        entry.1 <= per_minute
     }
 
     /// Count one handle check against a session; false when it is over the limit.
@@ -145,7 +186,7 @@ pub(crate) fn csrf_header(headers: &HeaderMap) -> Option<&str> {
 // --------------------------------------------------------------------------
 
 /// A `next` value is followed only if it is a path on this site.
-fn safe_next(next: Option<&str>) -> String {
+pub(crate) fn safe_next(next: Option<&str>) -> String {
     match next {
         Some(n)
             if n.starts_with('/')
@@ -171,21 +212,21 @@ pub(crate) fn encode_query_value(v: &str) -> String {
     out
 }
 
-fn with_next(path: &str, next: &str) -> String {
+pub(crate) fn with_next(path: &str, next: &str) -> String {
     format!("{path}?next={}", encode_query_value(next))
 }
 
-fn path_and_query(uri: &Uri) -> &str {
+pub(crate) fn path_and_query(uri: &Uri) -> &str {
     uri.path_and_query().map(|p| p.as_str()).unwrap_or(uri.path())
 }
 
-fn redirect(to: &str) -> Response {
+pub(crate) fn redirect(to: &str) -> Response {
     Redirect::to(to).into_response()
 }
 
 /// The signed-in person with a handle, or where to send the request
 /// instead: to sign in, or to choose a handle, and then back to `back`.
-fn person(st: &AppState, cookies: &Cookies, back: &str) -> Result<Session, Response> {
+pub(crate) fn person(st: &AppState, cookies: &Cookies, back: &str) -> Result<Session, Response> {
     match current_session(st, cookies) {
         Err(e) => Err(e.into_response()),
         Ok(None) => Err(redirect(&with_next("/sign-in", back))),
@@ -215,7 +256,7 @@ fn screen_nav(screen: &Screen, session: Option<&Session>) -> Value {
     }
 }
 
-fn html(result: Result<String, AppError>) -> Response {
+pub(crate) fn html(result: Result<String, AppError>) -> Response {
     match result {
         Ok(body) => Html(body).into_response(),
         Err(e) => e.into_response(),
@@ -520,8 +561,8 @@ pub async fn check_handle(
 
 // --------------------------------------------------------------------------
 // GET /settings   POST /settings/appearance
-// "How you appear" and "Sign-in" are the person's own; the rest of the page
-// is still the canvas's sample content.
+// "How you appear", "Sign-in" and "What Dulybound may do for you" are the
+// person's own; the rest of the page is still the canvas's sample content.
 // --------------------------------------------------------------------------
 pub async fn settings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> Response {
     let session = match person(&st, &cookies, path_and_query(&uri)) {
@@ -538,6 +579,11 @@ pub async fn settings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
     vars.insert("personal".into(), json!(personal));
     vars.insert("show_domain".into(), json!(account.show_domain && !personal));
     vars.insert("issuer".into(), json!(session.issuer));
+    // "What Dulybound may do for you": the person's own grants.
+    match crate::my_agents::allowed_vars(&st, &session).await {
+        Ok(allowed) => vars.insert("allowed".into(), allowed),
+        Err(e) => return e.into_response(),
+    };
     render_screen(&st, screens::by_route("/settings"), Some(&session), vars)
 }
 

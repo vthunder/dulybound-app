@@ -1,4 +1,5 @@
-//! SQLite store: accounts, sessions and deal numbers.
+//! SQLite store: accounts, sessions, deal numbers, and what the manager
+//! keeps: grants, agents, connect links and the history of changes.
 //!
 //! An account is keyed by the person's verified private address (the one
 //! their own identity provider confirmed at sign-in). A handle, once chosen,
@@ -53,6 +54,116 @@ pub struct Session {
     pub account: Account,
 }
 
+/// One thing a person has allowed Dulybound to do, at one audience.
+#[derive(Debug, Clone)]
+pub struct Grant {
+    pub account_id: i64,
+    pub audience: String,
+    /// `warrant~config_cert`.
+    pub pair: String,
+    /// The ceiling (`{amount, currency, window}`), on the paymaster's grant.
+    pub cap: Option<serde_json::Value>,
+    pub allowed_at: i64,
+    pub expires_at: i64,
+    pub withdrawn_at: Option<i64>,
+    /// `here` or `registry`.
+    pub withdrawn_where: Option<String>,
+}
+
+impl Grant {
+    /// Usable now: not withdrawn and not expired.
+    pub fn live(&self, now: i64) -> bool {
+        self.withdrawn_at.is_none() && self.expires_at > now
+    }
+}
+
+/// The request for grants a person has open at the broker.
+#[derive(Debug, Clone)]
+pub struct GrantRequest {
+    pub code: String,
+    pub uri: String,
+    /// What was asked: `{ "audiences": [...], "ceiling": cents }`.
+    pub asked: serde_json::Value,
+    pub expires_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct Agent {
+    pub id: i64,
+    /// `handle+name@<handle domain>`.
+    pub identity: String,
+    pub account_id: i64,
+    /// The name inside the identity (lowercase).
+    pub name: String,
+    /// The name as the person wrote it.
+    pub display: String,
+    /// Who asked to be connected, in the agent's own words.
+    pub label: String,
+    /// `hiring` or `selling`.
+    pub kind: String,
+    /// Amounts in cents; see `limits.rs`.
+    pub limits: serde_json::Value,
+    pub paused: bool,
+    /// `connected`, `cut_off` or `removed`.
+    pub state: String,
+    pub registration: String,
+    pub public_key: String,
+    pub holder: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub const AGENT_CONNECTED: &str = "connected";
+pub const AGENT_CUT_OFF: &str = "cut_off";
+pub const AGENT_REMOVED: &str = "removed";
+
+#[derive(Debug, Clone)]
+pub struct ConnectLink {
+    pub code: String,
+    pub label: String,
+    pub name: String,
+    pub kind: String,
+    pub wants: serde_json::Value,
+    pub public_key: String,
+    pub created_at: i64,
+    pub expires_at: i64,
+    /// `open`, `used`, `declined` or `mismatch`.
+    pub state: String,
+    /// Who answered it.
+    pub account_id: Option<i64>,
+    pub agent_id: Option<i64>,
+    pub closed_at: Option<i64>,
+}
+
+impl ConnectLink {
+    pub fn expired(&self, now: i64) -> bool {
+        self.state == "open" && now >= self.expires_at
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct HistoryRow {
+    pub agent_id: Option<i64>,
+    pub what: String,
+    pub detail: String,
+    pub by: String,
+    pub at: i64,
+}
+
+/// What a new agent row is made from.
+pub struct NewAgent<'a> {
+    pub identity: &'a str,
+    pub account_id: i64,
+    pub name: &'a str,
+    pub display: &'a str,
+    pub label: &'a str,
+    pub kind: &'a str,
+    pub limits: &'a serde_json::Value,
+    pub registration: &'a str,
+    pub public_key: &'a str,
+    pub holder: &'a str,
+}
+
 /// What became of a request to take a handle.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HandleOutcome {
@@ -92,6 +203,82 @@ const SCHEMA: &str = r#"
         agreement_id  TEXT NOT NULL UNIQUE,
         first_seen    INTEGER NOT NULL
     );
+    -- What a person has allowed Dulybound to do, one row per audience: the
+    -- record and the relay (the manager grants) and the paymaster (the
+    -- ceiling). `pair` is `warrant~config_cert` as the person's wallet
+    -- signed it; `cap` is the ceiling's JSON ({amount, currency, window}) on
+    -- the paymaster's row. A new trip to the wallet replaces the row.
+    -- `withdrawn_where`: 'here' (the person, in Settings) or 'registry'
+    -- (seen withdrawn at their identity provider).
+    CREATE TABLE IF NOT EXISTS grants (
+        account_id       INTEGER NOT NULL REFERENCES accounts(id),
+        audience         TEXT NOT NULL,
+        pair             TEXT NOT NULL,
+        cap              TEXT,
+        allowed_at       INTEGER NOT NULL,
+        expires_at       INTEGER NOT NULL,
+        withdrawn_at     INTEGER,
+        withdrawn_where  TEXT,
+        PRIMARY KEY (account_id, audience)
+    );
+    -- The one request for grants a person has open at the broker.
+    CREATE TABLE IF NOT EXISTS grant_requests (
+        account_id  INTEGER PRIMARY KEY REFERENCES accounts(id),
+        code        TEXT NOT NULL,
+        uri         TEXT NOT NULL,
+        asked       TEXT NOT NULL,
+        expires_at  INTEGER NOT NULL
+    );
+    -- An agent: `handle+name@<handle domain>`, issued to a key the agent
+    -- made. `limits` (JSON, amounts in cents) and `paused` are enforced only
+    -- by Dulybound and are never written to the record or to a grant.
+    -- `state`: connected | cut_off | removed. An identity is never reused.
+    CREATE TABLE IF NOT EXISTS agents (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        identity      TEXT NOT NULL UNIQUE,
+        account_id    INTEGER NOT NULL REFERENCES accounts(id),
+        name          TEXT NOT NULL,
+        display       TEXT NOT NULL,
+        label         TEXT NOT NULL,
+        kind          TEXT NOT NULL,
+        limits        TEXT NOT NULL,
+        paused        INTEGER NOT NULL DEFAULT 0,
+        state         TEXT NOT NULL DEFAULT 'connected',
+        registration  TEXT NOT NULL,
+        public_key    TEXT NOT NULL,
+        holder        TEXT NOT NULL,
+        created_at    INTEGER NOT NULL,
+        updated_at    INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_agents_account ON agents(account_id);
+    -- A link an agent asked for, to be connected. `state`: open | used |
+    -- declined | mismatch (the person said the codes differ). An open link
+    -- past `expires_at` has expired.
+    CREATE TABLE IF NOT EXISTS connect_links (
+        code        TEXT PRIMARY KEY,
+        label       TEXT NOT NULL,
+        name        TEXT NOT NULL,
+        kind        TEXT NOT NULL,
+        wants       TEXT NOT NULL,
+        public_key  TEXT NOT NULL,
+        created_at  INTEGER NOT NULL,
+        expires_at  INTEGER NOT NULL,
+        state       TEXT NOT NULL DEFAULT 'open',
+        account_id  INTEGER REFERENCES accounts(id),
+        agent_id    INTEGER REFERENCES agents(id),
+        closed_at   INTEGER
+    );
+    -- Every change, with who and when. Rows are only ever added.
+    CREATE TABLE IF NOT EXISTS history (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id  INTEGER NOT NULL REFERENCES accounts(id),
+        agent_id    INTEGER REFERENCES agents(id),
+        what        TEXT NOT NULL,
+        detail      TEXT NOT NULL,
+        by          TEXT NOT NULL,
+        at          INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_history_agent ON history(agent_id);
 "#;
 
 /// Changes to tables that may already exist (SQLite has no ADD COLUMN IF NOT
@@ -107,6 +294,68 @@ fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         handle: r.get(2)?,
         show_domain: r.get::<_, i64>(3)? != 0,
         created_at: r.get(4)?,
+    })
+}
+
+fn json_column(text: String) -> serde_json::Value {
+    serde_json::from_str(&text).unwrap_or(serde_json::Value::Null)
+}
+
+const GRANT_COLUMNS: &str = "account_id, audience, pair, cap, allowed_at, expires_at, withdrawn_at, withdrawn_where";
+
+fn grant_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Grant> {
+    Ok(Grant {
+        account_id: r.get(0)?,
+        audience: r.get(1)?,
+        pair: r.get(2)?,
+        cap: r.get::<_, Option<String>>(3)?.map(json_column),
+        allowed_at: r.get(4)?,
+        expires_at: r.get(5)?,
+        withdrawn_at: r.get(6)?,
+        withdrawn_where: r.get(7)?,
+    })
+}
+
+const AGENT_COLUMNS: &str = "id, identity, account_id, name, display, label, kind, limits, paused, state, \
+                             registration, public_key, holder, created_at, updated_at";
+
+fn agent_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Agent> {
+    Ok(Agent {
+        id: r.get(0)?,
+        identity: r.get(1)?,
+        account_id: r.get(2)?,
+        name: r.get(3)?,
+        display: r.get(4)?,
+        label: r.get(5)?,
+        kind: r.get(6)?,
+        limits: json_column(r.get(7)?),
+        paused: r.get::<_, i64>(8)? != 0,
+        state: r.get(9)?,
+        registration: r.get(10)?,
+        public_key: r.get(11)?,
+        holder: r.get(12)?,
+        created_at: r.get(13)?,
+        updated_at: r.get(14)?,
+    })
+}
+
+const LINK_COLUMNS: &str =
+    "code, label, name, kind, wants, public_key, created_at, expires_at, state, account_id, agent_id, closed_at";
+
+fn link_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectLink> {
+    Ok(ConnectLink {
+        code: r.get(0)?,
+        label: r.get(1)?,
+        name: r.get(2)?,
+        kind: r.get(3)?,
+        wants: json_column(r.get(4)?),
+        public_key: r.get(5)?,
+        created_at: r.get(6)?,
+        expires_at: r.get(7)?,
+        state: r.get(8)?,
+        account_id: r.get(9)?,
+        agent_id: r.get(10)?,
+        closed_at: r.get(11)?,
     })
 }
 
@@ -261,6 +510,292 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         conn.query_row("SELECT agreement_id FROM deals WHERE n = ?1", params![n], |r| r.get(0))
             .optional()
+    }
+
+    // ------------------------------------------------------------------
+    // Grants
+    // ------------------------------------------------------------------
+
+    /// Every grant row of an account, withdrawn or not.
+    pub fn grants(&self, account_id: i64) -> rusqlite::Result<Vec<Grant>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!("SELECT {GRANT_COLUMNS} FROM grants WHERE account_id = ?1 ORDER BY audience"))?;
+        let rows = stmt.query_map(params![account_id], grant_from_row)?;
+        rows.collect()
+    }
+
+    pub fn grant(&self, account_id: i64, audience: &str) -> rusqlite::Result<Option<Grant>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!("SELECT {GRANT_COLUMNS} FROM grants WHERE account_id = ?1 AND audience = ?2"),
+            params![account_id, audience],
+            grant_from_row,
+        )
+        .optional()
+    }
+
+    /// Keep a grant as the wallet signed it. It replaces the account's
+    /// earlier one for the audience, withdrawn or not.
+    pub fn put_grant(
+        &self,
+        account_id: i64,
+        audience: &str,
+        pair: &str,
+        cap: Option<&serde_json::Value>,
+        expires_at: i64,
+    ) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO grants (account_id, audience, pair, cap, allowed_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (account_id, audience) DO UPDATE SET pair = excluded.pair, cap = excluded.cap,
+                 allowed_at = excluded.allowed_at, expires_at = excluded.expires_at,
+                 withdrawn_at = NULL, withdrawn_where = NULL",
+            params![account_id, audience, pair, cap.map(|c| c.to_string()), Self::now(), expires_at],
+        )?;
+        Ok(())
+    }
+
+    /// Mark grants withdrawn (`place`: `here` or `registry`). One already
+    /// withdrawn keeps its first date. Returns how many were marked.
+    pub fn withdraw_grants(&self, account_id: i64, audiences: &[&str], place: &str) -> rusqlite::Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        let mut marked = 0;
+        for audience in audiences {
+            marked += conn.execute(
+                "UPDATE grants SET withdrawn_at = ?1, withdrawn_where = ?2
+                 WHERE account_id = ?3 AND audience = ?4 AND withdrawn_at IS NULL",
+                params![Self::now(), place, account_id, audience],
+            )?;
+        }
+        Ok(marked)
+    }
+
+    pub fn grant_request(&self, account_id: i64) -> rusqlite::Result<Option<GrantRequest>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT code, uri, asked, expires_at FROM grant_requests WHERE account_id = ?1",
+            params![account_id],
+            |r| Ok(GrantRequest { code: r.get(0)?, uri: r.get(1)?, asked: json_column(r.get(2)?), expires_at: r.get(3)? }),
+        )
+        .optional()
+    }
+
+    pub fn put_grant_request(&self, account_id: i64, request: &GrantRequest) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO grant_requests (account_id, code, uri, asked, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![account_id, request.code, request.uri, request.asked.to_string(), request.expires_at],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_grant_request(&self, account_id: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM grant_requests WHERE account_id = ?1", params![account_id])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Connect links
+    // ------------------------------------------------------------------
+
+    /// File a link under `code`. False when the code is already in use.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_connect_link(
+        &self,
+        code: &str,
+        label: &str,
+        name: &str,
+        kind: &str,
+        wants: &serde_json::Value,
+        public_key: &str,
+        ttl_secs: i64,
+    ) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let now = Self::now();
+        let n = conn.execute(
+            "INSERT OR IGNORE INTO connect_links (code, label, name, kind, wants, public_key, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![code, label, name, kind, wants.to_string(), public_key, now, now + ttl_secs],
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn connect_link(&self, code: &str) -> rusqlite::Result<Option<ConnectLink>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!("SELECT {LINK_COLUMNS} FROM connect_links WHERE code = ?1"),
+            params![code],
+            link_from_row,
+        )
+        .optional()
+    }
+
+    /// Close an open, unexpired link as `state` (`declined` or `mismatch`),
+    /// answered by `account_id`. False when it was not open any more.
+    pub fn close_connect_link(&self, code: &str, state: &str, account_id: i64) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let now = Self::now();
+        let n = conn.execute(
+            "UPDATE connect_links SET state = ?1, account_id = ?2, closed_at = ?3
+             WHERE code = ?4 AND state = 'open' AND expires_at > ?3",
+            params![state, account_id, now, code],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Move a link's expiry back (tests of expiry).
+    #[doc(hidden)]
+    pub fn age_connect_link(&self, code: &str, secs: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE connect_links SET expires_at = expires_at - ?1 WHERE code = ?2", params![secs, code])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // Agents and their history
+    // ------------------------------------------------------------------
+
+    /// Connect an agent with a link, in one transaction: the agent's row,
+    /// the link marked used, the first history row. `None` when the link was
+    /// not open any more (used, closed or expired meanwhile) or the identity
+    /// exists already; nothing is written then.
+    pub fn connect_agent(&self, code: &str, agent: &NewAgent<'_>, by: &str, detail: &str) -> rusqlite::Result<Option<i64>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let now = Self::now();
+        let open: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM connect_links WHERE code = ?1 AND state = 'open' AND expires_at > ?2)",
+            params![code, now],
+            |r| r.get(0),
+        )?;
+        let taken: bool =
+            tx.query_row("SELECT EXISTS (SELECT 1 FROM agents WHERE identity = ?1)", params![agent.identity], |r| r.get(0))?;
+        if !open || taken {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO agents (identity, account_id, name, display, label, kind, limits, registration, public_key, holder, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+            params![
+                agent.identity,
+                agent.account_id,
+                agent.name,
+                agent.display,
+                agent.label,
+                agent.kind,
+                agent.limits.to_string(),
+                agent.registration,
+                agent.public_key,
+                agent.holder,
+                now
+            ],
+        )?;
+        let id = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE connect_links SET state = 'used', account_id = ?1, agent_id = ?2, closed_at = ?3 WHERE code = ?4",
+            params![agent.account_id, id, now, code],
+        )?;
+        tx.execute(
+            "INSERT INTO history (account_id, agent_id, what, detail, by, at) VALUES (?1, ?2, 'Connected', ?3, ?4, ?5)",
+            params![agent.account_id, id, detail, by, now],
+        )?;
+        tx.commit()?;
+        Ok(Some(id))
+    }
+
+    pub fn agent(&self, id: i64) -> rusqlite::Result<Option<Agent>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(&format!("SELECT {AGENT_COLUMNS} FROM agents WHERE id = ?1"), params![id], agent_from_row)
+            .optional()
+    }
+
+    pub fn agent_by_identity(&self, identity: &str) -> rusqlite::Result<Option<Agent>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!("SELECT {AGENT_COLUMNS} FROM agents WHERE identity = ?1"),
+            params![identity.to_lowercase()],
+            agent_from_row,
+        )
+        .optional()
+    }
+
+    /// An account's agents, oldest first, without the removed ones.
+    pub fn agents(&self, account_id: i64) -> rusqlite::Result<Vec<Agent>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {AGENT_COLUMNS} FROM agents WHERE account_id = ?1 AND state != 'removed' ORDER BY id"
+        ))?;
+        let rows = stmt.query_map(params![account_id], agent_from_row)?;
+        rows.collect()
+    }
+
+    pub fn set_agent_limits(&self, id: i64, limits: &serde_json::Value) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE agents SET limits = ?1, updated_at = ?2 WHERE id = ?3",
+            params![limits.to_string(), Self::now(), id],
+        )?;
+        Ok(())
+    }
+
+    /// Pause or resume a connected agent. False when nothing changed.
+    pub fn set_agent_paused(&self, id: i64, paused: bool) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE agents SET paused = ?1, updated_at = ?2 WHERE id = ?3 AND state = 'connected' AND paused != ?1",
+            params![paused, Self::now(), id],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Move an agent on: connected → cut_off or removed, cut_off → removed.
+    /// Never back. False when it was not in a state that allows the move.
+    pub fn set_agent_state(&self, id: i64, state: &str) -> rusqlite::Result<bool> {
+        let from: &[&str] = match state {
+            AGENT_CUT_OFF => &[AGENT_CONNECTED],
+            AGENT_REMOVED => &[AGENT_CONNECTED, AGENT_CUT_OFF],
+            _ => &[],
+        };
+        let conn = self.conn.lock().unwrap();
+        let mut n = 0;
+        for f in from {
+            n += conn.execute(
+                "UPDATE agents SET state = ?1, updated_at = ?2 WHERE id = ?3 AND state = ?4",
+                params![state, Self::now(), id, f],
+            )?;
+        }
+        Ok(n == 1)
+    }
+
+    /// Keep the registration the registry answered with.
+    pub fn set_agent_registration(&self, id: i64, registration: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE agents SET registration = ?1 WHERE id = ?2", params![registration, id])?;
+        Ok(())
+    }
+
+    /// Record a change. `agent_id` is `None` for a change to the account
+    /// itself (what Dulybound may do).
+    pub fn add_history(&self, account_id: i64, agent_id: Option<i64>, what: &str, detail: &str, by: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO history (account_id, agent_id, what, detail, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![account_id, agent_id, what, detail, by, Self::now()],
+        )?;
+        Ok(())
+    }
+
+    /// An account's history, newest first: every row, an agent's or its own.
+    pub fn history(&self, account_id: i64) -> rusqlite::Result<Vec<HistoryRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT agent_id, what, detail, by, at FROM history WHERE account_id = ?1 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![account_id], |r| {
+            Ok(HistoryRow { agent_id: r.get(0)?, what: r.get(1)?, detail: r.get(2)?, by: r.get(3)?, at: r.get(4)? })
+        })?;
+        rows.collect()
     }
 
     // ------------------------------------------------------------------

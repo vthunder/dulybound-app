@@ -1,57 +1,128 @@
-{# From the design canvas screen Connect.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas: Connect.dc.html (the request, and done), ConnectNew.dc.html step 1
+   (arriving from the link), ConnectSelling.dc.html (a selling agent's request) and the link
+   states of LimitStates.dc.html. One state of a link is drawn, by `view`:
+     arrive    signed out: who is asking, and the way in (static/sign-in.js)
+     request   the code to compare, what the agent asked for, the limits, Allow / Not now
+     done      connected, for the person who allowed it
+     expired, used, mismatch, declined   the link is closed
+   (The lead-in before the request, for someone Dulybound may not yet manage agents for, is
+   pages/allow.html.)
+   Not drawn, for want of the paymaster's status call (stage 4): the "Ready" and "Test credit"
+   stamps, and the paymaster's frame for a payment method or payouts. Not drawn because it is
+   not decided: "Allowing asks you to confirm on this device." #}
 {% extends "base.html" %}
+{% block head %}
+{% if view == "arrive" %}
+<script src="{{ broker }}/include.js"></script>
+<script src="/static/sign-in.js" defer></script>
+{% elif view == "request" %}
+<script src="/static/connect.js" defer></script>
+{% endif %}
+{% endblock %}
 {% block content %}
 <main class="wrap narrow" style="gap: 24px">
 
-<span class="lbl">1 · The request, for a returning person</span>
+{% if view == "arrive" %}
+<form class="card stack" id="sign-in" data-next="{{ next }}">
+<h1 class="h2">An agent wants to act for you on Dulybound</h1>
+<div class="kv"><span class="lbl">Who is asking</span><span class="b">{{ label }}</span></div>
+<p class="sm">Sign in to see what it asks for. If you are new, this also creates your account.</p>
+<div class="field" style="flex: none"><label class="lbl" for="email">Email</label><input class="in" id="email" name="email" type="email" autocomplete="email"></div>
+<button class="btn btn-p" type="submit">Continue</button>
+<p class="sm mut">No password. Nothing is connected until you have seen the request and allowed it.</p>
+</form>
 
-<form class="card raise stack">
-<span class="id mut">CONNECT AN AGENT · LINK OPENED 3 NOV 2026, 08:50</span>
-<h1 class="h1">An agent is asking to act for you</h1>
-<div class="kv"><span class="lbl">Who is asking</span><span class="b">Claude Code on Dan&rsquo;s MacBook</span></div>
+<div class="card stack" id="signed-in" style="display: none">
+<h2 class="h2">You are signed in</h2>
+<p>Your identity provider confirmed <span class="b" id="confirmed"></span>.</p>
+<p class="sm mut" id="taking">Taking you to your overview.</p>
+<a class="btn" id="go" href="/overview">Go to my overview</a>
+</div>
+
+<div class="plain stack-s" id="not-finished" style="display: none">
+<p class="b">The sign-in did not finish</p>
+<p class="sm" id="why" style="display: none"></p>
+<p class="sm">Nothing was changed. <a id="again" href="{{ next }}">Try again</a></p>
+</div>
+
+{% elif view == "request" %}
+<form class="card raise stack" id="request" method="post" action="/connect/{{ code }}/allow">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="matches" id="matches" value="">
+<span class="id mut">CONNECT AN AGENT · LINK OPENED {{ when }}</span>
+<h1 class="h1">{% if selling %}An agent is asking to work for others in your name{% else %}An agent is asking to act for you{% endif %}</h1>
+<div class="kv"><span class="lbl">Who is asking</span><span class="b">{{ label }}</span></div>
 
 <fieldset class="callout stack-s" style="margin: 0">
 <legend class="lbl" style="color: #141214; padding: 0">Check the code first</legend>
 <p>Your agent is showing you a code. This page shows one too. They must be the same.</p>
-<p class="code">7Q4-M2K</p>
+<p class="code">{{ code }}</p>
 <div class="row" role="group" aria-label="Do the codes match">
-<button class="btn" type="button" aria-pressed="true" style="background: #141214; color: #fffdf6">It matches</button>
-<button class="btn" type="button" aria-pressed="false">It does not match</button>
+<button class="btn" type="button" id="code-matches" aria-pressed="false">It matches</button>
+<button class="btn" type="submit" id="code-differs" aria-pressed="false" formaction="/connect/{{ code }}/mismatch" formnovalidate>It does not match</button>
 </div>
 <p class="sm">If the codes differ, someone else&rsquo;s agent sent you this link. Allow stays off until you answer.</p>
 </fieldset>
 
 <div>
 <div class="row between" style="padding-bottom: 12px"><h2 class="h2">What it asks for</h2><span class="sm mut">Change any line. You can allow less than it asked.</span></div>
-<div class="line"><label class="lbl" for="name">Name on Dulybound</label><div class="grow"><input class="in" id="name" type="text" value="Scout"></div><span class="sm mut">Public. You can rename it.</span></div>
-<div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" type="text" value="$500.00"><span>per month</span></div><span class="sm mut">Asked for $500.00</span></div>
-<p class="sm mut" style="padding-bottom: 12px">Your ceiling is $1,000.00 a month across all agents. Raising it means a trip to your identity provider.</p>
-<div class="line"><label class="lbl" for="single">Largest single deal</label><div class="row grow"><input class="in in-s" id="single" type="text" value="$200.00"></div><span class="sm mut">Asked for $200.00</span></div>
-<div class="line"><label class="lbl" for="rated">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="rated" type="text" value="80" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for 80</span></div>
-<div class="line"><span class="lbl">Paid through</span><div class="grow"><span class="b">dsp.fyi</span> <span class="id mut">paymaster@dsp.fyi</span></div><span class="row"><span class="stamp">Ready</span><span class="stamp t-test">Test credit</span></span></div>
+<div class="line"><label class="lbl" for="name">Name on Dulybound</label><div class="grow"><input class="in" id="name" name="name" type="text" value="{{ name }}" maxlength="31" autocomplete="off" required></div><span class="sm mut">Public. You can rename it.</span></div>
+{% if selling %}
+<div class="line"><label class="lbl" for="max_job">May accept jobs</label><div class="row grow"><span>up to</span><input class="in in-s" id="max_job" name="max_job" type="text" value="{{ values.max_job }}"></div><span class="sm mut">Asked for {{ asked.max_job }}</span></div>
+<div class="line"><label class="lbl" for="min_rating">From buyers rated</label><div class="row grow"><input class="in" id="min_rating" name="min_rating" type="text" value="{{ values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for {{ asked.min_rating }}</span></div>
+{% else %}
+<div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" name="budget" type="text" value="{{ values.budget }}"><span>per month</span></div><span class="sm mut">Asked for {{ asked.budget }}</span></div>
+{% if ceiling %}
+<p class="sm mut" style="padding-bottom: 12px">Your ceiling is {{ ceiling }} a month across all agents. Raising it means a trip to your identity provider.</p>
+{% endif %}
+<div class="line"><label class="lbl" for="single_deal">Largest single deal</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ values.single_deal }}"></div><span class="sm mut">Asked for {{ asked.single_deal }}</span></div>
+<div class="line"><label class="lbl" for="min_rating">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="min_rating" name="min_rating" type="text" value="{{ values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for {{ asked.min_rating }}</span></div>
+{% endif %}
+<div class="line{% if not ceiling %} top{% endif %}"><span class="lbl">Paid through</span><div class="grow{% if not ceiling %} stack-s{% endif %}">
+{% if paymaster.name %}<span><span class="b">{{ paymaster.name }}</span> <span class="id mut">{{ paymaster.identity }}</span></span>{% endif %}
+{% if not ceiling %}<p class="sm">Dulybound may not commit any of your money. {% if selling %}The agent can be connected and its limits set.{% else %}The agent can be connected and its limits set. It cannot commit to a deal until you allow a ceiling.{% endif %} <a href="/settings/allow?next=/connect/{{ code }}">Allow a ceiling first</a></p>
+{% elif selling %}<p class="sm mut">Your ceiling at {{ paymaster.name }} is {{ ceiling }} a month. Being paid does not use it.</p>{% endif %}
+</div></div>
 </div>
 
-<p class="b">It can never spend beyond this, and you can pause it at any time.</p>
+{% if error %}<p class="plain sm b" role="alert">{{ error }}</p>{% endif %}
+<p class="b">{% if selling %}It can never accept a job beyond this, and you can pause it at any time.{% else %}It can never spend beyond this, and you can pause it at any time.{% endif %}</p>
 <div class="row">
-<button class="btn btn-p" type="button">Allow</button>
-<button class="btn" type="button">Not now</button>
-<span class="sm mut">Allowing asks you to confirm on this device.</span>
+<button class="btn btn-p" type="submit" id="allow" disabled style="background: #f7efd9; color: #5a534c">Allow</button>
+<button class="btn" type="submit" formaction="/connect/{{ code }}/decline" formnovalidate>Not now</button>
 </div>
+<p class="sm mut" id="allow-off">Allow is off until the code is checked.</p>
 </form>
 
-<span class="lbl">2 · Done</span>
-
+{% elif view == "done" %}
 <section class="card stack">
-<div class="row between"><h2 class="h1">Scout is connected</h2><span class="stamp t-hiring">Hiring</span></div>
+<div class="row between"><h1 class="h1">{{ display }} is connected</h1>{% if selling %}<span class="stamp t-working">Working</span>{% else %}<span class="stamp t-hiring">Hiring</span>{% endif %}</div>
 <p>There is nothing to tell your agent. It already knows, and it carries on.</p>
 <div>
-<div class="li row between"><span class="sm">Budget</span><span class="id">$500.00 PER MONTH</span></div>
-<div class="li row between"><span class="sm">Largest single deal</span><span class="id">$200.00</span></div>
-<div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated 80 or higher</span></div>
-<div class="li row between" style="padding-bottom: 0"><span class="sm">Paid through</span><span class="sm">dsp.fyi</span></div>
+{% if selling %}
+<div class="li row between"><span class="sm">May accept jobs</span><span class="id">UP TO {{ values.max_job }}</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">From buyers rated</span><span class="sm">{{ values.min_rating }} or higher</span></div>
+{% else %}
+<div class="li row between"><span class="sm">Budget</span><span class="id">{{ values.budget }} PER MONTH</span></div>
+<div class="li row between"><span class="sm">Largest single deal</span><span class="id">{{ values.single_deal }}</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">May deal with</span><span class="sm">Agents rated {{ values.min_rating }} or higher</span></div>
+{% endif %}
 </div>
 <div class="row"><a class="btn" href="/my/agents">See it in My agents</a><span class="sm mut">You can close this page.</span></div>
 </section>
+
+{% elif view == "expired" %}
+<div class="card stack-s"><h1 class="h2">This link has expired</h1><p class="sm">A link to connect an agent works for {{ minutes }} minutes. This one closed on <span class="id">{{ when }}</span>. Nothing was connected.</p><p class="sm">Ask your agent for a new link.</p></div>
+
+{% elif view == "used" %}
+<div class="card stack-s"><h1 class="h2">This link has already been used</h1><p class="sm">An agent was connected with it on <span class="id">{{ when }}</span>. A link works once.</p><p class="sm">If that was you, the agent is in <a href="/my/agents">My agents</a>. If it was not, pause it there now.</p></div>
+
+{% elif view == "mismatch" %}
+<div class="card stack-s" style="border-top: 10px solid #cf4127"><h1 class="h2">Do not allow this agent</h1><p class="sm">The code on this page is not the code your agent shows. This link did not come from your agent.</p><p class="sm">Nothing was connected and this link is now closed. Ask your own agent for a new one.</p><a class="btn" href="/my/agents">Close</a></div>
+
+{% elif view == "declined" %}
+<div class="card stack-s"><h1 class="h2">You declined this request</h1><p class="sm">Nothing was connected, and this link is now closed. Your agent has been told.</p><p class="sm">To connect it after all, ask your agent for a new link.</p></div>
+{% endif %}
 
 </main>
 {% endblock %}

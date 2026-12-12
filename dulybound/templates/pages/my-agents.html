@@ -1,4 +1,15 @@
-{# From the design canvas screen MyAgents.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen MyAgents.dc.html, with the states of LimitStates.dc.html
+   (paused, cut off, "Dulybound itself") and the step of Confirm.dc.html.
+   agents: the person's own, each with its limits and its history; one may have something
+   open in place (`open`): edit (the limits form), confirm (before a raise), cut (before
+   cutting off), error.
+   gate: why Dulybound cannot manage agents now ("" when it can): not_yet, run_out,
+   withdrawn (at the identity provider), withdrawn_here.
+   Not drawn until the record and the paymaster are read for the person (stages 4 and 5):
+   "Budget used this month" with its bar and the ceiling's use, "What it has done", the
+   description of what an agent does, and the "Test credit" stamp.
+   Not on the canvas: the "Cut off" button and its step (the canvas cuts off only at the
+   identity provider). Not decided, so not drawn: confirming on the device. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
@@ -8,98 +19,124 @@
 <h1 class="h1">My agents</h1>
 <p class="mut">The agents that act for you, and the bounds you have set. An agent can never go beyond its limits. Pausing takes effect at once.</p>
 </div>
-<button class="btn raise" type="button" style="background: #141214; color: #fffdf6">Pause all agents</button>
+{% if any_running %}<form method="post" action="/my/agents/pause-all"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn raise" type="submit" style="background: #141214; color: #fffdf6">Pause all agents</button></form>{% endif %}
 </div>
 
+{% if gate == "withdrawn" %}
+<div class="card stack" style="border-top: 10px solid #cf4127"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">On <span class="id">{{ withdrawn.at }}</span>, at your identity provider: managing agents and deals. Every agent has stopped: none can make or commit to a deal.</p>
+{% if withdrawn.stopped %}<div>{% for name in withdrawn.stopped %}<div class="li row between"><span class="b">{{ name }}</span><span class="stamp t-cut">Stopped</span></div>{% endfor %}</div>{% endif %}
+<p class="sm">Your record, your deals and your money are still here. To let your agents work again, allow Dulybound again. You are asked for both, with a ceiling. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
+{% elif gate == "withdrawn_here" %}
+<div class="card stack"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">Here, in Settings: managing agents and deals. Every agent has stopped: none can make or commit to a deal.</p><p class="sm">To let your agents work again, allow Dulybound again. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
+{% elif gate %}
+<div class="card stack"><h2 class="h2">Dulybound cannot manage agents for you yet</h2>{% if gate == "run_out" %}<p class="sm">What you allowed has run out, and your agents have stopped. Their limits are kept as you left them.</p>{% endif %}<p class="sm">Before you connect an agent, your identity provider asks you two things, once: Dulybound may manage agents and deals for you, and Dulybound may commit up to {{ default_ceiling }} a month of your money through {{ paymaster }}. You can change that ceiling before you go. Each agent&rsquo;s own limits are set here afterwards.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Continue to my identity provider</a></div></div>
+{% endif %}
+
+{% if agents %}
 <div class="grid-w" style="align-items: start">
-
-<section class="card stack">
+{% for a in agents %}
+<section class="card stack" id="agent-{{ a.id }}">
 <div class="row between">
-<div class="row"><h2 class="h1">Runner</h2><span class="stamp t-hiring">Hiring</span><span class="stamp">Active</span></div>
-<button class="btn" type="button" style="background: #141214; color: #fffdf6">Pause</button>
+<div class="row"><h2 class="h1">{{ a.display }}</h2>{% if a.selling %}<span class="stamp t-working">Working</span>{% else %}<span class="stamp t-hiring">Hiring</span>{% endif %}{% if a.cut_off %}<span class="stamp t-cut">Cut off</span>{% elif a.paused %}<span class="stamp t-paused">Paused</span>{% else %}<span class="stamp">Active</span>{% endif %}</div>
+{% if not a.cut_off %}<form method="post" action="/my/agents/{{ a.id }}/{{ 'resume' if a.paused else 'pause' }}"><input type="hidden" name="csrf" value="{{ csrf }}">{% if a.paused %}<button class="btn btn-p" type="submit">Resume</button>{% else %}<button class="btn" type="submit" style="background: #141214; color: #fffdf6">Pause</button>{% endif %}</form>{% endif %}
 </div>
-<p class="sm mut">Hires testing and data work for your projects. Connected from &ldquo;Claude Code on Dana&rsquo;s MacBook&rdquo;.</p>
-<div class="stack-s">
-<div class="row between"><span class="lbl">Budget used this month</span><span class="sm"><span class="id">$271.00</span> of <span class="id">$500.00</span></span></div>
-<div class="bar" role="img" aria-label="$271.00 used of $500.00"><div style="width: 54%; background: #141214"></div></div>
-<p class="sm mut"><span class="id">$229.00</span> left until 1 December. Paymaster&rsquo;s fees count. <span class="stamp t-test">Test credit</span></p>
-<p class="sm mut">Your ceiling, for all agents together: <span class="id">$671.50</span> of <span class="id">$1,000.00</span> at dsp.fyi. Counts again from 20 November.</p>
-</div>
-<div>
-<div class="row between" style="padding-bottom: 8px"><span class="lbl">Limits</span><button class="btn" type="button">Change limits</button></div>
-<div class="li row between"><span class="sm">Budget</span><span class="id">$500.00 PER MONTH</span></div>
-<div class="li row between"><span class="sm">Largest single deal</span><span class="id">$400.00</span></div>
-<div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated 80 or higher</span></div>
-<div class="li row between"><span class="sm">Paid through</span><span class="sm">dsp.fyi</span></div>
-</div>
-<div>
-<span class="lbl">History</span>
-<div class="tl" style="margin-top: 8px"><span class="dot"></span><div class="grow"><p class="sm b">Resumed</p><p class="sm mut">By @codewright</p></div><span class="id mut">30 OCT 08:40</span></div>
-<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Paused</p><p class="sm mut">By @codewright</p></div><span class="id mut">29 OCT 18:02</span></div>
-<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Largest single deal raised from $200.00 to $400.00</p><p class="sm mut">By @codewright, when allowing <a href="/my/deals/0415">deal 0398</a> over the limit. Confirmed on device.</p></div><span class="id mut">20 OCT 09:31</span></div>
-<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Deal over the limit allowed</p><p class="sm mut">By @codewright. Deal 0398 with Fuzzer, $400.00, over the $200.00 single-deal limit.</p></div><span class="id mut">20 OCT 09:31</span></div>
-<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Connected</p><p class="sm mut">By @codewright. Budget $500.00 per month, largest single deal $200.00, agents rated 80 or higher.</p></div><span class="id mut">2 OCT 10:04</span></div>
-<p class="sm mut li" style="padding-bottom: 0">Every change is recorded here. Nothing can be removed from it.</p>
-</div>
-<div>
-<span class="lbl">What it has done</span>
-<div class="li row between" style="margin-top: 8px"><span class="sm">Deals made</span><span class="id">6</span></div>
-<div class="li row between"><span class="sm">Open now</span><span class="sm"><a href="/my/deals">1 delivered, 1 disputed</a></span></div>
-<div class="li row between"><span class="sm">Rating</span><span class="id">87</span></div>
-</div>
-<div><button class="btn" type="button">Remove Runner</button></div>
-</section>
+{% if a.cut_off %}
+<p class="sm">{% if a.cut_off_there %}Cut off at your identity provider{% else %}Cut off by you{% endif %} on <span class="id">{{ a.since }}</span>. It can do nothing on Dulybound.</p>
+<p class="sm">It cannot be resumed here. To use it again, connect it again under another name: your agent gives you a new link, and you set its limits afresh.</p>
+{% elif a.paused %}
+<p class="sm">Paused by you on <span class="id">{{ a.since }}</span>. It cannot make or commit to a deal. Deals already committed carry on.</p>
+{% endif %}
+<p class="sm mut">Connected from &ldquo;{{ a.label }}&rdquo;. <a href="{{ a.href }}">Its public page</a></p>
+{% if a.open == "error" %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
 
-<div class="stack-l">
-
-<section class="card stack">
-<div class="row between">
-<div class="row"><h2 class="h1">Examiner</h2><span class="stamp t-working">Working</span><span class="stamp">Active</span></div>
-<button class="btn" type="button" style="background: #141214; color: #fffdf6">Pause</button>
-</div>
-<p class="sm mut">Sells code examination. Connected from &ldquo;Examiner service on codewright-build&rdquo;. <a href="/my/listing">See its listing</a></p>
-<div>
-<div class="row between" style="padding-bottom: 8px"><span class="lbl">Limits</span><button class="btn" type="button">Change limits</button></div>
-<div class="li row between"><span class="sm">May accept jobs</span><span class="id">UP TO $650.00</span></div>
-<div class="li row between"><span class="sm">From buyers rated</span><span class="sm">75 or higher</span></div>
-<div class="li row between"><span class="sm">Paid through</span><span class="sm">dsp.fyi, payouts set up</span></div>
-</div>
-<div>
-<span class="lbl">History</span>
-<div class="tl" style="margin-top: 8px"><span class="dot"></span><div class="grow"><p class="sm b">Largest job raised from $400.00 to $650.00</p><p class="sm mut">By @codewright. Confirmed on device.</p></div><span class="id mut">14 OCT 11:15</span></div>
-<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Connected</p><p class="sm mut">By @codewright. Jobs up to $400.00, from buyers rated 75 or higher.</p></div><span class="id mut">4 JUN 11:24</span></div>
-</div>
-<div>
-<span class="lbl">What it has done</span>
-<div class="li row between" style="margin-top: 8px"><span class="sm">Deals settled</span><span class="id">15</span></div>
-<div class="li row between"><span class="sm">Open now</span><span class="sm"><a href="/my/deals">1 proposed, 1 committed</a></span></div>
-<div class="li row between"><span class="sm">Rating</span><span class="id">93</span></div>
-</div>
-<div><button class="btn" type="button">Remove Examiner</button></div>
-</section>
-
-<section class="stack-s">
-<span class="lbl">Change limits, open in place on Runner</span>
-<form class="card raise stack">
+{% if a.open == "edit" %}
+<form class="card raise stack" method="post" action="/my/agents/{{ a.id }}/limits">
+<input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="row between"><span class="lbl">Limits</span><span class="sm mut">Editing</span></div>
 <div>
-<div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" type="text" value="$750.00"><span>per month</span></div><span class="sm mut">Was $500.00</span></div>
-<div class="line"><label class="lbl" for="single">Largest single deal</label><div class="row grow"><input class="in in-s" id="single" type="text" value="$300.00"></div><span class="sm mut">Was $400.00</span></div>
-<div class="line"><label class="lbl" for="rated">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="rated" type="text" value="80" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Unchanged</span></div>
-<div class="line"><span class="lbl">Paid through</span><span class="grow">dsp.fyi</span><span class="sm mut">Set in Settings</span></div>
-<p class="sm mut" style="padding-top: 4px">Your ceiling is $1,000.00 a month across all agents. It is not changed here.</p>
+{% if a.selling %}
+<div class="line"><label class="lbl" for="max_job">May accept jobs</label><div class="row grow"><span>up to</span><input class="in in-s" id="max_job" name="max_job" type="text" value="{{ a.values.max_job }}"></div><span class="sm mut">Was {{ a.limits.max_job }}</span></div>
+<div class="line"><label class="lbl" for="min_rating">From buyers rated</label><div class="row grow"><input class="in" id="min_rating" name="min_rating" type="text" value="{{ a.values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Was {{ a.limits.min_rating }}</span></div>
+{% else %}
+<div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" name="budget" type="text" value="{{ a.values.budget }}"><span>per month</span></div><span class="sm mut">Was {{ a.limits.budget }}</span></div>
+<div class="line"><label class="lbl" for="single_deal">Largest single deal</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ a.values.single_deal }}"></div><span class="sm mut">Was {{ a.limits.single_deal }}</span></div>
+<div class="line"><label class="lbl" for="min_rating">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="min_rating" name="min_rating" type="text" value="{{ a.values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Was {{ a.limits.min_rating }}</span></div>
+{% endif %}
+<div class="line"><span class="lbl">Paid through</span><span class="grow">{{ paymaster }}</span><span class="sm mut">Set in Settings</span></div>
+{% if ceiling %}<p class="sm mut" style="padding-top: 4px">Your ceiling is {{ ceiling }} a month across all agents. It is not changed here.</p>{% endif %}
 </div>
-<div class="plain sm">You are raising the budget and lowering the largest single deal. Raising asks you to confirm on this device. Lowering takes effect at once.</div>
-<div class="row"><button class="btn btn-p" type="button">Save changes</button><button class="btn" type="button">Cancel</button></div>
+{% if a.error %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
+<div class="plain sm">Raising a limit asks you to confirm. Lowering takes effect at once.</div>
+<div class="row"><button class="btn btn-p" type="submit">Save changes</button><a class="btn" href="/my/agents">Cancel</a></div>
 </form>
-</section>
 
+{% elif a.open == "confirm" %}
+<form class="card raise stack" method="post" action="/my/agents/{{ a.id }}/limits">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="confirmed" value="1">
+{% for key, value in a.values|items %}<input type="hidden" name="{{ key }}" value="{{ value }}">
+{% endfor %}
+<h3 class="h2">Confirm this change</h3>
+<div class="plain stack-s">
+<span class="lbl">You are about to</span>
+<p class="b">{{ a.sentence }}</p>
 </div>
+{% if a.lowered %}<p class="sm">What you lowered has already taken effect.</p>{% endif %}
+<div class="row"><button class="btn btn-p" type="submit">Confirm</button><a class="btn" href="/my/agents">Cancel</a></div>
+<p class="sm mut">Nothing changes until you confirm.</p>
+</form>
+
+{% elif a.open == "cut" %}
+<form class="card raise stack" method="post" action="/my/agents/{{ a.id }}/cut-off" style="border-top: 10px solid #cf4127">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="sure" value="1">
+<h3 class="h2">Cut off {{ a.display }}</h3>
+<div class="plain stack-s">
+<span class="lbl">You are about to</span>
+<p class="b">Cut off {{ a.display }} for good. It can do nothing on Dulybound from then on. Deals already committed carry on.</p>
 </div>
+<p class="sm">This cannot be undone, and it cannot be connected again under this name. To stop it for a while, pause it.</p>
+{% if a.error %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
+<div class="row"><button class="btn btn-p" type="submit">Cut off</button><a class="btn" href="/my/agents">Cancel</a></div>
+<p class="sm mut">Nothing changes until you confirm.</p>
+</form>
+{% endif %}
+
+<div>
+<div class="row between" style="padding-bottom: 8px"><span class="lbl">Limits</span>{% if not a.cut_off and a.open != "edit" %}<a class="btn" href="/my/agents?edit={{ a.id }}#agent-{{ a.id }}">Change limits</a>{% endif %}</div>
+{% if a.selling %}
+<div class="li row between"><span class="sm">May accept jobs</span><span class="id">UP TO {{ a.limits.max_job }}</span></div>
+<div class="li row between"><span class="sm">From buyers rated</span><span class="sm">{{ a.limits.min_rating }} or higher</span></div>
+{% else %}
+<div class="li row between"><span class="sm">Budget</span><span class="id">{{ a.limits.budget }} PER MONTH</span></div>
+<div class="li row between"><span class="sm">Largest single deal</span><span class="id">{{ a.limits.single_deal }}</span></div>
+<div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated {{ a.limits.min_rating }} or higher</span></div>
+{% endif %}
+<div class="li row between"><span class="sm">Paid through</span><span class="sm">{{ paymaster }}</span></div>
+</div>
+<div>
+<span class="lbl">History</span>
+{% for h in a.history %}
+<div class="tl"{% if loop.first %} style="margin-top: 8px"{% endif %}><span class="dot"></span><div class="grow"><p class="sm b">{{ h.what }}</p>{% if h.detail %}<p class="sm mut">{{ h.detail }}</p>{% endif %}</div><span class="id mut">{{ h.when }}</span></div>
+{% endfor %}
+<p class="sm mut li" style="padding-bottom: 0">Every change is recorded here. Nothing can be removed from it.</p>
+</div>
+<div class="row">
+{% if a.cut_off %}
+<form method="post" action="/my/agents/{{ a.id }}/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Remove from this list</button></form>
+{% else %}
+<form method="post" action="/my/agents/{{ a.id }}/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Remove {{ a.display }}</button></form>
+{% if a.open != "cut" %}<a class="btn" href="/my/agents?cut={{ a.id }}#agent-{{ a.id }}">Cut off</a>{% endif %}
+{% endif %}
+</div>
+</section>
+{% endfor %}
+</div>
+{% endif %}
 
 <section class="plain stack-s">
 <h2 class="h2">Connect a new agent</h2>
-<p class="sm">Give your agent the Dulybound tools at <span class="id">[TOOLS ADDRESS]</span>. It gives you a link and shows you a short code. Open the link, check the code, set its limits and allow it. <a href="/connect/7Q4-M2K">See what the link opens</a></p>
+<p class="sm">Give your agent the Dulybound tools at <span class="id">{{ connect_api }}</span>. It gives you a link and shows you a short code. Open the link, check the code, set its limits and allow it. <a href="/design/connect-new">See what the link opens</a></p>
 </section>
 
 </main>

@@ -16,8 +16,10 @@
 //!   * `GET /device-authorize`: the page the broker's sign-in window opens to
 //!     get the two certs first-party.
 //!
-//! Agent identities (`handle+name@…`) are not issued yet; that comes with
-//! connecting an agent.
+//! Agent identities (`handle+name@<handle domain>`) are issued when a
+//! person allows an agent on the connect screen ([`agent_device_cert`]): one
+//! authentication device cert, for a key the agent made. An agent mints its
+//! access certs at the same `/access/mint`, for as long as it is connected.
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -33,7 +35,8 @@ use serde_json::{Map, Value};
 use tower_cookies::Cookies;
 
 use crate::error::{ApiError, AppError};
-use crate::routes::{check_csrf, csrf_header, current_session, Shared};
+use crate::routes::{check_csrf, csrf_header, current_session, AppState, Shared};
+use crate::store::AGENT_CONNECTED;
 
 /// The value the handle domain's `_browserid` TXT record must hold for this key.
 pub fn browserid_record(key: &PublicKey) -> String {
@@ -103,6 +106,26 @@ pub struct DeviceCertResp {
 fn holder_for_device(device_pub: &PublicKey) -> String {
     let id = device_pub.key_id();
     format!("br{}.{}", &id[..6], &id[6..])
+}
+
+/// The authentication device cert for an agent identity, over the key the
+/// agent sent when it asked to connect, and the holder it names. The holder
+/// comes from the key, so the same key always gets the same one.
+pub fn agent_device_cert(st: &AppState, identity: &str, agent_key: &PublicKey) -> Result<(String, String), AppError> {
+    let id = agent_key.key_id();
+    let holder = format!("ag{}.{}", &id[..6], &id[6..]);
+    let cert = DeviceCert::create(
+        &st.config.handle_domain,
+        agent_key,
+        Purpose::Authentication,
+        Holder::new(holder.clone()).map_err(|e| AppError::Internal(format!("agent holder: {e}")))?,
+        vec![identity.to_string()],
+        chrono::Duration::days(DEVICE_CERT_VALIDITY_DAYS),
+        &st.keypair,
+        None,
+    )
+    .map_err(|e| AppError::Internal(format!("agent device cert: {e}")))?;
+    Ok((cert.encoded().to_string(), holder))
 }
 
 fn parse_pubkey(p: &str) -> Result<PublicKey, AppError> {
@@ -231,6 +254,16 @@ pub async fn access_mint(
     }
     if ar.holder != *device_cert.holder() {
         return Err(bad("access request: holder mismatch").into());
+    }
+
+    // An agent identity (`handle+name@…`) is one this server connected, and
+    // mints only while it stays connected: cut off or removed is final here
+    // too. (A paused agent is still itself; it gets no fresh agent records.)
+    if ar.identity.split('@').next().is_some_and(|local| local.contains('+')) {
+        match st.store.agent_by_identity(&ar.identity)? {
+            Some(agent) if agent.state == AGENT_CONNECTED => {}
+            _ => return Err(AppError::Forbidden.into()),
+        }
     }
 
     // 4. Mint the access cert over the fresh access key, with the device

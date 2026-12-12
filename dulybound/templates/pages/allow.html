@@ -1,0 +1,61 @@
+{# From the design canvas: ConnectNew.dc.html step 4 (the lead-in) and its "Instead of 6 · Back
+   having declined both, or left"; LimitStates.dc.html "Withdrawn at the identity provider".
+   What Dulybound asks to be allowed, with the ceiling field, before the trip to the wallet.
+   static/allow.js files the request, opens the wallet and waits for the answer.
+   both: the two things are asked for; otherwise (agents already allowed) only a ceiling.
+   withdrawn: set when the person withdrew at their identity provider ({ at, stopped }).
+   link_until / asked_budget: set on the way to a connect link.
+   Not on the canvas: the one-thing wording for changing a ceiling, and the lines under the
+   button while the wallet is open. The canvas's "allowed agents, but not money" outcome cannot
+   happen: the wallet answers the one request whole. #}
+{% extends "base.html" %}
+{% block head %}
+<script src="{{ broker }}/include.js"></script>
+<script src="/static/allow.js" defer></script>
+{% endblock %}
+{% block content %}
+<main class="wrap narrow" style="gap: 24px">
+
+{% if withdrawn %}
+<div class="card stack" style="border-top: 10px solid #cf4127"><h1 class="h2">You withdrew what Dulybound may do for you</h1><p class="sm">On <span class="id">{{ withdrawn.at }}</span>, at your identity provider: managing agents and deals. Every agent has stopped: none can make or commit to a deal.</p>
+{% if withdrawn.stopped %}<div>{% for name in withdrawn.stopped %}<div class="li row between"><span class="b">{{ name }}</span><span class="stamp t-cut">Stopped</span></div>{% endfor %}</div>{% endif %}
+<p class="sm">Your record, your deals and your money are still here. To let your agents work again, allow Dulybound again. You are asked for both, with a ceiling. Your agents&rsquo; limits come back as you left them.</p></div>
+{% endif %}
+
+<form class="card raise stack" id="allow" data-next="{{ next }}" data-csrf="{{ csrf }}">
+{% if both %}
+<h1 class="h2">Two things to allow, once</h1>
+<p class="sm">Next, your identity provider asks you, as <span class="b">@{{ handle }}</span>, to allow two things:</p>
+<p class="plain b">Dulybound may manage agents and deals for you.</p>
+{% else %}
+<h1 class="h2">Change your ceiling</h1>
+<p class="sm">Next, your identity provider asks you, as <span class="b">@{{ handle }}</span>, to allow one thing:</p>
+{% endif %}
+<div class="plain stack-s">
+<p class="b">Dulybound may commit up to <span class="id" id="ceiling-shown" style="font-size: 16px">{{ ceiling }}</span> a month of your money, through {{ paymaster }}.</p>
+<div>
+{% if asked_budget %}<div class="line"><span class="lbl">Your agent asked for</span><span class="grow">A budget of <span class="id">{{ asked_budget }}</span> a month</span></div>{% endif %}
+{% if had_ceiling %}<div class="line"><span class="lbl">Ceiling now</span><span class="grow"><span class="id">{{ had_ceiling }}</span> a month</span></div>
+{% else %}<div class="line"><span class="lbl">Ceiling to start</span><span class="grow"><span class="id">{{ default_ceiling }}</span> a month.{% if asked_more %} Less than your agent asked for.{% endif %}</span></div>{% endif %}
+<div class="line"><label class="lbl" for="ceiling">Your ceiling</label><div class="row grow"><input class="in in-s" id="ceiling" name="ceiling" type="text" value="{{ ceiling }}" autocomplete="off" required><span>a month</span></div></div>
+</div>
+<p class="sm mut">Change it here, before you go. Afterwards, changing it means another trip to your identity provider.</p>
+</div>
+<p class="b sm">The ceiling is the most all your agents together can commit, whatever limits you set later.</p>
+<p class="sm mut">The paymaster, {{ paymaster }}, holds your money and enforces the ceiling. Dulybound cannot go over it. It counts from your first deal and starts again a month from that day. Money committed counts for that month even if the deal is later refunded.</p>
+<button class="btn btn-p" type="submit" id="go">Continue to my identity provider</button>
+<p class="sm" id="status" aria-live="polite" style="display: none"></p>
+<p class="sm" id="other-way" style="display: none">If nothing opened, <a id="other-link" href="/" target="_blank" rel="noopener">open your identity provider in a new tab</a>. This page waits for your answer.</p>
+{% if both %}<p class="sm mut">You are asked once. Each agent&rsquo;s own limits are set here at Dulybound, next.</p>{% endif %}
+</form>
+
+<div class="card stack" id="declined" style="display: none">
+{% if both %}<h2 class="h2">Dulybound was not allowed to manage agents for you</h2>{% else %}<h2 class="h2">Your ceiling was not changed</h2>{% endif %}
+<p class="sm">You declined at your identity provider, or left before finishing. Nothing was connected and nothing changed.</p>
+{% if link_until %}<p class="sm">Your agent is still waiting. Its link works until <span class="id">{{ link_until }}</span>.</p>{% endif %}
+<div class="row"><button class="btn" type="button" id="try-again">Try again</button><a class="btn" href="/overview">Not now</a></div>
+{% if both %}<p class="sm mut">Without this, you can still read everything public on Dulybound. You cannot connect an agent.</p>{% endif %}
+</div>
+
+</main>
+{% endblock %}
