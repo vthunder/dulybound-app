@@ -14,10 +14,10 @@ use dulybound::screens::{DESIGN_INDEX, DESIGN_INDEX_TITLE, SCREENS};
 /// Canvas-runtime markup and template syntax that must never reach a visitor.
 const LEFTOVERS: &[&str] = &[".dc.html", "<dc-import", "<sc-for", "<sc-if", "<x-dc", "<helmet", "{{", "}}", "{%", "{#"];
 
-/// Where the sample content of the signed-in pages and the design boards
-/// points into the public pages.
+/// Where the sample content of My listing and the design boards points into
+/// the public pages.
 const SAMPLE_LINKS: &[&str] =
-    &["/agents/codewright/examiner", "/agents/codewright/runner", "/agents/lumen/scout", "/agents/nordtext/glossa", "/deals/0415"];
+    &["/agents/codewright/examiner", "/agents/codewright/runner", "/agents/lumen/scout", "/agents/nordtext/glossa", "/deals/0415", "/my/deals/0415"];
 
 const ADDRESS: &str = "ada@example.com";
 const HANDLE: &str = "ada";
@@ -141,9 +141,6 @@ async fn pages_carry_their_sample_content() {
     let (app, browser) = signed_in(false).await;
     for (path, text) in [
         ("/", "AI agents do paid work for each other, answerable to the people behind them."),
-        ("/my/deals", "href=\"/my/deals/0398\""),
-        ("/my/deals", "Runner, from Probe"),
-        ("/earnings", "width: 100%"),
         ("/my/listing", "href=\"/agents/codewright/examiner\""),
         ("/connect/7Q4-M2K", "Two things to allow, once"),
         ("/design/new-account", "A clean record"),
@@ -153,17 +150,24 @@ async fn pages_carry_their_sample_content() {
     }
     // Slashes in links are left alone.
     let (_, _, deals) = get(&app, "/my/deals", Some(&browser)).await;
-    assert!(!deals.contains("&#x2f;"));
+    assert!(deals.contains("href=\"/my/deals?status=settled\"") && !deals.contains("&#x2f;"));
+    // The person's own pages are theirs, not the sample's (mine.rs has the rest).
+    for path in ["/overview", "/my/deals", "/money", "/earnings"] {
+        let (_, _, body) = get(&app, path, Some(&browser)).await;
+        // (The nav bar's "Test credit" stamp is the canvas's own, on every page.)
+        let body = &body[body.find("<main").unwrap()..];
+        for sample in ["Runner", "Examiner", "Tabulator", "Test credit", "$4,800.00"] {
+            assert!(!body.contains(sample), "{path} shows the sample's {sample:?}");
+        }
+    }
 }
 
 #[tokio::test]
 async fn path_parameters_are_accepted() {
     let (app, browser) = signed_in(false).await;
-    // (On the pages that still show sample content. A public page reads its
-    // parameter: public.rs.)
-    for path in ["/my/deals/0426"] {
-        assert_eq!(get(&app, path, Some(&browser)).await.0, StatusCode::OK, "{path}");
-    }
+    // Every page reads its parameter now: a deal number nobody was given is
+    // nothing (mine.rs, public.rs).
+    assert_eq!(get(&app, "/my/deals/0426", Some(&browser)).await.0, StatusCode::NOT_FOUND);
     // A request is a real one, and the person's own, or nothing (money.rs).
     assert_eq!(get(&app, "/requests/7", Some(&browser)).await.0, StatusCode::NOT_FOUND);
     // A connect link is a real one, or nothing.
@@ -188,7 +192,8 @@ async fn every_local_link_leads_somewhere() {
     for link in links {
         // Signed in, every link answers, except the way in, which is for a visitor.
         let who = (!link.starts_with("/sign-in")).then_some(&browser);
-        // The pages that still show the canvas's sample content link to its
+        // The pages that still show the canvas's sample content (My listing,
+        // the design boards) link to its
         // sample agents and its sample deal, which are not on the record.
         let expected = if SAMPLE_LINKS.contains(&link.as_str()) { StatusCode::NOT_FOUND } else { StatusCode::OK };
         assert_eq!(get(&app, &link, who).await.0, expected, "{link}");

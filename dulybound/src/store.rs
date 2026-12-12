@@ -566,6 +566,27 @@ fn request_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Request> {
     })
 }
 
+const COMMITMENT_COLUMNS: &str = "id, account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee, \
+                                  adjudicator_fee, contribution, total, request_id, at";
+
+fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
+    Ok(Commitment {
+        id: r.get(0)?,
+        account_id: r.get(1)?,
+        agent_id: r.get(2)?,
+        agreement_id: r.get(3)?,
+        counterparty: r.get(4)?,
+        currency: r.get(5)?,
+        price: r.get::<_, i64>(6)? as u64,
+        paymaster_fee: r.get::<_, i64>(7)? as u64,
+        adjudicator_fee: r.get::<_, i64>(8)? as u64,
+        contribution: r.get::<_, i64>(9)? as u64,
+        total: r.get::<_, i64>(10)? as u64,
+        request_id: r.get(11)?,
+        at: r.get(12)?,
+    })
+}
+
 const ACCOUNT_COLUMNS: &str = "a.id, a.address, a.handle, a.show_domain, a.created_at";
 
 impl Store {
@@ -937,6 +958,15 @@ impl Store {
         rows.collect()
     }
 
+    /// Every agent an account has had, removed ones too, oldest first: whose
+    /// deals are the person's.
+    pub fn all_agents(&self, account_id: i64) -> rusqlite::Result<Vec<Agent>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!("SELECT {AGENT_COLUMNS} FROM agents WHERE account_id = ?1 ORDER BY id"))?;
+        let rows = stmt.query_map(params![account_id], agent_from_row)?;
+        rows.collect()
+    }
+
     pub fn set_agent_limits(&self, id: i64, limits: &serde_json::Value) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -1184,29 +1214,34 @@ impl Store {
     pub fn commitment(&self, agent_id: i64, agreement_id: &str) -> rusqlite::Result<Option<Commitment>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT id, account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee, adjudicator_fee,
-                    contribution, total, request_id, at
-             FROM commitments WHERE agent_id = ?1 AND agreement_id = ?2",
+            &format!("SELECT {COMMITMENT_COLUMNS} FROM commitments WHERE agent_id = ?1 AND agreement_id = ?2"),
             params![agent_id, agreement_id],
-            |r| {
-                Ok(Commitment {
-                    id: r.get(0)?,
-                    account_id: r.get(1)?,
-                    agent_id: r.get(2)?,
-                    agreement_id: r.get(3)?,
-                    counterparty: r.get(4)?,
-                    currency: r.get(5)?,
-                    price: r.get::<_, i64>(6)? as u64,
-                    paymaster_fee: r.get::<_, i64>(7)? as u64,
-                    adjudicator_fee: r.get::<_, i64>(8)? as u64,
-                    contribution: r.get::<_, i64>(9)? as u64,
-                    total: r.get::<_, i64>(10)? as u64,
-                    request_id: r.get(11)?,
-                    at: r.get(12)?,
-                })
-            },
+            commitment_from_row,
         )
         .optional()
+    }
+
+    /// Everything an account's agents have committed, newest first.
+    pub fn commitments(&self, account_id: i64) -> rusqlite::Result<Vec<Commitment>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt =
+            conn.prepare(&format!("SELECT {COMMITMENT_COLUMNS} FROM commitments WHERE account_id = ?1 ORDER BY at DESC, id DESC"))?;
+        let rows = stmt.query_map(params![account_id], commitment_from_row)?;
+        rows.collect()
+    }
+
+    /// The requests an account was asked about one agreement, oldest first:
+    /// those made at commit for it, and those made before signing that the
+    /// agreement's commit then used.
+    pub fn requests_for_agreement(&self, account_id: i64, agreement_id: &str) -> rusqlite::Result<Vec<Request>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {REQUEST_COLUMNS} FROM requests WHERE account_id = ?1 AND (agreement_id = ?2
+               OR id IN (SELECT request_id FROM commitments WHERE account_id = ?1 AND agreement_id = ?2 AND request_id IS NOT NULL))
+             ORDER BY id"
+        ))?;
+        let rows = stmt.query_map(params![account_id, agreement_id], request_from_row)?;
+        rows.collect()
     }
 
     /// What an agent committed from `from` up to (not including) `until`, in cents.

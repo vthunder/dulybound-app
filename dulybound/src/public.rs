@@ -65,6 +65,12 @@ impl From<rusqlite::Error> for Fail {
     }
 }
 
+impl From<AppError> for Fail {
+    fn from(e: AppError) -> Self {
+        Fail::Internal(e)
+    }
+}
+
 type Vars = Map<String, Value>;
 type Built = Result<(String, Vars), Fail>;
 
@@ -113,7 +119,7 @@ fn rec(st: &AppState) -> Record<'_> {
 /// The deal numbers of these agreement rows, in the rows' order. Rows
 /// Dulybound has not seen before are numbered oldest proposal first, so a
 /// page of the feed (newest first) does not number the record backwards.
-fn numbers(st: &AppState, rows: &[Value]) -> Result<Vec<i64>, Fail> {
+pub(crate) fn numbers(st: &AppState, rows: &[Value]) -> Result<Vec<i64>, Fail> {
     let mut oldest_first: Vec<&Value> = rows.iter().collect();
     oldest_first.sort_by_key(|r| (r.get("proposal_block").and_then(Value::as_u64).unwrap_or(u64::MAX), text(r, "id")));
     let ids: Vec<&str> = oldest_first.iter().map(|r| text(r, "id")).collect();
@@ -123,7 +129,7 @@ fn numbers(st: &AppState, rows: &[Value]) -> Result<Vec<i64>, Fail> {
 }
 
 /// The agreement a deal number in a URL stands for. Only digits are a number.
-fn agreement_of(st: &AppState, n: &str) -> Result<(i64, String), Fail> {
+pub(crate) fn agreement_of(st: &AppState, n: &str) -> Result<(i64, String), Fail> {
     if n.is_empty() || n.len() > 12 || !n.bytes().all(|b| b.is_ascii_digit()) {
         return Err(Fail::NotFound);
     }
@@ -134,7 +140,7 @@ fn agreement_of(st: &AppState, n: &str) -> Result<(i64, String), Fail> {
     }
 }
 
-async fn adjudicator_names(st: &AppState) -> Result<Services, Fail> {
+pub(crate) async fn adjudicator_names(st: &AppState) -> Result<Services, Fail> {
     Ok(Services::from_rows(&rec(st).providers("adjudicators").await?))
 }
 
@@ -145,7 +151,7 @@ fn rating(score: &Value) -> String {
     }
 }
 
-fn older(path: &str, params: &[(&str, &str)], next: Option<&str>) -> Value {
+pub(crate) fn older(path: &str, params: &[(&str, &str)], next: Option<&str>) -> Value {
     let Some(next) = next else { return Value::Null };
     let mut href = format!("{path}?");
     for (k, v) in params.iter().filter(|(_, v)| !v.is_empty()) {

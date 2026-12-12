@@ -370,27 +370,6 @@ pub async fn not_found() -> AppError {
 }
 
 // --------------------------------------------------------------------------
-// GET /overview
-// The overview of an account with nothing on it yet (the canvas's
-// OverviewEmpty). Until agents and deals exist (stages 3 and 5) that is
-// every account.
-// --------------------------------------------------------------------------
-pub async fn overview(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> Response {
-    let session = match person(&st, &cookies, path_and_query(&uri)) {
-        Ok(s) => s,
-        Err(away) => return away,
-    };
-    let screen = screens::by_route("/overview");
-    // What waits for the person's answer: their agents' open requests.
-    let mut vars = Map::new();
-    match crate::requests::open_cards(&st, session.account.id) {
-        Ok(cards) => vars.insert("requests".into(), json!(cards)),
-        Err(e) => return e.into_response(),
-    };
-    html(st.views.page("design/new-account.html", screen.title, screen_nav(screen, Some(&session)), &st.config.origin, vars))
-}
-
-// --------------------------------------------------------------------------
 // GET /sign-in?next=
 // --------------------------------------------------------------------------
 #[derive(Deserialize)]

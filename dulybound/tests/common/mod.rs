@@ -63,6 +63,10 @@ pub struct PaymasterState {
     pub commits_asked: Vec<(String, String, Value)>,
     pub status_calls: usize,
     pub setups: usize,
+    /// What `GET /api/agreements/<id>` says of an agreement, when a test
+    /// sets it (a settlement, a refused ruling). Otherwise one it committed
+    /// is `committed`, and any other is 404.
+    pub views: HashMap<String, Value>,
 }
 
 /// Stands in for the paymaster: `/.well-known/paymaster` and the three
@@ -144,6 +148,12 @@ impl FakePaymaster {
     pub fn commits_asked(&self) -> usize {
         self.state.lock().unwrap().commits_asked.len()
     }
+
+    /// Say this of the agreement from now on: `{ id, state, outcome, refused? }`.
+    pub fn view(&self, agreement: &str, state: &str, outcome: Option<&str>) {
+        let view = json!({ "id": agreement, "state": state, "outcome": outcome });
+        self.state.lock().unwrap().views.insert(agreement.to_string(), view);
+    }
 }
 
 impl Paymaster for FakePaymaster {
@@ -223,8 +233,21 @@ impl Paymaster for FakePaymaster {
         })
     }
 
-    fn agreement<'a>(&'a self, _id: &'a str) -> PayFuture<'a, Value> {
-        Box::pin(async move { refused(404, "not_found") })
+    /// Public, as agreement-v1 has it: `{ id, state, outcome, refused? }`, no amounts.
+    fn agreement<'a>(&'a self, id: &'a str) -> PayFuture<'a, Value> {
+        Box::pin(async move {
+            if self.down.load(Ordering::SeqCst) {
+                return Err(PayError::Unreachable("the fake paymaster is down".into()));
+            }
+            let st = self.state.lock().unwrap();
+            if let Some(view) = st.views.get(id) {
+                return Ok(view.clone());
+            }
+            match st.accounts.values().any(|a| a.committed.contains_key(id)) {
+                true => Ok(json!({ "id": id, "state": "committed", "outcome": null })),
+                false => refused(404, "not_found"),
+            }
+        })
     }
 }
 

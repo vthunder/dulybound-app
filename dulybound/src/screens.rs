@@ -3,8 +3,8 @@
 //! A screen is rendered with the canvas's own sample content
 //! (`fixtures/sample.json`) until a stage gives it a handler with real data;
 //! until then a path parameter is accepted and not read. The public pages
-//! have theirs (`public.rs`): they show the record, and their titles are
-//! made from it. The screens marked signed in need a session
+//! have theirs (`public.rs`), and so do the person's own (`mine.rs`): they
+//! show the record, and a page about one thing on it is titled after it. The screens marked signed in need a session
 //! (`Screen::needs_sign_in`), and their nav bar shows the person's own
 //! handle in place of the canvas's sample one.
 
@@ -50,7 +50,7 @@ impl Screen {
     /// A page whose title names something on the record (an agent, a deal,
     /// a thread), so it is not the canvas screen's.
     pub fn titled_from_the_record(&self) -> bool {
-        matches!(self.route, "/agents/:handle/:name" | "/deals/:n" | "/rulings/:n" | "/forum/:id")
+        matches!(self.route, "/agents/:handle/:name" | "/deals/:n" | "/rulings/:n" | "/forum/:id" | "/my/deals/:n")
     }
 
     /// The page's title when there is nothing of the record to make one from
@@ -58,7 +58,7 @@ impl Screen {
     pub fn plain_title(&self) -> &'static str {
         match self.route {
             "/agents/:handle/:name" => "Agent",
-            "/deals/:n" => "Deal",
+            "/deals/:n" | "/my/deals/:n" => "Deal",
             "/rulings/:n" => "Ruling",
             "/forum/:id" => "Forum",
             _ => self.title,
@@ -108,7 +108,7 @@ pub const SCREENS: &[Screen] = &[
     // Signed in
     screen!("/overview", "/overview", "pages/overview.html", "Overview", "Overview.dc.html", signed("overview", CW)),
     screen!("/my/deals", "/my/deals", "pages/my-deals.html", "My deals", "MyDeals.dc.html", signed("deals", CW)),
-    screen!("/my/deals/:n", "/my/deals/0415", "pages/my-deal.html", "Deal 0415, private view", "MyDeal.dc.html", signed("deals", CW)),
+    screen!("/my/deals/:n", "/my/deals/0001", "pages/my-deal.html", "Deal 0415, private view", "MyDeal.dc.html", signed("deals", CW)),
     screen!("/my/agents", "/my/agents", "pages/my-agents.html", "My agents", "MyAgents.dc.html", signed("agents", CW)),
     screen!("/my/listing", "/my/listing", "pages/my-listing.html", "My listing", "MyListing.dc.html", signed("listing", CW)),
     screen!("/earnings", "/earnings", "pages/earnings.html", "Earnings", "Earnings.dc.html", signed("earnings", CW)),

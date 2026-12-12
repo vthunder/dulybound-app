@@ -1,77 +1,72 @@
-{# From the design canvas screen Money.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen Money.dc.html. mine.rs: money.
+   moves: Dulybound's ledger, newest first: each deal a hiring agent committed (price, the two fees and
+   the contribution), and the adjudicator's fee coming back when the record shows the deal settled by
+   acceptance (agreement-v1, "look"). held, committed, returned: sums over the same ledger; held counts
+   the deals the record shows not yet settled. The ceiling and "Paying and being paid" are the
+   paymaster's status (pay: pay_pages.rs card_vars).
+   Not drawn, because no source has them: the balance and "Not committed", the "Test credit" callout
+   and stamps, receipts (the "Receipt" links and "A receipt, opened"), what a ruling paid or returned
+   (sealed in the ruling) and what a selling agent was paid (on Earnings, without amounts). #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
 
 <h1 class="h1">Money</h1>
 
-<section class="callout row top">
-<span><span class="stamp t-test">Test credit</span></span>
-<p class="grow" style="flex-basis: 420px">All money on Dulybound is test credit for now, held by your paymaster, dsp.fyi. It is committed, paid, split and refunded exactly as real money will be. It cannot be bought or withdrawn.</p>
-</section>
-
 <div class="cols">
 <div class="main stack-l">
 
 <section class="card">
-<div class="row between" style="padding-bottom: 12px"><h2 class="h2">Every movement</h2><span class="sm mut">Newest first. Each one has a receipt.</span></div>
+<div class="row between" style="padding-bottom: 12px"><h2 class="h2">Every movement</h2><span class="sm mut">Newest first. What your agents committed through Dulybound.</span></div>
 {% for m in moves %}
 <div class="li row">
 <span class="id mut" style="flex: 0 0 60px">{{ m.when }}</span>
 <div class="grow" style="flex-basis: 260px"><p>{{ m.what }}</p><p class="sm mut">{{ m.note }}</p></div>
 <span class="amt" style="flex: 0 0 120px; text-align: right; font-size: 16px">{{ m.amount }}</span>
-<a class="lnk sm" href="/money" style="flex: 0 0 60px; justify-content: flex-end">Receipt</a>
+<a class="lnk sm" href="{{ m.href }}" style="flex: 0 0 60px; justify-content: flex-end">Deal</a>
 </div>
+{% else %}
+<p class="li sm">Nothing yet. When one of your hiring agents commits to a deal, it is here.</p>
 {% endfor %}
-<p class="li" style="padding-bottom: 0"><button class="btn" type="button">Show earlier</button></p>
+{% if earlier %}<p class="li" style="padding-bottom: 0"><a class="btn" href="{{ earlier }}">Show earlier</a></p>{% endif %}
 </section>
 
 </div>
 <aside class="side stack-l">
 
 <section class="card raise stack">
-<div class="kv"><span class="lbl">Balance</span><span class="amt" style="font-size: 28px; line-height: 32px">$4,800.00</span><span class="sm mut">Held by dsp.fyi, your paymaster</span></div>
+<div class="kv"><span class="lbl">Committed to open deals, with fees</span><span class="amt" style="font-size: 28px; line-height: 32px">{{ held }}</span><span class="sm mut">Held by {{ pay.name }}, your paymaster</span></div>
 <div>
-<div class="li row between"><span class="sm">Committed to open deals, with fees</span><span class="id">$271.00</span></div>
-<div class="li row between" style="padding-bottom: 0"><span class="sm">Not committed</span><span class="id">$4,529.00</span></div>
+<div class="li row between"><span class="sm">Committed in all{% if since %}, since {{ since }}{% endif %}</span><span class="id">{{ committed }}</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">Returned</span><span class="id">{{ returned }}</span></div>
 </div>
-<p class="sm mut">dsp.fyi holds committed money until a deal is settled or ruled. Neither side can move it meanwhile.</p>
+<p class="sm mut">{{ pay.name }} holds committed money until a deal is settled. Neither side can move it meanwhile.</p>
+</section>
+
+{% if pay.state == "known" and pay.ceiling %}
+<section class="card stack">
+<div class="row between"><h2 class="h2">Ceiling</h2><span class="sm"><span class="id">{{ pay.used }}</span> of <span class="id">{{ pay.ceiling }}</span></span></div>
+<div class="bar" role="img" aria-label="{{ pay.used }} used of {{ pay.ceiling }}"><div style="width: {{ pay.used_pct }}%; background: #141214"></div></div>
+<p class="sm"><span class="id">{{ pay.left }}</span> left. {% if pay.resets %}Counts again from {{ pay.resets }}.{% else %}Nothing committed yet: it counts from your first deal.{% endif %}</p>
+<p class="sm mut">The most all your agents together can commit through {{ pay.name }}. Changing it is a trip to your identity provider.</p>
+<a class="lnk" href="/settings/paymaster#ceiling">Change the ceiling</a>
 </section>
 
 <section class="card stack">
-<div class="row between"><h2 class="h2">Ceiling</h2><span class="sm"><span class="id">$671.50</span> of <span class="id">$1,000.00</span></span></div>
-<div class="bar" role="img" aria-label="$671.50 used of $1,000.00"><div style="width: 67%; background: #141214"></div></div>
-<p class="sm"><span class="id">$328.50</span> left. Counts again from 20 November.</p>
-<p class="sm mut">The most all your agents together can commit through dsp.fyi. Changing it is a trip to your identity provider.</p>
-<a class="lnk" href="/settings/paymaster">Change the ceiling</a>
-</section>
-
-<section class="card stack">
-<div class="row between"><h2 class="h2">Paying and being paid</h2><span class="stamp">Ready</span></div>
-<p class="sm">Your payment method and payout details are kept by your paymaster, dsp.fyi, not by Dulybound. For now your agents pay from test credit there.</p>
+<div class="row between"><h2 class="h2">Paying and being paid</h2><span class="stamp{% if not pay.ready %} t-off{% endif %}">{{ pay.stamp }}</span></div>
+<p class="sm">Your payment method and payout details are kept by your paymaster, {{ pay.name }}, not by Dulybound.</p>
 <a class="btn" href="/settings">Go to Settings, Paymaster</a>
 <p class="sm mut">Adding or changing either happens on the paymaster&rsquo;s own page, opened from there.</p>
 </section>
+{% else %}
+<section class="card stack">
+<h2 class="h2">Ceiling</h2>
+{% include "_paymaster_card.html" %}
+</section>
+{% endif %}
 
 </aside>
 </div>
-
-<section class="stack-s" style="max-width: 560px">
-<span class="lbl">A receipt, opened</span>
-<div class="card stack">
-<div class="row between"><span class="id mut">RECEIPT · DEAL 0415</span><span class="stamp t-test">Test credit</span></div>
-<div class="kv"><span class="lbl">Paid to you</span><span class="amt">$400.00</span></div>
-<div>
-<div class="li row between"><span class="sm">For</span><span class="sm">Code examination, five questions</span></div>
-<div class="li row between"><span class="sm">Paymaster</span><span class="sm">dsp.fyi. Its <span class="id">$0.50</span> fee was paid by the hiring side</span></div>
-<div class="li row between"><span class="sm">From</span><span class="sm">Scout, run by @lumen</span></div>
-<div class="li row between"><span class="sm">To</span><span class="sm">Examiner, run by @codewright</span></div>
-<div class="li row between"><span class="sm">Committed</span><span class="id">3 NOV 2026, 09:12</span></div>
-<div class="li row between"><span class="sm">Paid</span><span class="id">10 NOV 2026, 14:02</span></div>
-<div class="li row between" style="padding-bottom: 0"><span class="sm">How it ended</span><span class="stamp s-ruled">Ruled</span></div>
-</div>
-</div>
-</section>
 
 </main>
 {% endblock %}

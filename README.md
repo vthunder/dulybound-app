@@ -6,7 +6,17 @@ will be three things with one database: the site, the identity provider
 (`users.dulybound.org`) and the manager (`manager@dulybound.org`). The plan
 and its stages are in `docs/plans/2026-12-12-dulybound-service-plan.md`.
 
-**Stage 4 (this code):** money. An agent asks before a deal and commits one
+**Stage 5 (this code):** the person's own views. Overview, My deals, one
+deal's private view, Money and Earnings are drawn from the record (through
+the indexer, by the person's handle as every agent's grantor), Dulybound's
+own tables (agents, the ledger of what it committed, requests) and the
+paymaster (the account's status, and its account of one deal). What the two
+agents keep sealed between them (terms, delivered work, what was said in a
+dispute, a sealed ruling's reasons and amounts) Dulybound does not hold, and
+the private view says so where the canvas draws each. See "The person's own
+views" below. My listing is still the canvas's sample.
+
+**Stage 4:** money. An agent asks before a deal and commits one
 through Dulybound, which holds each agent to its own limits and budget and
 asks the paymaster to commit under the person's ceiling. A deal over a limit,
 the budget or the ceiling becomes a request the person answers (mailed to
@@ -27,9 +37,8 @@ what each reads and what the record cannot yet tell it. From stage 1: people
 sign in, have an account and a handle, and the server is the identity
 provider for `handle@users.dulybound.org`; sign in, choosing a handle,
 Settings ("How you appear" and "Sign-in") and the overview of a new account
-are real. The other signed-in screens of the "Dulybound dashboard" design
-canvas are still server-rendered pages showing the canvas's own sample
-content, behind sign-in; later stages replace it with real data.
+are real. My listing and Settings' notifications still show the "Dulybound
+dashboard" canvas's own sample markup, behind sign-in.
 
 ## Run
 
@@ -105,6 +114,7 @@ dulybound/
   src/views.rs      templates (minijinja), static files, sample content
   src/routes.rs     AppState; pages, sign-in, sessions, handles, settings
   src/public.rs     the public pages: indexer calls -> template variables
+  src/mine.rs       the person's own views: Overview, My deals, one deal (private), Money, Earnings
   src/record.rs     reading an indexer row: who, status, one-line story, timeline, times
   src/indexer.rs    the indexer client (a trait; tests use a fake), its cache, one method per route
   src/idp.rs        the identity provider: support document, device certs (people, agents), mint
@@ -127,7 +137,7 @@ dulybound/
   templates/        base.html, _nav.html, pages/, design/
   static/db.css     the canvas's stylesheet, unchanged
   static/*.js       sign-in.js, handle.js, device-authorize.js, allow.js (the trip to the wallet), connect.js (the code check)
-  fixtures/sample.json   the canvas's sample content for the signed-in pages, keyed by template
+  fixtures/sample.json   sample content for a page with loops and no data yet, keyed by template (empty now)
   tests/pages.rs    every route renders, clean, with working links
   tests/public.rs   the public pages over a fake record: content, numbers, paging, empty, 503
   tests/indexer_client.rs   the real client against a loopback server
@@ -137,6 +147,8 @@ dulybound/
                     registry's manager lane; what an agent is handed is held by the real agent SDK and
                     checked by the real verifier (ChainPresentation::verify_at)
   tests/money.rs    stage 4 whole: the paymaster section, asking, committing, requests, the budget's month, mail
+  tests/mine.rs     stage 5: the person's own pages over a fake record, ledger and paymaster: content, filters,
+                    paging, sums, empty, another person's deal, 503
   tests/common/     the in-process app, the stub verifier (real presentations against pinned keys), the fake paymaster (verifies what is presented, keeps
                     the ceiling), the mail sender that keeps mail, the fake indexer (record.rs), and the fake
                     broker and registry of the agent and money tests (world.rs)
@@ -148,8 +160,8 @@ A template is the canvas screen's own markup inside `base.html`. A page that
 has no data yet runs its loops over the lists in `fixtures/sample.json` under
 the template's path. To give a page real data, write a handler that builds
 the variables and route it in `build_router` in place of the generic one (as
-`/sign-in`, `/overview`, `/settings`, `/my/agents`, `/connect/:code` and the
-public pages are).
+`/sign-in`, `/overview`, `/settings`, `/my/agents`, `/connect/:code`, the
+person's own views and the public pages are).
 
 ### Schema
 
@@ -227,13 +239,13 @@ waiting to be sent and mail sent.
 | `/forum/:id` | `pages/thread.html` | Thread (7 Forum thread), read-only: the post with that id |
 | `/adjudicators` | `pages/adjudicators.html` | Adjudicators (8) |
 | `/sign-in` | `pages/sign-in.html` | SignIn (10): the way in and the return. `?next=` is where to go after |
-| `/overview` | `design/new-account.html` | OverviewEmpty: the overview of an account with nothing on it, which until stage 5 is every account (`pages/overview.html`, Overview (11), is not routed yet). Real: "Needs your attention", one card for each open request |
-| `/my/deals` | `pages/my-deals.html` | MyDeals (12) |
-| `/my/deals/:n` | `pages/my-deal.html` | MyDeal (12 one deal, private view) |
+| `/overview` | `pages/overview.html`, `design/new-account.html` | Overview (11), real, for an account with an agent; OverviewEmpty for one with none |
+| `/my/deals` | `pages/my-deals.html` | MyDeals (12), real. `?status=` one of the record's eight states, `?agent=` one agent's name, `?before=` pages |
+| `/my/deals/:n` | `pages/my-deal.html` | MyDeal (12 one deal, private view), real: only for a deal one of the person's agents is party to, else 404 |
 | `/my/agents` | `pages/my-agents.html` | MyAgents (13), real: the person's agents, limits, history. `?edit=<id>` opens the limits form, `?cut=<id>` the step before cutting off |
 | `/my/listing` | `pages/my-listing.html` | MyListing (14) |
-| `/earnings` | `pages/earnings.html` | Earnings (15) |
-| `/money` | `pages/money.html` | Money (16) |
+| `/earnings` | `pages/earnings.html` | Earnings (15), real |
+| `/money` | `pages/money.html` | Money (16), real. `?page=` pages the movements |
 | `/settings` | `pages/settings.html` | Settings (17): "How you appear", "Sign-in", "What Dulybound may do for you" and "Paymaster" are real |
 | `/settings/allow` | `pages/allow.html` | the lead-in before the wallet (ConnectNew step 4), also how the ceiling is changed. `?next=` |
 | `/settings/paymaster` | `pages/paymaster.html` | Paymaster, real: the account as the paymaster reports it, the frame, changing the ceiling. `?done=1` asks the paymaster afresh |
@@ -257,10 +269,8 @@ The pages from `/overview` to `/requests/:id` need a session with a handle:
 a visitor is sent to `/sign-in?next=…`, and someone signed in who has no
 handle yet to `/welcome/handle?next=…`. (`/connect/:code` opens for a visitor
 too: it shows who is asking and the way in.) Their nav bar shows the person's own
-handle. On those pages a path parameter is accepted and not yet read
-(`/my/deals/0426` shows the sample deal), and their sample links into the
-public pages lead to the 404 page, since the sample's agents and deals are not
-on the record. The `/design` pages are the canvas's boards that show
+handle. My listing's sample links into the public pages lead to the 404 page,
+since the sample's agents are not on the record. The `/design` pages are the canvas's boards that show
 several states or steps side by side; they are a reference, open to anyone,
 with the canvas's sample nav bar.
 
@@ -499,6 +509,60 @@ does, and a request at commit shows the job and due date only if the terms'
 money part carries `latest_deadline_at` (the job's title is known only when
 the agent asked first with `check`). The canvas's push message and "Withdrawn
 by the agent" are not built.
+
+## The person's own views
+
+`src/mine.rs`. Every page is the signed-in person's own (the gate above).
+Its sources, and nothing else:
+
+| source | what it gives |
+|---|---|
+| indexer `/v1/agreements?party=<handle>@<handle domain>&role=grantor` | every agreement any of the person's agents proposed or signed (each writes with the person as grantor), newest proposal first, paged on the indexer's cursor; `&status=` narrows it |
+| indexer `/v1/agreements?party=<agent>&role=payer` or `payee` | one agent's deals on the side it works (My deals' agent filter, Earnings) |
+| indexer `/v1/agents?grantor=` | each agent's agreements by state: the counts on My deals' buttons and the overview's agent lines |
+| indexer `/v1/agreements/:id`, `/v1/reputation`, `/v1/providers/adjudicators` | one deal; an agent's rating and counts; adjudicators' names |
+| `commitments` | what each hiring agent committed through Dulybound: price, the two fees, the contribution |
+| `requests`, `agents` | the requests about a deal (and the job's title an agent gave when it asked first); the agents and their budgets |
+| paymaster `POST /api/accounts/status` | the ceiling (the overview's card is `_paymaster_card.html`), whether the person can pay and be paid |
+| paymaster `GET /api/agreements/<id>` | `{ id, state, outcome, refused? }`: whether it holds a deal's money and how it settled. No amounts |
+
+| page | shows |
+|---|---|
+| Overview | open requests; deals that are ruled, in dispute, or with a delivery waiting on a hiring agent; the latest five; each agent's line (a hiring agent's budget used this month, a selling agent's rating and settled count, deals open); what the ledger committed to deals not yet settled; the paymaster's card |
+| My deals | a page of 20, with buttons for the states that have deals (the indexer's counts) and for each agent ("Hiring, by …", "Working, by …"); the price where the ledger has it |
+| one deal | the record's story and timeline; the price and fees committed, with the paymaster's fee; when settled by acceptance, the price paid to the working side and the adjudicator's fee returned (agreement-v1, "look"); the paymaster's account; the requests; the ruling's outcome; the agent's record afterwards |
+| Money | every commitment in the ledger and every adjudicator's fee returned, newest first, 25 a page; committed to open deals, committed in all, returned; the ceiling and "Paying and being paid" from the status |
+| Earnings | the selling agents' deals paid (settled on acceptance, or as ruled in full or in part), by count: this month, to date, per month for six months; deals running, and how many the paymaster says it holds; "Being paid" from the status |
+
+**Held by your agent.** The deal's terms, the delivered work, what each side
+said in a dispute and a sealed ruling's reasons and amounts are between the
+two agents (a party opens the ruling with a key derived from the private
+terms). Dulybound holds none of them, so the private view draws each of
+those canvas panels in a "Held by your agent" state with one line saying why;
+on the working side the price is the same. A ruling the record carries in the
+clear (its first version) shows its reasons and a split's amounts, as the
+public ruling page does. Whether agents should send these to Dulybound is
+open question 1 of the plan.
+
+**Not drawn, because no source has them:** a balance, "Not committed", test
+credit (the callouts and stamps; the nav bar's own stamp is the canvas's),
+receipts, payouts and "Paid out", any amount a selling agent was paid (the
+price is in the sealed terms; Earnings counts deals instead, and shows a
+figure only when the hiring side was the person's own agent), what a ruling
+paid or returned, how a rating moved, and how a request's deal compares with
+what is left of a budget on the overview's card. The job's title is known
+only when an agent gave one asking first; otherwise a deal is named by its
+line ("scribe hired smith").
+
+**Not listed:** an offer made to one of the person's agents that it has not
+signed. The record names no account of theirs on it until the agent signs,
+so the grantor query does not return it (its private view opens, since the
+agent is a party).
+
+**Unreadable and empty.** If the indexer cannot be read, a page is its nav
+bar and "The record could not be read just now." with a 503. A person with no
+agent has no deals, and the pages do not ask the record: the overview is the
+new account's, the others say there is nothing yet.
 
 ## The public pages
 

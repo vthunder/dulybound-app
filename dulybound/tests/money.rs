@@ -731,7 +731,8 @@ async fn over_the_limit_then_allowed_once() {
     assert_eq!(s.answer(id, "decline", "").await.status, StatusCode::SEE_OTHER);
     assert_eq!(s.poll(id).await["status"], "allowed");
     assert_eq!(s.app().paymaster.commits_asked(), 1);
-    assert!(!s.page("/overview").await.contains("Needs your attention"));
+    // No request waits on the overview (its deal cards are the record's: mine.rs).
+    assert!(!s.page("/overview").await.contains("Needs your answer"));
 }
 
 #[tokio::test]
@@ -823,7 +824,8 @@ async fn a_declined_request_and_one_that_runs_out() {
     assert_eq!(s.answer(again, "once", "").await.status, StatusCode::SEE_OTHER);
     assert_eq!(s.poll(again).await["status"], "expired");
     assert_eq!(s.app().paymaster.commits_asked(), 0);
-    assert!(!s.page("/overview").await.contains("Needs your attention"));
+    // No request waits on the overview (its deal cards are the record's: mine.rs).
+    assert!(!s.page("/overview").await.contains("Needs your answer"));
 }
 
 #[tokio::test]

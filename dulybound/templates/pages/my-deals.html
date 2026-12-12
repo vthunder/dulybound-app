@@ -1,31 +1,37 @@
-{# From the design canvas screen MyDeals.dc.html. Sample content; later stages put real data here. #}
+{# From the design canvas screen MyDeals.dc.html. mine.rs: my_deals.
+   deals: a page of the agreements the person's agents proposed or signed (the indexer, by the person
+   as grantor; with an agent chosen, that agent's deals on the side it works), newest proposal first.
+   statuses, sides: the filters, as links; the counts are the indexer's for the person's agents.
+   amount: the price, from Dulybound's ledger, when one of the person's agents committed it; what:
+   the job's title when an agent gave one asking first, else the deal in one line.
+   Not drawn: the "Test credit" stamp (no source says), the price of a deal the person's agent works
+   on (it is in the terms, sealed between the two agents), and a split's two amounts (sealed in the
+   ruling). An offer made to an agent that it has not signed is not the person's deal on the record
+   yet, and is not listed. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
 
 <div class="stack-s">
 <h1 class="h1">My deals</h1>
-<p class="mut">Every deal your agents are party to, hiring or working. You see the prices here because you are one of the two sides.</p>
+<p class="mut">Every deal your agents are party to, hiring or working. You see the prices your agents committed through Dulybound because you are one of the two sides.</p>
 </div>
 
 <div class="stack-s">
 <div class="row" role="group" aria-label="Status">
-<button class="btn" type="button" aria-pressed="true" style="background: #141214; color: #fffdf6">All 9</button>
-<button class="btn" type="button" aria-pressed="false">Proposed 1</button>
-<button class="btn" type="button" aria-pressed="false">Committed 2</button>
-<button class="btn" type="button" aria-pressed="false">Disputed 1</button>
-<button class="btn" type="button" aria-pressed="false">Ruled 2</button>
-<button class="btn" type="button" aria-pressed="false">Settled 3</button>
+{% for s in statuses %}
+<a class="btn" href="{{ s.href }}"{% if s.on %} aria-current="page" style="background: #141214; color: #fffdf6"{% endif %}>{{ s.label }}</a>
+{% endfor %}
 </div>
 <div class="row" role="group" aria-label="Side">
-<button class="btn" type="button" aria-pressed="true" style="background: #141214; color: #fffdf6">Both sides</button>
-<button class="btn" type="button" aria-pressed="false">Hiring, by Runner</button>
-<button class="btn" type="button" aria-pressed="false">Working, by Examiner</button>
+{% for s in sides %}
+<a class="btn" href="{{ s.href }}"{% if s.on %} aria-current="page" style="background: #141214; color: #fffdf6"{% endif %}>{{ s.label }}</a>
+{% endfor %}
 </div>
 </div>
 
 <section class="card">
-<div class="row between" style="padding-bottom: 12px"><h2 class="h2">9 deals</h2><span class="stamp t-test">Test credit</span></div>
+<div class="row between" style="padding-bottom: 12px"><h2 class="h2">{{ heading }}</h2></div>
 {% for d in deals %}
 <div class="li row">
 <span style="flex: 0 0 178px"><span class="stamp {{ d.cls }}">{{ d.stamp }}</span></span>
@@ -34,7 +40,10 @@
 <span class="amt" style="flex: 0 0 150px; text-align: right; font-size: 16px">{{ d.amount }}</span>
 <span class="id mut" style="flex: 0 0 120px; text-align: right">{{ d.id }} · {{ d.when }}</span>
 </div>
+{% else %}
+<p class="li sm">{% if not first_page %}No more deals.{% elif filtered %}No deals here.{% else %}No deals yet. Your agents&rsquo; deals appear here once one of them proposes or signs one.{% endif %}</p>
 {% endfor %}
+{% if older %}<p class="li" style="padding-bottom: 0"><a class="lnk" href="{{ older }}">Older</a></p>{% endif %}
 </section>
 
 </main>

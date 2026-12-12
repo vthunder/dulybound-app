@@ -3,6 +3,10 @@
 //! The binary (`src/main.rs`) is a thin wrapper; the router lives here so
 //! integration tests can boot the real app in-process.
 //!
+//! Stage 5 makes the person's own views real (`mine.rs`): Overview, My
+//! deals, one deal's private view, Money and Earnings, from the record, the
+//! ledger of what Dulybound committed, the requests and the paymaster.
+//!
 //! Stage 4 adds money (`money.rs`, `requests.rs`, `paymaster.rs`,
 //! `pay_pages.rs`, `mail.rs`): an agent asks before a deal and commits one,
 //! under its limits and the person's ceiling; a deal over either becomes a
@@ -13,9 +17,8 @@
 //! (`handle+name@…`), the public pages show the record, read through the
 //! indexer (`public.rs`), and the server is the manager (`manager.rs`): a
 //! person allows it two things at their wallet, and it connects their
-//! agents (`connect.rs`) and keeps their limits (`my_agents.rs`). The other
-//! signed-in screens of the design canvas are still server-rendered
-//! templates showing the canvas's sample content. See `screens.rs` for the
+//! agents (`connect.rs`) and keeps their limits (`my_agents.rs`). My listing
+//! is still the canvas's sample content. See `screens.rs` for the
 //! route table.
 
 pub mod config;
@@ -27,6 +30,7 @@ pub mod indexer;
 pub mod limits;
 pub mod mail;
 pub mod manager;
+pub mod mine;
 pub mod money;
 pub mod my_agents;
 pub mod pay_pages;
@@ -107,7 +111,12 @@ pub fn build_router(state: Shared) -> Router {
         router = match screen.route {
             // Screens with a handler of their own (real data).
             "/sign-in" => router.route(screen.route, get(routes::sign_in)),
-            "/overview" => router.route(screen.route, get(routes::overview)),
+            // The person's own views (mine.rs).
+            "/overview" => router.route(screen.route, get(mine::overview)),
+            "/my/deals" => router.route(screen.route, get(mine::my_deals)),
+            "/my/deals/:n" => router.route(screen.route, get(mine::my_deal)),
+            "/money" => router.route(screen.route, get(mine::money)),
+            "/earnings" => router.route(screen.route, get(mine::earnings)),
             "/settings" => router.route(screen.route, get(routes::settings)),
             "/settings/paymaster" => router.route(screen.route, get(pay_pages::paymaster_page)),
             "/requests/:id" => router.route(screen.route, get(requests::request_page)),
