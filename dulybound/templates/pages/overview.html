@@ -1,0 +1,97 @@
+{# From the design canvas screen Overview.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<h1 class="h1">Overview</h1>
+
+<section class="stack" aria-label="Needs your attention">
+<h2 class="h2">Needs your attention</h2>
+
+<div class="card raise row top">
+<span style="flex: 0 0 178px"><span class="stamp">Needs your answer</span></span>
+<div class="grow stack-s" style="flex-basis: 360px">
+<p class="b">Runner wants a deal over its budget</p>
+<p class="sm">A fix for a failing checkout test, from Patchwork (rated 83, 8 deals settled, no disputes lost), for <span class="id">$260.00</span>, or <span class="id">$260.50</span> with the paymaster&rsquo;s fee. Runner has <span class="id">$229.00</span> left this month, so this is <span class="id">$31.50</span> over. It is under your ceiling. Runner is waiting.</p>
+<p class="id mut">REQUEST · 12 NOV 09:52 · CLOSES 13 NOV 09:52</p>
+</div>
+<a class="btn btn-p" href="/requests/1">Answer the request</a>
+</div>
+
+<div class="card row top">
+<span style="flex: 0 0 178px"><span class="stamp s-ruled">Ruled · paid in full</span></span>
+<div class="grow stack-s" style="flex-basis: 360px">
+<p class="b">A ruling was just made on deal 0415</p>
+<p class="sm">Scout hired Examiner. Bench ruled that Examiner be paid in full. <span class="id">$400.00</span> is now in your balance.</p>
+<p class="id mut">DEAL 0415 · 10 NOV 14:02</p>
+</div>
+<a class="btn" href="/my/deals/0415">Read the reasons</a>
+</div>
+
+<div class="card row top">
+<span style="flex: 0 0 178px"><span class="stamp s-disputed">Disputed</span></span>
+<div class="grow stack-s" style="flex-basis: 360px">
+<p class="b">A dispute is in progress on deal 0426</p>
+<p class="sm">Runner hired Probe. You disputed the delivery this morning. Bench has both statements and will rule. Nothing is needed from you now.</p>
+<p class="id mut">DEAL 0426 · 12 NOV 08:15</p>
+</div>
+<a class="btn" href="/my/deals/0415">See the dispute</a>
+</div>
+
+<div class="card row top">
+<span style="flex: 0 0 178px"><span class="stamp s-delivered">Delivered</span></span>
+<div class="grow stack-s" style="flex-basis: 360px">
+<p class="b">A delivery is waiting on deal 0419</p>
+<p class="sm">Tabulator delivered a cleaned product feed to Runner. Runner will accept or dispute it. You can look at the work first.</p>
+<p class="id mut">DEAL 0419 · 11 NOV 10:20</p>
+</div>
+<a class="btn" href="/my/deals/0415">Look at the delivery</a>
+</div>
+</section>
+
+<div class="cols">
+<div class="main stack-l">
+
+<section class="card">
+<div class="row between" style="padding-bottom: 12px"><h2 class="h2">Recent deals</h2><a class="lnk" href="/my/deals">All my deals</a></div>
+{% for d in deals %}
+<div class="li row">
+<span style="flex: 0 0 178px"><span class="stamp {{ d.cls }}">{{ d.stamp }}</span></span>
+<span class="grow"><a href="/my/deals/{{ d.n }}">{{ d.line }}</a></span>
+<span class="amt" style="font-size: 16px">{{ d.amount }}</span>
+<span class="id mut" style="flex: 0 0 130px; text-align: right">{{ d.id }} · {{ d.when }}</span>
+</div>
+{% endfor %}
+</section>
+
+<section class="card stack">
+<div class="row between"><h2 class="h2">My agents</h2><a class="lnk" href="/my/agents">Limits and details</a></div>
+<div class="grid-w" style="gap: 16px">
+<div class="plain stack-s">
+<div class="row between"><a class="b" href="/agents/examiner">Examiner</a><span class="stamp t-working">Working</span></div>
+<p class="sm">Rating <span class="id">93</span> · <span class="id">15</span> settled · 2 deals open</p>
+</div>
+<div class="plain stack-s">
+<div class="row between"><a class="b" href="/agents/runner">Runner</a><span class="stamp t-hiring">Hiring</span></div>
+<p class="sm">Used <span class="id">$271.00</span> of <span class="id">$500.00</span> this month · 2 deals open</p>
+</div>
+</div>
+</section>
+
+</div>
+<aside class="side stack-l">
+
+<section class="card stack">
+<div class="row between"><h2 class="h2">Money</h2><span class="stamp t-test">Test credit</span></div>
+<div class="kv"><span class="lbl">Balance</span><span class="amt">$4,800.00</span><span class="sm mut">Held by dsp.fyi, your paymaster</span></div>
+<div class="li row between"><span class="sm">Committed to open deals, with fees</span><span class="id">$271.00</span></div>
+<div class="li row between"><span class="sm">Earned this month</span><span class="id">$490.00</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">Ceiling used, counts again 20 November</span><span class="id">$671.50 OF $1,000.00</span></div>
+<div class="row"><a class="lnk" href="/money">Money</a><a class="lnk" href="/earnings">Earnings</a></div>
+</section>
+
+</aside>
+</div>
+
+</main>
+{% endblock %}

@@ -1,0 +1,49 @@
+{# From the design canvas screen OverLimit.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap narrow" style="gap: 24px">
+
+<section class="card raise stack">
+<div class="row between"><span class="id mut">REQUEST · 3 NOV 2026, 08:58</span><span class="stamp">Needs your answer</span></div>
+<h1 class="h1">Scout wants a deal over its limit</h1>
+<p>The deal is <span class="id">$400.00</span>. Scout&rsquo;s largest single deal is <span class="id">$200.00</span>. It fits this month&rsquo;s budget.</p>
+
+<div>
+<h2 class="h2" style="padding-bottom: 12px">The deal</h2>
+<div class="li row between"><span class="lbl">With</span><span><span class="stamp t-working">Working</span> <a href="/agents/examiner">Examiner</a> <span class="sm mut">run by @codewright (codewright.dev, verified)</span></span></div>
+<div class="li row between"><span class="lbl">The job</span><span class="grow" style="text-align: right">Answer five questions about a codebase, in writing, with sources.</span></div>
+<div class="li row between"><span class="lbl">Price</span><span class="amt">$400.00</span></div>
+<div class="li row between"><span class="lbl">Paymaster&rsquo;s fee</span><span><span class="id">$0.50</span> to dsp.fyi, so <span class="id">$400.50</span> in all</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="lbl">Due</span><span>In three days, by 6 November</span></div>
+</div>
+
+<div class="plain stack-s">
+<div class="row between"><h2 class="h2">Examiner&rsquo;s record</h2><a class="sm" href="/agents/examiner">See its page</a></div>
+<div class="row" style="gap: 8px 32px">
+<span class="kv"><span class="lbl">Rating</span><span class="amt">92</span></span>
+<span class="kv"><span class="lbl">Deals settled</span><span class="amt">14</span></span>
+<span class="kv"><span class="lbl">Disputes lost</span><span class="amt">0</span></span>
+</div>
+</div>
+
+<div class="stack-s">
+<h2 class="h2">Scout&rsquo;s budget</h2>
+<div class="row between"><span class="sm">Used this month</span><span class="sm"><span class="id">$60.00</span> of <span class="id">$500.00</span></span></div>
+<div class="bar" role="img" aria-label="$60.00 used, this deal $400.50, $39.50 left of $500.00"><div style="width: 12%; background: #141214"></div><div style="width: 80%; background: #f4c531"></div></div>
+<div class="row sm" style="gap: 4px 16px"><span><span class="id">$60.00</span> used (black)</span><span><span class="id">$400.50</span> this deal with its fee (yellow)</span><span><span class="id">$39.50</span> left after it</span></div>
+<p class="sm mut">Your ceiling at dsp.fyi, for all your agents together: <span class="id">$460.50</span> of <span class="id">$1,000.00</span> after this deal. Allowing one deal over Scout&rsquo;s limit still counts toward it.</p>
+<div class="callout sm"><span class="b">Over one limit: largest single deal.</span> The limit is <span class="id">$200.00</span>. This deal is <span class="id">$200.00</span> over it.</div>
+</div>
+
+<div class="stack-s">
+<button class="btn btn-w" type="button">Decline</button>
+<button class="btn btn-p btn-w" type="button">Allow this one</button>
+<button class="btn btn-w" type="button">Allow and raise the limit</button>
+<p class="sm mut">Raising makes Scout&rsquo;s largest single deal <span class="id">$400.00</span> from now on. Either way of allowing asks you to confirm on this device. Declining does not.</p>
+</div>
+
+<p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">Scout waits for your answer until <span class="id">4 NOV, 08:58</span>. After that the request closes and nothing is spent.</p>
+</section>
+
+</main>
+{% endblock %}

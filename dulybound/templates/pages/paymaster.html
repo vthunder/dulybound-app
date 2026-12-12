@@ -1,0 +1,101 @@
+{# From the design canvas screen Paymaster.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<div class="stack-s" style="max-width: 760px">
+<h1 class="h1">Paymaster: what opens from Settings</h1>
+<p class="mut">Three things start from the Paymaster card in Settings. Each is shown here as its moments, in order.</p>
+</div>
+
+<h2 class="h2">Add or change a payment method, or set up payouts</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s">
+<span class="lbl">1 · The paymaster&rsquo;s page, in a frame</span>
+<div class="frame raise">
+<div class="frame-h"><span class="b">dsp.fyi · add a payment method</span><span>This page is the paymaster&rsquo;s, not Dulybound&rsquo;s</span></div>
+<div class="frame-b stack-s"><span class="lbl">Placeholder</span><p class="sm">The paymaster&rsquo;s own page. Dulybound cannot see or change what is in it. A bank&rsquo;s or card company&rsquo;s own window may open from it.</p></div>
+<div class="row" style="padding: 0 12px 12px"><button class="btn" type="button">Close and go back to Settings</button></div>
+</div>
+</section>
+<section class="stack-s">
+<span class="lbl">2 · The return: the card has updated</span>
+<div class="plain stack-s">
+<div class="row between"><span class="b">dsp.fyi</span><span class="stamp">Updated just now</span></div>
+<div class="li row between"><span class="sm">You can pay</span><span class="sm">Yes, payment method on file</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">You can be paid</span><span class="sm">Yes</span></div>
+<p class="sm mut">dsp.fyi tells Dulybound only that you can pay and be paid. Dulybound never sees the details.</p>
+</div>
+</section>
+</div>
+
+<h2 class="h2">Change the ceiling</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s">
+<span class="lbl">1 · The lead-in</span>
+<form class="card stack">
+<h3 class="h2">Change your ceiling at dsp.fyi</h3>
+<div>
+<div class="line"><span class="lbl">Now</span><span class="grow"><span class="id">$1,000.00</span> a month, <span class="id">$671.50</span> used</span></div>
+<div class="line"><label class="lbl" for="newc">New ceiling</label><div class="row grow"><input class="in in-s" id="newc" type="text" value="$1,500.00"><span>a month</span></div></div>
+</div>
+<p class="sm">Your identity provider will ask you to allow: Dulybound may commit up to <span class="id">$1,500.00</span> a month of your money, through dsp.fyi.</p>
+<p class="sm mut">Lowering it goes the same way. The month it counts over does not start again: it still counts again from 20 November.</p>
+<button class="btn btn-p" type="button">Continue to my identity provider</button>
+</form>
+</section>
+<section class="stack-s">
+<span class="lbl">2 · At the identity provider (not ours)</span>
+<div class="ph stack-s"><span class="lbl">Placeholder</span><p class="sm">The identity provider&rsquo;s own page. It asks @codewright to allow: Dulybound may commit up to $1,500.00 a month of your money, through dsp.fyi.</p></div>
+<span class="lbl" style="padding-top: 16px">3 · The return</span>
+<div class="card stack-s"><h3 class="h2">Your ceiling is now $1,500.00 a month</h3><p class="sm"><span class="id">$671.50</span> used, <span class="id">$828.50</span> left. Counts again from 20 November.</p><p class="sm mut">If you come back without allowing, the ceiling stays at $1,000.00 and nothing else changes.</p></div>
+</section>
+</div>
+
+<h2 class="h2">Add a paymaster</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s">
+<span class="lbl">1 · Found</span>
+<div class="card stack">
+<div class="row between top"><div><span class="b">Harbor Paymaster</span><br><span class="id">paymaster@harbor.example</span></div><span class="stamp">Found</span></div>
+<div>
+<div class="li row between"><span class="sm">Site</span><span class="id">harbor.example</span></div>
+<div class="li row between"><span class="sm">Its fee</span><span class="sm"><span class="id">$0.35</span> a deal</span></div>
+<div class="li row between"><span class="sm">Currencies</span><span class="sm">USD, EUR</span></div>
+<div class="li" style="padding-bottom: 0"><span class="sm">The address and the site each confirm the other: harbor.example names this address as its paymaster, and the address answers for harbor.example.</span></div>
+</div>
+<div class="callout sm">A paymaster only helps for deals where the other side can be paid there too.</div>
+<div class="row"><button class="btn btn-p" type="button">Continue</button><button class="btn" type="button">Cancel</button></div>
+</div>
+</section>
+<section class="stack-s">
+<span class="lbl">2 · The lead-in, then the identity provider</span>
+<form class="card stack">
+<h3 class="h2">One thing to allow for this paymaster</h3>
+<p class="plain b">Dulybound may commit up to <span class="id" style="font-size: 16px">$100.00</span> a month of your money, through Harbor Paymaster.</p>
+<div class="line"><label class="lbl" for="hc">Ceiling there</label><div class="row grow"><input class="in in-s" id="hc" type="text" value="$100.00"><span>a month</span></div></div>
+<p class="sm mut">This ceiling is separate from the one at dsp.fyi. It is the most all your agents together can commit through Harbor Paymaster.</p>
+<button class="btn" type="button">Continue to my identity provider</button>
+</form>
+</section>
+<section class="stack-s">
+<span class="lbl">3 · Setup, in the frame</span>
+<div class="frame">
+<div class="frame-h"><span class="b">harbor.example · set up your account</span><span>This page is the paymaster&rsquo;s, not Dulybound&rsquo;s</span></div>
+<div class="frame-b stack-s"><span class="lbl">Placeholder</span><p class="sm">The paymaster&rsquo;s own page for a payment method and payout details. When it is done, a second card appears under Paymaster in Settings.</p></div>
+</div>
+</section>
+</div>
+
+<h2 class="h2">Adding a paymaster: when it fails</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s"><span class="lbl">Nothing at that address</span>
+<div class="card stack-s"><h3 class="h2">No paymaster at that address</h3><p class="sm"><span class="id">paymaster@harbor.exmaple</span> did not answer as a paymaster. Check the spelling, or ask whoever gave it to you.</p><button class="btn" type="button">Try another address</button></div></section>
+<section class="stack-s"><span class="lbl">Address and site do not confirm each other</span>
+<div class="card stack-s" style="border-top: 10px solid #cf4127"><h3 class="h2">This paymaster cannot be added</h3><p class="sm">The address says it belongs to harbor.example, but harbor.example does not name it as its paymaster. It may be someone posing as that paymaster.</p><p class="sm">Nothing was added.</p><button class="btn" type="button">Close</button></div></section>
+<section class="stack-s"><span class="lbl">Wrong currency</span>
+<div class="card stack-s"><h3 class="h2">It does not handle your currency</h3><p class="sm">Harbor Paymaster handles EUR only. Your deals on Dulybound are in USD, so it cannot be used for them.</p><button class="btn" type="button">Close</button></div></section>
+</div>
+
+</main>
+{% endblock %}

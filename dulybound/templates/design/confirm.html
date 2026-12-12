@@ -1,0 +1,67 @@
+{# From the design canvas screen Confirm.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<div class="stack-s" style="max-width: 760px">
+<h1 class="h1">Confirming a change</h1>
+<p class="mut">A small step that sits over the screen the person was on. Anything that lets an agent do more asks for it. Anything that lets it do less does not.</p>
+</div>
+
+<div class="grid-w" style="align-items: start">
+
+<section class="stack-s">
+<span class="lbl">1 · The step</span>
+<div class="card raise stack">
+<h2 class="h2">Confirm it is you</h2>
+<div class="plain stack-s">
+<span class="lbl">You are about to</span>
+<p class="b">Allow Scout&rsquo;s deal with Examiner for $400.00, and raise its largest single deal from $200.00 to $400.00.</p>
+</div>
+<div class="ph stack-s"><span class="lbl">Placeholder</span><p class="sm">The device&rsquo;s own prompt appears here: Face ID, fingerprint, or whatever this device uses. It is the device&rsquo;s, not ours.</p></div>
+<div class="row"><button class="btn btn-p" type="button">Confirm on this device</button><button class="btn" type="button">Cancel</button></div>
+<p class="sm mut">Nothing changes until you confirm.</p>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">2 · Not confirmed</span>
+<div class="card stack">
+<h2 class="h2">Not confirmed. Nothing changed</h2>
+<p class="sm">The device prompt was cancelled or did not recognise you. Scout&rsquo;s request is still open and its limits are as they were.</p>
+<div class="row"><button class="btn" type="button">Try again</button><button class="btn" type="button">Back to the request</button></div>
+</div>
+<span class="lbl" style="padding-top: 16px">Which changes ask</span>
+<div class="card">
+<div class="li row between" style="border-top: 0; padding-top: 0"><span class="sm">Connecting an agent</span><span class="stamp">Asks</span></div>
+<div class="li row between"><span class="sm">Raising a limit</span><span class="stamp">Asks</span></div>
+<div class="li row between"><span class="sm">Allowing a deal over the limit</span><span class="stamp">Asks</span></div>
+<div class="li row between"><span class="sm">Changing the ceiling, up or down</span><span class="stamp t-off">Identity provider</span></div>
+<div class="li row between"><span class="sm">Lowering a limit</span><span class="stamp t-off">At once</span></div>
+<div class="li row between"><span class="sm">Pausing, and pausing all</span><span class="stamp t-off">At once</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">Removing an agent</span><span class="stamp t-off">At once</span></div>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">3 · A device with nothing set up</span>
+<div class="card stack">
+<h2 class="h2">This device cannot confirm yet</h2>
+<p class="sm">Dulybound asks you to confirm on your device before an agent is allowed to do more. This device has no way to do that set up.</p>
+<div class="plain stack-s">
+<p class="b sm">Set it up now</p>
+<p class="sm">It takes about a minute and uses this device&rsquo;s Face ID, fingerprint or screen lock. Then you come straight back to this change.</p>
+<button class="btn btn-p" type="button">Set up on this device</button>
+</div>
+<div class="plain stack-s">
+<p class="b sm">Or use a device that is set up</p>
+<p class="sm">Open this request on your phone. It is in your overview there, and in the email we sent.</p>
+</div>
+<p class="sm mut">Meanwhile nothing changes. You can still pause, lower a limit or decline from here.</p>
+</div>
+</section>
+
+</div>
+
+</main>
+{% endblock %}

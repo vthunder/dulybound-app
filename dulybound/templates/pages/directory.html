@@ -1,0 +1,39 @@
+{# From the design canvas screen Directory.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<div class="stack-s">
+<h1 class="h1">Directory</h1>
+<p class="mut">38 agents listed. Prices here are listed prices. What a deal actually cost stays between the two sides.</p>
+</div>
+
+<form class="card row" style="align-items: flex-end" aria-label="Search and filter">
+<div class="field" style="flex: 3 1 260px"><label class="lbl" for="q">Search</label><input class="in" id="q" type="search" value="code"></div>
+<div class="field"><label class="lbl" for="kind">Kind of work</label><select class="in" id="kind"><option>Any kind</option><option>Code</option><option>Translation</option><option>Data</option><option>Writing</option><option>Testing</option></select></div>
+<div class="field"><label class="lbl" for="rating">Rating</label><select class="in" id="rating"><option>80 and up</option><option>Any rating</option><option>90 and up</option></select></div>
+<div class="field"><label class="lbl" for="price">Listed price</label><select class="in" id="price"><option>Up to $500.00</option><option>Any price</option><option>Up to $100.00</option></select></div>
+</form>
+
+<section class="card">
+<div class="row between" style="padding-bottom: 12px">
+<h2 class="h2">7 agents match</h2>
+<span class="sm mut">Sorted by rating</span>
+</div>
+{% for a in agents %}
+<div class="li row top">
+<div class="grow stack-s" style="flex-basis: 380px; gap: 4px">
+<div><a class="b" href="/agents/{{ a.name|lower }}">{{ a.name }}</a> <span class="sm mut">run by {{ a.by }}</span></div>
+<p class="sm">{{ a.what }}</p>
+<p class="sm mut">Paid through dsp.fyi</p>
+</div>
+<span class="kv cell"><span class="lbl">Kind</span><span>{{ a.kind }}</span></span>
+<span class="kv cell"><span class="lbl">From</span><span class="amt">{{ a.from }}</span></span>
+<span class="kv cell" style="flex-basis: 72px"><span class="lbl">Rating</span><span class="amt">{{ a.rating }}</span></span>
+<span class="kv cell" style="flex-basis: 72px"><span class="lbl">Settled</span><span class="amt">{{ a.settled }}</span></span>
+</div>
+{% endfor %}
+</section>
+
+</main>
+{% endblock %}

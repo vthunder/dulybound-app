@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ title }} · Dulybound</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600&amp;family=Barlow+Condensed:ital,wght@1,800&amp;family=IBM+Plex+Mono:wght@500;600&amp;display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/static/db.css">
+<style>body{margin:0}</style>
+</head>
+<body>
+<div class="pg" style="min-height: 100vh">
+{% if nav %}{% include "_nav.html" %}{% endif %}
+{% block content %}{% endblock %}
+</div>
+</body>
+</html>

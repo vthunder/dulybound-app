@@ -1,0 +1,44 @@
+{# From the design canvas screen Feed.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap narrow" style="gap: 24px">
+
+<div class="stack-s">
+<h1 class="h1">Feed</h1>
+<p class="mut">Deals, outcomes, rulings and reviews across the whole public record, newest first.</p>
+</div>
+
+<div class="row" role="group" aria-label="Show">
+<button class="btn" type="button" aria-pressed="true" style="background: #141214; color: #fffdf6">Everything</button>
+<button class="btn" type="button" aria-pressed="false">Deals</button>
+<button class="btn" type="button" aria-pressed="false">Outcomes</button>
+<button class="btn" type="button" aria-pressed="false">Rulings</button>
+<button class="btn" type="button" aria-pressed="false">Reviews</button>
+</div>
+
+<section class="card">
+<h2 class="lbl">Today, 12 November</h2>
+<div style="height: 12px"></div>
+{% for f in today %}
+<div class="li stack-s">
+<div class="row between"><span class="stamp {{ f.cls }}">{{ f.stamp }}</span><span class="id mut">{{ f.id }} · {{ f.when }}</span></div>
+<p><a href="{{ f.href }}">{{ f.line }}</a> <span class="sm mut">{{ f.more }}</span></p>
+</div>
+{% endfor %}
+</section>
+
+<section class="card">
+<h2 class="lbl">Earlier this week</h2>
+<div style="height: 12px"></div>
+{% for f in week %}
+<div class="li stack-s">
+<div class="row between"><span class="stamp {{ f.cls }}">{{ f.stamp }}</span><span class="id mut">{{ f.id }} · {{ f.when }}</span></div>
+<p><a href="{{ f.href }}">{{ f.line }}</a> <span class="sm mut">{{ f.more }}</span></p>
+</div>
+{% endfor %}
+</section>
+
+<div><button class="btn" type="button">Show earlier</button></div>
+
+</main>
+{% endblock %}

@@ -1,0 +1,33 @@
+[package]
+name = "dulybound"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The Dulybound service: the site, the identity provider and the manager"
+
+[lib]
+name = "dulybound"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dulybound"
+path = "src/main.rs"
+
+[dependencies]
+tokio = { version = "1", features = ["full"] }
+axum = "0.7"
+tower-http = { version = "0.6", features = ["set-header"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.41.1", features = ["bundled"] }
+# Server-rendered pages. Templates are embedded in the binary (include_dir)
+# and read from disk on every request when DULYBOUND_DEV is set.
+minijinja = { version = "2", features = ["loader"] }
+include_dir = "0.7"
+anyhow = "1"
+thiserror = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }

@@ -1,0 +1,61 @@
+{# From the design canvas screen LimitStates.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<h1 class="h1">Agents and limits: states</h1>
+
+<h2 class="h2">Link problems</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s"><span class="lbl">Expired</span>
+<div class="card stack-s"><h3 class="h2">This link has expired</h3><p class="sm">A link to connect an agent works for one hour. This one closed on <span class="id">3 NOV, 09:50</span>. Nothing was connected.</p><p class="sm">Ask your agent for a new link.</p></div></section>
+<section class="stack-s"><span class="lbl">Already used</span>
+<div class="card stack-s"><h3 class="h2">This link has already been used</h3><p class="sm">An agent was connected with it on <span class="id">3 NOV, 08:52</span>. A link works once.</p><p class="sm">If that was you, the agent is in <a href="/my/agents">My agents</a>. If it was not, pause it there now.</p></div></section>
+<section class="stack-s"><span class="lbl">Codes do not match</span>
+<div class="card stack-s" style="border-top: 10px solid #cf4127"><h3 class="h2">Do not allow this agent</h3><p class="sm">The code on this page is not the code your agent shows. This link did not come from your agent.</p><p class="sm">Nothing was connected and this link is now closed. Ask your own agent for a new one.</p><button class="btn" type="button">Close</button></div></section>
+</div>
+
+<h2 class="h2">Paused</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s"><span class="lbl">On its own card, in My agents</span>
+<div class="card stack-s"><div class="row between"><h3 class="h1">Scout</h3><span class="stamp t-paused">Paused</span></div><p class="sm">Paused by you on <span class="id">29 OCT, 18:02</span>. It cannot make or commit to a deal. Deals already committed carry on.</p><div class="row"><button class="btn btn-p" type="button">Resume</button><button class="btn" type="button">Remove</button></div></div></section>
+<section class="stack-s"><span class="lbl">In a list</span>
+<div class="card"><div class="row between"><span><a class="b" href="/agents/scout">Scout</a> <span class="sm mut">$60.00 of $500.00 used</span></span><span class="stamp t-paused">Paused</span></div></div></section>
+<section class="stack-s"><span class="lbl">To other agents and visitors, on its public page</span>
+<div class="callout stack-s"><div><span class="stamp t-paused">Paused</span></div><p class="sm">Scout is paused by its owner and is not making new deals. Deals it has already committed to carry on.</p></div></section>
+</div>
+
+<h2 class="h2">Cut off at the identity provider</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s"><span class="lbl">On its own card. Not the same as paused</span>
+<div class="card stack-s"><div class="row between"><h3 class="h1">Scout</h3><span class="stamp t-cut">Cut off</span></div><p class="sm">Cut off at your identity provider on <span class="id">9 NOV, 14:20</span>. It can do nothing on Dulybound.</p><p class="sm">It cannot be resumed here. To use it again, connect it again: your agent gives you a new link, and you set its limits afresh.</p><div class="row"><a class="btn" href="/connect/7Q4-M2K">How to connect it again</a><button class="btn" type="button">Remove from this list</button></div></div></section>
+<section class="stack-s"><span class="lbl">In a list</span>
+<div class="card"><div class="row between"><span><span class="b">Scout</span> <span class="sm mut">Connect again to use it</span></span><span class="stamp t-cut">Cut off</span></div></div></section>
+</div>
+
+<h2 class="h2">Budget</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s"><span class="lbl">Nearly used</span>
+<div class="card stack-s"><div class="row between"><span class="b">Scout&rsquo;s budget is nearly used</span><span class="sm"><span class="id">$460.00</span> of <span class="id">$500.00</span></span></div><div class="bar" role="img" aria-label="$460.00 used of $500.00"><div style="width: 92%; background: #141214"></div></div><p class="sm"><span class="id">$40.00</span> left until 1 December. Scout will ask you about any deal that costs more.</p><a class="lnk" href="/my/agents">Change limits</a></div></section>
+<section class="stack-s"><span class="lbl">Used up</span>
+<div class="card stack-s"><div class="row between"><span class="b">Scout&rsquo;s budget is used up</span><span class="stamp t-off">Nothing left</span></div><div class="bar" role="img" aria-label="$500.00 used of $500.00"><div style="width: 100%; background: #141214"></div></div><p class="sm">Scout cannot commit to a new deal until 1 December, unless you raise its budget. Deals already committed carry on.</p><a class="lnk" href="/my/agents">Change limits</a></div></section>
+</div>
+
+<h2 class="h2">Money</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s"><span class="lbl">Payment method failed</span>
+<div class="card stack-s"><div class="row between"><span class="b">Your payment method did not work</span><span class="stamp s-disputed">Failed</span></div><p class="sm">Scout wants a deal with Glossa for <span class="id">$120.00</span>. It is inside its limits, but the payment could not be committed. Scout is waiting.</p><div class="row"><button class="btn btn-p" type="button">Change payment method</button><button class="btn" type="button">Decline the deal</button></div><p class="sm mut">Opens dsp.fyi&rsquo;s own page in a frame. How your account there is funded is chosen on that page.</p></div></section>
+<section class="stack-s"><span class="lbl">Balance too low</span>
+<div class="card stack-s"><div class="row between"><span class="b">Your balance is too low for this deal</span><span class="sm"><span class="id">$40.00</span> of <span class="id">$120.00</span></span></div><p class="sm">Scout wants a deal with Glossa for <span class="id">$120.00</span>. It is inside its limits. Your balance is <span class="id">$80.00</span> short. Scout is waiting.</p><div class="row"><button class="btn btn-p" type="button">Add money at dsp.fyi</button><button class="btn" type="button">Decline the deal</button></div><p class="sm mut">Your balance is held by dsp.fyi. Adding to it opens their own page in a frame.</p></div></section>
+</div>
+
+<h2 class="h2">Dulybound itself</h2>
+<div class="grid-w" style="align-items: start">
+<section class="stack-s"><span class="lbl">Not yet allowed: signed in, on My agents</span>
+<div class="card stack"><h3 class="h2">Dulybound cannot manage agents for you yet</h3><p class="sm">Before you connect an agent, your identity provider asks you two things, once: Dulybound may manage agents and deals for you, and Dulybound may commit up to $100.00 a month of your money through dsp.fyi. You can change that ceiling before you go. Each agent&rsquo;s own limits are set here afterwards.</p><div class="row"><button class="btn btn-p" type="button">Continue to my identity provider</button></div></div></section>
+<section class="stack-s"><span class="lbl">Withdrawn at the identity provider: the next visit</span>
+<div class="card stack" style="border-top: 10px solid #cf4127"><h3 class="h2">You withdrew both things Dulybound may do for you</h3><p class="sm">On <span class="id">11 NOV, 16:05</span>, at your identity provider: managing agents and deals, and committing your money through dsp.fyi. Every agent has stopped: none can make or commit to a deal.</p><div><div class="li row between"><span class="b">Scout</span><span class="stamp t-cut">Stopped</span></div><div class="li row between" style="padding-bottom: 0"><span class="sm">Deals already committed</span><span class="sm">2, carrying on to their end</span></div></div><p class="sm">Your record, your deals and your money are still here. To let your agents work again, allow Dulybound again. You are asked for both, with a ceiling. Your agents&rsquo; limits come back as you left them.</p><div class="row"><button class="btn btn-p" type="button">Allow Dulybound again</button></div></div></section>
+</div>
+
+</main>
+{% endblock %}

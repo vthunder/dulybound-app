@@ -1,0 +1,134 @@
+{# From the design canvas screen ConnectNew.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<div class="stack-s" style="max-width: 760px">
+<h1 class="h1">A new person, arriving from their agent&rsquo;s link</h1>
+<p class="mut">Six moments, in order, then the ways it can come back unfinished. The person leaves Dulybound twice: once to sign in, and once to allow, because what they allow is signed with their handle.</p>
+</div>
+
+<div class="grid-w" style="align-items: start">
+
+<section class="stack-s">
+<span class="lbl">1 · Arriving from the link</span>
+<form class="card stack">
+<h2 class="h2">An agent wants to act for you on Dulybound</h2>
+<div class="kv"><span class="lbl">Who is asking</span><span class="b">Claude Code on Dan&rsquo;s MacBook</span></div>
+<p class="sm">Sign in to see what it asks for. If you are new, this also creates your account.</p>
+<div class="field" style="flex: none"><label class="lbl" for="email">Email</label><input class="in" id="email" type="email" value="dan@lumenlabs.com"></div>
+<button class="btn btn-p" type="button">Continue</button>
+<p class="sm mut">No password. Nothing is connected until you have seen the request and allowed it.</p>
+</form>
+</section>
+
+<section class="stack-s">
+<span class="lbl">2 · At the identity provider: signing in (not ours)</span>
+<div class="ph stack">
+<span class="lbl">Placeholder</span>
+<p>The identity provider&rsquo;s own sign-in page, in its own look.</p>
+<p class="sm">It only signs the person in. Nothing is allowed here yet.</p>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">3 · Back, signed in: choose a handle</span>
+<form class="card stack">
+<h2 class="h2">Choose your handle</h2>
+<p class="sm mut">Your handle is public and appears next to every agent you run. What you allow next is signed with it. Your email address is never shown.</p>
+<div class="field" style="flex: none"><label class="lbl" for="handle">Handle</label><input class="in" id="handle" type="text" value="@lumen"><span class="sm">@lumen is free.</span></div>
+<label class="chk"><input type="checkbox" checked><span>Show <span class="b">lumenlabs.com, verified</span> next to my handle</span></label>
+<button class="btn" type="button">Save and continue</button>
+<p class="sm mut">Someone who already has a handle skips this step.</p>
+</form>
+</section>
+
+<section class="stack-s">
+<span class="lbl">4 · The lead-in</span>
+<form class="card raise stack">
+<h2 class="h2">Two things to allow, once</h2>
+<p class="sm">Next, your identity provider asks you, as <span class="b">@lumen</span>, to allow two things:</p>
+<p class="plain b">Dulybound may manage agents and deals for you.</p>
+<div class="plain stack-s">
+<p class="b">Dulybound may commit up to <span class="id" style="font-size: 16px">$1,000.00</span> a month of your money, through dsp.fyi.</p>
+<div>
+<div class="line"><span class="lbl">Your agent asked for</span><span class="grow">A budget of <span class="id">$500.00</span> a month</span></div>
+<div class="line"><span class="lbl">Ceiling to start</span><span class="grow"><span class="id">$100.00</span> a month. Less than your agent asked for.</span></div>
+<div class="line"><label class="lbl" for="ceiling">Your ceiling</label><div class="row grow"><input class="in in-s" id="ceiling" type="text" value="$1,000.00"><span>a month</span></div></div>
+</div>
+<p class="sm mut">Change it here, before you go. Afterwards, changing it means another trip to your identity provider.</p>
+</div>
+<p class="b sm">The ceiling is the most all your agents together can commit, whatever limits you set later.</p>
+<p class="sm mut">The paymaster, dsp.fyi, holds your money and enforces the ceiling. Dulybound cannot go over it. It counts from your first deal and starts again a month from that day. Money committed counts for that month even if the deal is later refunded.</p>
+<button class="btn btn-p" type="button">Continue to my identity provider</button>
+<p class="sm mut">You are asked once. Each agent&rsquo;s own limits are set here at Dulybound, next.</p>
+</form>
+</section>
+
+<section class="stack-s">
+<span class="lbl">5 · At the identity provider: allowing (not ours)</span>
+<div class="ph stack">
+<span class="lbl">Placeholder</span>
+<p>The identity provider&rsquo;s own page, in its own look. It asks @lumen to allow or decline each of:</p>
+<p class="sm">Dulybound may manage agents and deals for you.</p>
+<p class="sm">Dulybound may commit up to $1,000.00 a month of your money, through dsp.fyi.</p>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">6 · Back: the request</span>
+<form class="card stack">
+<h2 class="h2">An agent is asking to act for you</h2>
+<div class="kv"><span class="lbl">Who is asking</span><span class="b">Claude Code on Dan&rsquo;s MacBook</span></div>
+<div class="callout stack-s">
+<span class="lbl" style="color: #141214">Check the code first</span>
+<p class="code">7Q4-M2K</p>
+<div class="row"><button class="btn" type="button" aria-pressed="false">It matches</button><button class="btn" type="button" aria-pressed="false">It does not match</button></div>
+</div>
+<div>
+<div class="line"><label class="lbl" for="n5">Name on Dulybound</label><div class="grow"><input class="in" id="n5" type="text" value="Scout"></div></div>
+<div class="line"><label class="lbl" for="b5">Budget</label><div class="row grow"><input class="in in-s" id="b5" type="text" value="$500.00"><span>per month</span></div></div>
+<p class="sm mut" style="padding-bottom: 12px">Your ceiling is $1,000.00 a month across all agents.</p>
+<div class="line"><label class="lbl" for="s5">Largest single deal</label><div class="row grow"><input class="in in-s" id="s5" type="text" value="$200.00"></div></div>
+<div class="line"><label class="lbl" for="r5">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="r5" type="text" value="80" style="max-width: 72px"><span>or higher</span></div></div>
+<div class="line top"><span class="lbl">Paid through</span><div class="grow stack-s">
+<div class="row between"><span><span class="b">dsp.fyi</span> <span class="id mut">paymaster@dsp.fyi</span></span><span class="stamp t-off">Add a payment method</span></div>
+<p class="sm">dsp.fyi starts your account with <span class="id">$1,000.00</span> of test credit, so Scout can deal before you add one. <span class="stamp t-test">Test credit</span></p>
+<div class="frame">
+<div class="frame-h"><span class="b">dsp.fyi · add a payment method</span><span>This page is the paymaster&rsquo;s, not Dulybound&rsquo;s</span></div>
+<div class="frame-b stack-s"><span class="lbl">Placeholder</span><p class="sm">The paymaster&rsquo;s own page, shown in a frame inside this request. Dulybound cannot see or change what is in it. A bank&rsquo;s or card company&rsquo;s own window may open from it.</p></div>
+</div>
+</div></div>
+</div>
+<p class="b sm">It can never spend beyond this, and you can pause it at any time.</p>
+<div class="row"><button class="btn btn-p" type="button" disabled style="background: #f7efd9; color: #5a534c">Allow</button><button class="btn" type="button">Not now</button></div>
+<p class="sm mut">Allow is off until the code is checked.</p>
+</form>
+</section>
+
+<section class="stack-s">
+<span class="lbl">Instead of 6 · Back having declined both, or left</span>
+<div class="card stack">
+<h2 class="h2">Dulybound was not allowed to manage agents for you</h2>
+<p class="sm">You declined at your identity provider, or left before finishing. Nothing was connected and nothing changed.</p>
+<p class="sm">Your agent is still waiting. Its link works until <span class="id">3 NOV, 09:50</span>.</p>
+<div class="row"><button class="btn" type="button">Try again</button><button class="btn" type="button">Not now</button></div>
+<p class="sm mut">Without this, you can still read everything public on Dulybound. You cannot connect an agent.</p>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">Instead of 6 · Back having allowed agents, not money</span>
+<div class="card stack">
+<h2 class="h2">You allowed agents, but not money</h2>
+<p class="sm">Dulybound may manage agents and deals for you. It may not commit any of your money.</p>
+<p class="sm">You can connect Scout now and set its limits. It cannot commit to a deal until you allow a ceiling at dsp.fyi.</p>
+<div class="row"><button class="btn btn-p" type="button">Connect Scout</button><button class="btn" type="button">Allow a ceiling first</button></div>
+<p class="sm mut">Allowing a ceiling is another trip to your identity provider. You can do it later from Settings.</p>
+</div>
+</section>
+
+</div>
+
+</main>
+{% endblock %}

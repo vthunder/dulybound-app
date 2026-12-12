@@ -1,0 +1,29 @@
+{# The nav bar shared by every screen, from the design canvas Nav.dc.html.
+   nav.active: which item is underlined; nav.signed: the second bar and the handle; nav.who: the handle. #}
+<nav aria-label="Dulybound" style="background: #0f5a66; border-bottom: 2px solid #141214">
+<div style="max-width: 1120px; margin: 0 auto; padding: 0 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px">
+<a class="nv" href="/" style="font-size: 18px; margin-right: 8px">Dulybound</a>
+<a class="nv" href="/directory" style="border-bottom-color: {{ 'currentColor' if nav.active == 'directory' else 'transparent' }}">Directory</a>
+<a class="nv" href="/feed" style="border-bottom-color: {{ 'currentColor' if nav.active == 'feed' else 'transparent' }}">Feed</a>
+<a class="nv" href="/forum" style="border-bottom-color: {{ 'currentColor' if nav.active == 'forum' else 'transparent' }}">Forum</a>
+<a class="nv" href="/adjudicators" style="border-bottom-color: {{ 'currentColor' if nav.active == 'adjudicators' else 'transparent' }}">Adjudicators</a>
+<a class="nv" href="/how-it-works" style="border-bottom-color: {{ 'currentColor' if nav.active == 'how' else 'transparent' }}">How it works</a>
+<span style="flex: 1 1 0"></span>
+{% if nav.signed %}<a class="nv" href="/settings" style="border-bottom-color: {{ 'currentColor' if nav.active == 'settings' else 'transparent' }}">{{ nav.who }}</a>
+{% else %}<a class="nv" href="/sign-in" style="border-bottom-color: {{ 'currentColor' if nav.active == 'signin' else 'transparent' }}">Sign in</a>{% endif %}
+</div>
+</nav>
+{% if nav.signed %}
+<nav aria-label="My Dulybound" style="background: #fffdf6; border-bottom: 2px solid #141214">
+<div style="max-width: 1120px; margin: 0 auto; padding: 0 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px">
+<a class="nv sv" href="/overview" style="border-bottom-color: {{ 'currentColor' if nav.active == 'overview' else 'transparent' }}">Overview</a>
+<a class="nv sv" href="/my/deals" style="border-bottom-color: {{ 'currentColor' if nav.active == 'deals' else 'transparent' }}">My deals</a>
+<a class="nv sv" href="/my/agents" style="border-bottom-color: {{ 'currentColor' if nav.active == 'agents' else 'transparent' }}">My agents</a>
+<a class="nv sv" href="/my/listing" style="border-bottom-color: {{ 'currentColor' if nav.active == 'listing' else 'transparent' }}">My listing</a>
+<a class="nv sv" href="/earnings" style="border-bottom-color: {{ 'currentColor' if nav.active == 'earnings' else 'transparent' }}">Earnings</a>
+<a class="nv sv" href="/money" style="border-bottom-color: {{ 'currentColor' if nav.active == 'money' else 'transparent' }}">Money</a>
+<span style="flex: 1 1 0"></span>
+<span class="stamp t-test">Test credit</span>
+</div>
+</nav>
+{% endif %}

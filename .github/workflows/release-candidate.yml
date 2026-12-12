@@ -1,0 +1,103 @@
+# Release candidate: every check that will decide a deploy, run on the exact
+# commit. For now it runs on every push to main and on pull requests; there
+# is no deploy workflow yet. When one is added (release.yml, on mingo's
+# pattern) it calls this file and stages only if every job passed.
+# No path filters: a job that does not run is a failure, never a pass by absence.
+#
+# Jobs: the workspace tests under the pinned toolchain, and the image the
+# deploy will build, built the same way, started with a throwaway config and
+# no network, and probed.
+name: release-candidate
+on:
+  workflow_call: {}
+  push:
+    branches: [main]
+    # A push that only touches the issue tracker's files changes nothing
+    # that is built or tested.
+    paths-ignore: ['.beans/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch: {}
+permissions:
+  contents: read
+concurrency:
+  # A newer PR push cancels the older run; runs on main are never cancelled.
+  group: release-candidate-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  rust:
+    name: rc / rust
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # Exactly the rustc the Dockerfile's pinned image carries; checked below.
+      - uses: dtolnay/rust-toolchain@633c1125191e55c620c8ae7d364073c0ead621c1 # 1.93.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: toolchain is exactly the one the Dockerfile's pinned image carries
+        run: |
+          set -euo pipefail
+          a="$(sed -nE 's/^FROM (rust:[^ ]+) AS chef.*/\1/p' deploy/dulybound/Dockerfile | head -1)"
+          [ -n "$a" ] || { echo "::error::no pinned rust image in deploy/dulybound/Dockerfile"; exit 1; }
+          tag="$(sed -nE 's/^rust:([0-9.]+)-.*/\1/p' <<<"$a")"
+          img="$(docker buildx imagetools inspect "$a" --format '{{json .Image}}' | jq -r '."linux/amd64".config.Env[]? // .config.Env[]?' | sed -n 's/^RUST_VERSION=//p')"
+          have="$(rustc --version | awk '{print $2}')"
+          echo "Dockerfile tag $tag, image carries $img, this job runs $have"
+          [ "$tag" = "$img" ] && [ "$img" = "$have" ] || { echo "::error::toolchain mismatch: tag $tag, image $img, CI $have"; exit 1; }
+      - name: workspace tests
+        run: cargo test --workspace --locked
+
+  # The image a deploy will run, built the way the deploy will build it
+  # (same action, file, context, platform), loaded instead of pushed. Then it
+  # is started with a throwaway database and NO network (`--network none`),
+  # and probed from inside its own network namespace. A dependency needing a
+  # newer compiler, a missing COPY, or a startup refusal fails here instead
+  # of at deploy.
+  image:
+    name: rc / image dulybound
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: build (as the deploy workflow will, loaded instead of pushed)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: deploy/dulybound/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: rc-dulybound
+          # One cache scope per image, to be shared with its stage workflow,
+          # so the deploy's build is a cache hit.
+          cache-from: type=gha,scope=dulybound
+          cache-to: type=gha,mode=max,scope=dulybound
+      - name: start offline and probe
+        env:
+          PORT: 5000
+          PROBES: "/healthz / /how-it-works /static/db.css"
+        run: |
+          set -uo pipefail
+          docker run -d --name rc --network none -e DULYBOUND_DB=/tmp/rc/dulybound.sqlite rc-dulybound
+          pid="$(docker inspect -f '{{.State.Pid}}' rc)"
+          probe() { sudo nsenter -t "$pid" -n curl -sf -o /dev/null "http://127.0.0.1:${PORT}$1"; }
+          first="${PROBES%% *}"; up=0
+          for i in $(seq 1 60); do
+            probe "$first" && { echo "$first answered after ${i}s"; up=1; break; }
+            [ "$(docker inspect -f '{{.State.Running}}' rc)" = true ] || break
+            sleep 1
+          done
+          [ "$up" = 1 ] || { echo "::error::dulybound image did not answer $first"; docker logs rc 2>&1 | tail -60; exit 1; }
+          for p in $PROBES; do
+            probe "$p" || { echo "::error::dulybound: $p did not answer 200"; docker logs rc 2>&1 | tail -60; exit 1; }
+            echo "ok $p"
+          done
+          # Still up a few seconds later: catches a crash after the bind.
+          sleep 5
+          [ "$(docker inspect -f '{{.State.Running}}' rc)" = true ] && probe "$first" || { echo "::error::dulybound exited after starting"; docker logs rc 2>&1 | tail -60; exit 1; }
+          docker logs rc 2>&1 | tail -20
+          docker rm -f rc >/dev/null

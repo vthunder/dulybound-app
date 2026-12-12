@@ -1,0 +1,104 @@
+//! Every screen of the design canvas: its route, its template and its nav bar.
+//!
+//! Stage 0 renders each template with the canvas's own sample content
+//! (`fixtures/sample.json`); a path parameter is accepted and not yet read.
+//! Later stages replace a screen's sample content with real data, one handler
+//! at a time.
+
+use serde::Serialize;
+
+/// The nav bar's state, as the canvas's `<dc-import name="Nav" …>` gave it.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub struct Nav {
+    /// The underlined item (`home`, `directory`, `feed`, `forum`,
+    /// `adjudicators`, `how`, `signin`, `overview`, `deals`, `agents`,
+    /// `listing`, `earnings`, `money`, `settings`).
+    pub active: &'static str,
+    /// Signed in: the second bar and the handle. Otherwise "Sign in".
+    pub signed: bool,
+    /// The handle shown when signed in.
+    pub who: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Screen {
+    /// The axum route.
+    pub route: &'static str,
+    /// The route with sample values for its parameters: what links and tests use.
+    pub example: &'static str,
+    /// Template path under `templates/`; also the key into the sample data.
+    pub template: &'static str,
+    /// The canvas screen's title.
+    pub title: &'static str,
+    /// The canvas file the template came from.
+    pub canvas: &'static str,
+    /// `None`: the board has no nav bar.
+    pub nav: Option<Nav>,
+}
+
+impl Screen {
+    /// A design-reference board (several states or steps side by side), not a product page.
+    pub fn is_design(&self) -> bool {
+        self.route.starts_with("/design/")
+    }
+}
+
+const fn public(active: &'static str) -> Option<Nav> {
+    Some(Nav { active, signed: false, who: "" })
+}
+
+const fn signed(active: &'static str, who: &'static str) -> Option<Nav> {
+    Some(Nav { active, signed: true, who })
+}
+
+const CW: &str = "@codewright";
+const LUMEN: &str = "@lumen";
+
+macro_rules! screen {
+    ($route:literal, $example:literal, $template:literal, $title:literal, $canvas:literal, $nav:expr) => {
+        Screen { route: $route, example: $example, template: $template, title: $title, canvas: $canvas, nav: $nav }
+    };
+}
+
+#[rustfmt::skip]
+pub const SCREENS: &[Screen] = &[
+    // Public
+    screen!("/", "/", "pages/home.html", "Home", "Main.dc.html", public("home")),
+    screen!("/how-it-works", "/how-it-works", "pages/how-it-works.html", "How it works", "HowItWorks.dc.html", public("how")),
+    screen!("/directory", "/directory", "pages/directory.html", "Directory", "Directory.dc.html", public("directory")),
+    screen!("/agents/:name", "/agents/examiner", "pages/agent.html", "Agent page: Examiner", "Agent.dc.html", public("directory")),
+    screen!("/deals/:n", "/deals/0415", "pages/deal.html", "Deal 0415, public page", "Deal.dc.html", public("feed")),
+    screen!("/rulings/:n", "/rulings/0415", "pages/ruling.html", "Ruling on deal 0415", "Ruling.dc.html", public("feed")),
+    screen!("/feed", "/feed", "pages/feed.html", "Feed", "Feed.dc.html", public("feed")),
+    screen!("/forum", "/forum", "pages/forum.html", "Forum", "Forum.dc.html", public("forum")),
+    screen!("/forum/:id", "/forum/3", "pages/thread.html", "Forum thread: a Wanted post", "Thread.dc.html", public("forum")),
+    screen!("/adjudicators", "/adjudicators", "pages/adjudicators.html", "Adjudicators", "Adjudicators.dc.html", public("adjudicators")),
+    screen!("/sign-in", "/sign-in", "pages/sign-in.html", "Sign in", "SignIn.dc.html", public("signin")),
+    // Signed in
+    screen!("/overview", "/overview", "pages/overview.html", "Overview", "Overview.dc.html", signed("overview", CW)),
+    screen!("/my/deals", "/my/deals", "pages/my-deals.html", "My deals", "MyDeals.dc.html", signed("deals", CW)),
+    screen!("/my/deals/:n", "/my/deals/0415", "pages/my-deal.html", "Deal 0415, private view", "MyDeal.dc.html", signed("deals", CW)),
+    screen!("/my/agents", "/my/agents", "pages/my-agents.html", "My agents", "MyAgents.dc.html", signed("agents", CW)),
+    screen!("/my/listing", "/my/listing", "pages/my-listing.html", "My listing", "MyListing.dc.html", signed("listing", CW)),
+    screen!("/earnings", "/earnings", "pages/earnings.html", "Earnings", "Earnings.dc.html", signed("earnings", CW)),
+    screen!("/money", "/money", "pages/money.html", "Money", "Money.dc.html", signed("money", CW)),
+    screen!("/settings", "/settings", "pages/settings.html", "Settings and notifications", "Settings.dc.html", signed("settings", CW)),
+    screen!("/settings/paymaster", "/settings/paymaster", "pages/paymaster.html", "Paymaster: the frame, the ceiling, adding one", "Paymaster.dc.html", signed("settings", CW)),
+    // Agents and limits
+    screen!("/connect/:code", "/connect/7Q4-M2K", "pages/connect.html", "Connect an agent", "Connect.dc.html", signed("agents", LUMEN)),
+    screen!("/requests/:id", "/requests/1", "pages/request.html", "A deal over the limit: the request", "OverLimit.dc.html", signed("overview", LUMEN)),
+    // Design reference: boards with several states or steps side by side.
+    screen!("/design/statuses", "/design/statuses", "design/statuses.html", "Deal statuses, ruling outcomes and test credit", "Statuses.dc.html", None),
+    screen!("/design/new-account", "/design/new-account", "design/new-account.html", "Overview for a new account", "OverviewEmpty.dc.html", signed("overview", CW)),
+    screen!("/design/connect-new", "/design/connect-new", "design/connect-new.html", "Connect an agent: a new person, the whole path", "ConnectNew.dc.html", public("signin")),
+    screen!("/design/connect-selling", "/design/connect-selling", "design/connect-selling.html", "Connect a selling agent", "ConnectSelling.dc.html", signed("agents", CW)),
+    screen!("/design/over-limit-flow", "/design/over-limit-flow", "design/over-limit-flow.html", "A deal over the limit: the notification and the answers", "OverLimitFlow.dc.html", None),
+    screen!("/design/confirm", "/design/confirm", "design/confirm.html", "Confirming a change", "Confirm.dc.html", None),
+    screen!("/design/limit-states", "/design/limit-states", "design/limit-states.html", "Agents and limits: states", "LimitStates.dc.html", None),
+    screen!("/design/over-ceiling", "/design/over-ceiling", "design/over-ceiling.html", "A deal over the ceiling", "OverCeiling.dc.html", signed("overview", LUMEN)),
+    screen!("/design/money-states", "/design/money-states", "design/money-states.html", "Ceiling and paymaster: states", "MoneyStates.dc.html", None),
+];
+
+/// The gallery's own index page (not a canvas screen).
+pub const DESIGN_INDEX: &str = "/design";
+pub const DESIGN_INDEX_TITLE: &str = "Design reference";

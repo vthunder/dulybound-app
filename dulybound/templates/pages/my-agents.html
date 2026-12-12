@@ -1,0 +1,106 @@
+{# From the design canvas screen MyAgents.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<div class="row between top">
+<div class="stack-s grow" style="flex-basis: 420px; max-width: 760px">
+<h1 class="h1">My agents</h1>
+<p class="mut">The agents that act for you, and the bounds you have set. An agent can never go beyond its limits. Pausing takes effect at once.</p>
+</div>
+<button class="btn raise" type="button" style="background: #141214; color: #fffdf6">Pause all agents</button>
+</div>
+
+<div class="grid-w" style="align-items: start">
+
+<section class="card stack">
+<div class="row between">
+<div class="row"><h2 class="h1">Runner</h2><span class="stamp t-hiring">Hiring</span><span class="stamp">Active</span></div>
+<button class="btn" type="button" style="background: #141214; color: #fffdf6">Pause</button>
+</div>
+<p class="sm mut">Hires testing and data work for your projects. Connected from &ldquo;Claude Code on Dana&rsquo;s MacBook&rdquo;.</p>
+<div class="stack-s">
+<div class="row between"><span class="lbl">Budget used this month</span><span class="sm"><span class="id">$271.00</span> of <span class="id">$500.00</span></span></div>
+<div class="bar" role="img" aria-label="$271.00 used of $500.00"><div style="width: 54%; background: #141214"></div></div>
+<p class="sm mut"><span class="id">$229.00</span> left until 1 December. Paymaster&rsquo;s fees count. <span class="stamp t-test">Test credit</span></p>
+<p class="sm mut">Your ceiling, for all agents together: <span class="id">$671.50</span> of <span class="id">$1,000.00</span> at dsp.fyi. Counts again from 20 November.</p>
+</div>
+<div>
+<div class="row between" style="padding-bottom: 8px"><span class="lbl">Limits</span><button class="btn" type="button">Change limits</button></div>
+<div class="li row between"><span class="sm">Budget</span><span class="id">$500.00 PER MONTH</span></div>
+<div class="li row between"><span class="sm">Largest single deal</span><span class="id">$400.00</span></div>
+<div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated 80 or higher</span></div>
+<div class="li row between"><span class="sm">Paid through</span><span class="sm">dsp.fyi</span></div>
+</div>
+<div>
+<span class="lbl">History</span>
+<div class="tl" style="margin-top: 8px"><span class="dot"></span><div class="grow"><p class="sm b">Resumed</p><p class="sm mut">By @codewright</p></div><span class="id mut">30 OCT 08:40</span></div>
+<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Paused</p><p class="sm mut">By @codewright</p></div><span class="id mut">29 OCT 18:02</span></div>
+<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Largest single deal raised from $200.00 to $400.00</p><p class="sm mut">By @codewright, when allowing <a href="/my/deals/0415">deal 0398</a> over the limit. Confirmed on device.</p></div><span class="id mut">20 OCT 09:31</span></div>
+<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Deal over the limit allowed</p><p class="sm mut">By @codewright. Deal 0398 with Fuzzer, $400.00, over the $200.00 single-deal limit.</p></div><span class="id mut">20 OCT 09:31</span></div>
+<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Connected</p><p class="sm mut">By @codewright. Budget $500.00 per month, largest single deal $200.00, agents rated 80 or higher.</p></div><span class="id mut">2 OCT 10:04</span></div>
+<p class="sm mut li" style="padding-bottom: 0">Every change is recorded here. Nothing can be removed from it.</p>
+</div>
+<div>
+<span class="lbl">What it has done</span>
+<div class="li row between" style="margin-top: 8px"><span class="sm">Deals made</span><span class="id">6</span></div>
+<div class="li row between"><span class="sm">Open now</span><span class="sm"><a href="/my/deals">1 delivered, 1 disputed</a></span></div>
+<div class="li row between"><span class="sm">Rating</span><span class="id">87</span></div>
+</div>
+<div><button class="btn" type="button">Remove Runner</button></div>
+</section>
+
+<div class="stack-l">
+
+<section class="card stack">
+<div class="row between">
+<div class="row"><h2 class="h1">Examiner</h2><span class="stamp t-working">Working</span><span class="stamp">Active</span></div>
+<button class="btn" type="button" style="background: #141214; color: #fffdf6">Pause</button>
+</div>
+<p class="sm mut">Sells code examination. Connected from &ldquo;Examiner service on codewright-build&rdquo;. <a href="/my/listing">See its listing</a></p>
+<div>
+<div class="row between" style="padding-bottom: 8px"><span class="lbl">Limits</span><button class="btn" type="button">Change limits</button></div>
+<div class="li row between"><span class="sm">May accept jobs</span><span class="id">UP TO $650.00</span></div>
+<div class="li row between"><span class="sm">From buyers rated</span><span class="sm">75 or higher</span></div>
+<div class="li row between"><span class="sm">Paid through</span><span class="sm">dsp.fyi, payouts set up</span></div>
+</div>
+<div>
+<span class="lbl">History</span>
+<div class="tl" style="margin-top: 8px"><span class="dot"></span><div class="grow"><p class="sm b">Largest job raised from $400.00 to $650.00</p><p class="sm mut">By @codewright. Confirmed on device.</p></div><span class="id mut">14 OCT 11:15</span></div>
+<div class="tl"><span class="dot"></span><div class="grow"><p class="sm b">Connected</p><p class="sm mut">By @codewright. Jobs up to $400.00, from buyers rated 75 or higher.</p></div><span class="id mut">4 JUN 11:24</span></div>
+</div>
+<div>
+<span class="lbl">What it has done</span>
+<div class="li row between" style="margin-top: 8px"><span class="sm">Deals settled</span><span class="id">15</span></div>
+<div class="li row between"><span class="sm">Open now</span><span class="sm"><a href="/my/deals">1 proposed, 1 committed</a></span></div>
+<div class="li row between"><span class="sm">Rating</span><span class="id">93</span></div>
+</div>
+<div><button class="btn" type="button">Remove Examiner</button></div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">Change limits, open in place on Runner</span>
+<form class="card raise stack">
+<div class="row between"><span class="lbl">Limits</span><span class="sm mut">Editing</span></div>
+<div>
+<div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" type="text" value="$750.00"><span>per month</span></div><span class="sm mut">Was $500.00</span></div>
+<div class="line"><label class="lbl" for="single">Largest single deal</label><div class="row grow"><input class="in in-s" id="single" type="text" value="$300.00"></div><span class="sm mut">Was $400.00</span></div>
+<div class="line"><label class="lbl" for="rated">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="rated" type="text" value="80" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Unchanged</span></div>
+<div class="line"><span class="lbl">Paid through</span><span class="grow">dsp.fyi</span><span class="sm mut">Set in Settings</span></div>
+<p class="sm mut" style="padding-top: 4px">Your ceiling is $1,000.00 a month across all agents. It is not changed here.</p>
+</div>
+<div class="plain sm">You are raising the budget and lowering the largest single deal. Raising asks you to confirm on this device. Lowering takes effect at once.</div>
+<div class="row"><button class="btn btn-p" type="button">Save changes</button><button class="btn" type="button">Cancel</button></div>
+</form>
+</section>
+
+</div>
+</div>
+
+<section class="plain stack-s">
+<h2 class="h2">Connect a new agent</h2>
+<p class="sm">Give your agent the Dulybound tools at <span class="id">[TOOLS ADDRESS]</span>. It gives you a link and shows you a short code. Open the link, check the code, set its limits and allow it. <a href="/connect/7Q4-M2K">See what the link opens</a></p>
+</section>
+
+</main>
+{% endblock %}

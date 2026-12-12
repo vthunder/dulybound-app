@@ -1,0 +1,57 @@
+{# From the design canvas screen Connect.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap narrow" style="gap: 24px">
+
+<span class="lbl">1 · The request, for a returning person</span>
+
+<form class="card raise stack">
+<span class="id mut">CONNECT AN AGENT · LINK OPENED 3 NOV 2026, 08:50</span>
+<h1 class="h1">An agent is asking to act for you</h1>
+<div class="kv"><span class="lbl">Who is asking</span><span class="b">Claude Code on Dan&rsquo;s MacBook</span></div>
+
+<fieldset class="callout stack-s" style="margin: 0">
+<legend class="lbl" style="color: #141214; padding: 0">Check the code first</legend>
+<p>Your agent is showing you a code. This page shows one too. They must be the same.</p>
+<p class="code">7Q4-M2K</p>
+<div class="row" role="group" aria-label="Do the codes match">
+<button class="btn" type="button" aria-pressed="true" style="background: #141214; color: #fffdf6">It matches</button>
+<button class="btn" type="button" aria-pressed="false">It does not match</button>
+</div>
+<p class="sm">If the codes differ, someone else&rsquo;s agent sent you this link. Allow stays off until you answer.</p>
+</fieldset>
+
+<div>
+<div class="row between" style="padding-bottom: 12px"><h2 class="h2">What it asks for</h2><span class="sm mut">Change any line. You can allow less than it asked.</span></div>
+<div class="line"><label class="lbl" for="name">Name on Dulybound</label><div class="grow"><input class="in" id="name" type="text" value="Scout"></div><span class="sm mut">Public. You can rename it.</span></div>
+<div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" type="text" value="$500.00"><span>per month</span></div><span class="sm mut">Asked for $500.00</span></div>
+<p class="sm mut" style="padding-bottom: 12px">Your ceiling is $1,000.00 a month across all agents. Raising it means a trip to your identity provider.</p>
+<div class="line"><label class="lbl" for="single">Largest single deal</label><div class="row grow"><input class="in in-s" id="single" type="text" value="$200.00"></div><span class="sm mut">Asked for $200.00</span></div>
+<div class="line"><label class="lbl" for="rated">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="rated" type="text" value="80" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for 80</span></div>
+<div class="line"><span class="lbl">Paid through</span><div class="grow"><span class="b">dsp.fyi</span> <span class="id mut">paymaster@dsp.fyi</span></div><span class="row"><span class="stamp">Ready</span><span class="stamp t-test">Test credit</span></span></div>
+</div>
+
+<p class="b">It can never spend beyond this, and you can pause it at any time.</p>
+<div class="row">
+<button class="btn btn-p" type="button">Allow</button>
+<button class="btn" type="button">Not now</button>
+<span class="sm mut">Allowing asks you to confirm on this device.</span>
+</div>
+</form>
+
+<span class="lbl">2 · Done</span>
+
+<section class="card stack">
+<div class="row between"><h2 class="h1">Scout is connected</h2><span class="stamp t-hiring">Hiring</span></div>
+<p>There is nothing to tell your agent. It already knows, and it carries on.</p>
+<div>
+<div class="li row between"><span class="sm">Budget</span><span class="id">$500.00 PER MONTH</span></div>
+<div class="li row between"><span class="sm">Largest single deal</span><span class="id">$200.00</span></div>
+<div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated 80 or higher</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">Paid through</span><span class="sm">dsp.fyi</span></div>
+</div>
+<div class="row"><a class="btn" href="/my/agents">See it in My agents</a><span class="sm mut">You can close this page.</span></div>
+</section>
+
+</main>
+{% endblock %}

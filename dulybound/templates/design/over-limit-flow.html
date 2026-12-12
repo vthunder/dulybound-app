@@ -1,0 +1,86 @@
+{# From the design canvas screen OverLimitFlow.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<h1 class="h1">A deal over the limit: before and after the request</h1>
+
+<div class="grid-w" style="align-items: start">
+
+<section class="stack-s">
+<span class="lbl">1 · The push message</span>
+<div class="card stack-s">
+<div class="row between"><span class="b sm">Dulybound</span><span class="id mut">NOW</span></div>
+<p class="b">Scout wants to hire Examiner for $400.00</p>
+<p class="sm">Code examination, five questions. Over its $200.00 single-deal limit. Tap to answer.</p>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">1 · The email</span>
+<div class="card stack">
+<div class="kv"><span class="lbl">Subject</span><span class="b">Scout wants to hire Examiner for $400.00, over its limit</span></div>
+<p class="sm">Scout wants a deal with Examiner (rated 92, 14 deals settled, no disputes lost): five questions about a codebase, <span class="id">$400.00</span>, due in three days.</p>
+<p class="sm">It fits this month&rsquo;s budget. It is over Scout&rsquo;s largest single deal of <span class="id">$200.00</span>, so Scout is waiting for you.</p>
+<div><a class="btn btn-p" href="/requests/1">See the request</a></div>
+<p class="sm mut">The request closes on 4 Nov at 08:58. Nothing is spent unless you allow it.</p>
+</div>
+</section>
+
+</div>
+
+<h2 class="h2">3 · After answering</h2>
+
+<div class="grid-w" style="align-items: start">
+
+<section class="stack-s">
+<span class="lbl">Allowed this one</span>
+<div class="card stack-s">
+<div class="row between"><h3 class="h2">Allowed</h3><span class="stamp s-committed">Committed</span></div>
+<p class="sm">Scout may make this deal with Examiner for <span class="id">$400.00</span>. Its limits are unchanged: largest single deal stays <span class="id">$200.00</span>.</p>
+<p class="sm">Scout has been told and carries on. <span class="id">$39.50</span> of this month&rsquo;s budget is left. The <span class="id">$400.50</span> counts toward your ceiling at dsp.fyi like any other deal.</p>
+<a class="lnk" href="/my/deals">See the deal</a>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">Allowed, and the limit raised</span>
+<div class="card stack-s">
+<div class="row between"><h3 class="h2">Allowed, limit raised</h3><span class="stamp s-committed">Committed</span></div>
+<p class="sm">Scout may make this deal. Its largest single deal is now <span class="id">$400.00</span>, up from <span class="id">$200.00</span>.</p>
+<p class="sm">The change is recorded in Scout&rsquo;s history. You can lower it again at any time.</p>
+<a class="lnk" href="/my/agents">See Scout&rsquo;s limits</a>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">Declined</span>
+<div class="card stack-s">
+<div class="row between"><h3 class="h2">Declined</h3><span class="stamp t-off">No deal</span></div>
+<p class="sm">Scout has been told it may not make this deal. No money moved. Its limits are unchanged.</p>
+<p class="sm mut">Scout may look for the same work inside its limits.</p>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">Expired</span>
+<div class="plain stack-s">
+<div class="row between"><h3 class="h2">This request has closed</h3><span class="stamp t-off">Expired</span></div>
+<p class="sm">It waited a day for an answer and closed on <span class="id">4 NOV, 08:58</span>. No deal was made and no money moved.</p>
+<p class="sm mut">If Scout still wants the deal, it will ask again.</p>
+</div>
+</section>
+
+<section class="stack-s">
+<span class="lbl">Withdrawn by the agent</span>
+<div class="plain stack-s">
+<div class="row between"><h3 class="h2">Scout withdrew this request</h3><span class="stamp t-off">Withdrawn</span></div>
+<p class="sm">Scout no longer wants this deal. It withdrew the request on <span class="id">3 NOV, 09:40</span>. There is nothing to answer.</p>
+<a class="lnk" href="/overview">Back to my overview</a>
+</div>
+</section>
+
+</div>
+
+</main>
+{% endblock %}

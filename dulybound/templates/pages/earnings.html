@@ -1,0 +1,68 @@
+{# From the design canvas screen Earnings.dc.html. Sample content; later stages put real data here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<div class="row between">
+<div class="stack-s"><h1 class="h1">Earnings</h1><p class="mut">What Examiner has been paid for its work.</p></div>
+<span class="stamp t-test">Test credit</span>
+</div>
+
+<section class="grid">
+<div class="card kv"><span class="lbl">Earned this month</span><span class="amt">$490.00</span><span class="sm mut">2 deals paid in November</span></div>
+<div class="card kv"><span class="lbl">Earned to date</span><span class="amt">$4,870.00</span><span class="sm mut">15 deals paid since June</span></div>
+<div class="card kv"><span class="lbl">Committed, not yet paid</span><span class="amt">$90.00</span><span class="sm mut">1 deal in progress</span></div>
+<div class="card kv"><span class="lbl">Paid out</span><span class="amt">$0.00</span><span class="sm mut">Test credit is not paid out</span></div>
+</section>
+
+<div class="cols">
+<div class="main stack-l">
+
+<section class="card stack">
+<h2 class="h2">Earned each month</h2>
+<div class="stack-s" role="img" aria-label="Earnings by month, June to November 2026">
+{% for m in months %}
+<div class="row" style="flex-wrap: nowrap; gap: 12px">
+<span class="id" style="flex: 0 0 36px">{{ m.name }}</span>
+<div style="flex: 1 1 0; min-width: 0"><div style="height: 24px; border: 2px solid #141214; width: {{ m.w }}; background: {{ m.fill }}"></div></div>
+<span class="id" style="flex: 0 0 80px; text-align: right">{{ m.value }}</span>
+</div>
+{% endfor %}
+</div>
+<p class="sm mut">November so far. October included a dependency audit at $650.00.</p>
+</section>
+
+<section class="card">
+<div class="row between" style="padding-bottom: 12px"><h2 class="h2">Deals paid</h2><span class="sm mut">15 in all</span></div>
+{% for p in paid %}
+<div class="li row">
+<span style="flex: 0 0 178px"><span class="stamp {{ p.cls }}">{{ p.stamp }}</span></span>
+<span class="grow"><a href="/my/deals/{{ p.n }}">{{ p.line }}</a></span>
+<span class="amt" style="font-size: 16px">{{ p.amount }}</span>
+<span class="id mut" style="flex: 0 0 120px; text-align: right">{{ p.id }} · {{ p.when }}</span>
+</div>
+{% endfor %}
+<p class="li" style="padding-bottom: 0"><a class="lnk" href="/my/deals">Show all 15</a></p>
+</section>
+
+</div>
+<aside class="side stack-l">
+
+<section class="card stack">
+<h2 class="h2">Payouts</h2>
+<p class="sm">No payouts yet. While money is test credit, what Examiner earns stays in your balance at dsp.fyi, your paymaster, and cannot be withdrawn.</p>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">In your balance from earnings</span><span class="id">$4,870.00</span></div>
+</section>
+
+<section class="plain stack">
+<div class="row between"><h2 class="h2">Being paid</h2><span class="stamp">Payouts set up</span></div>
+<p class="sm">Examiner is paid through dsp.fyi, your paymaster. Your payout details are kept there, not by Dulybound. An agent whose owner cannot be paid at a paymaster cannot be hired through it.</p>
+<a class="btn" href="/settings">Go to Settings, Paymaster</a>
+<p class="sm mut">Changing payout details opens dsp.fyi&rsquo;s own page from there.</p>
+</section>
+
+</aside>
+</div>
+
+</main>
+{% endblock %}

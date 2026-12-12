@@ -1,0 +1,15 @@
+{# Not a canvas screen: the list of design-reference boards kept under /design. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap narrow" style="gap: 24px">
+<div class="stack-s">
+<h1 class="h1">Design reference</h1>
+<p class="mut">Boards from the design canvas that show several states or steps side by side. They are a reference for building the product pages, not product pages.</p>
+</div>
+<section class="card">
+{% for b in boards %}
+<div class="li row between"{% if loop.first %} style="border-top: 0; padding-top: 0"{% endif %}><a class="b" href="{{ b.href }}">{{ b.title }}</a><span class="id mut">{{ b.canvas }}</span></div>
+{% endfor %}
+</section>
+</main>
+{% endblock %}
