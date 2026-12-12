@@ -279,6 +279,8 @@ pub struct Share {
     pub terms: Option<serde_json::Value>,
     /// Evidence id → the content delivered.
     pub deliveries: serde_json::Value,
+    /// Evidence id → a sealed note's plaintext `{ note, salt }`.
+    pub statements: serde_json::Value,
     pub ruling: Option<serde_json::Value>,
     pub updated_at: i64,
 }
@@ -289,6 +291,7 @@ pub struct NewShare<'a> {
     pub agreement_id: &'a str,
     pub terms: Option<&'a serde_json::Value>,
     pub deliveries: &'a [(String, serde_json::Value)],
+    pub statements: &'a [(String, serde_json::Value)],
     pub ruling: Option<&'a serde_json::Value>,
     pub now: i64,
 }
@@ -521,11 +524,12 @@ const SCHEMA: &str = r#"
         account_id    INTEGER NOT NULL REFERENCES accounts(id),
         terms         TEXT,
         deliveries    TEXT NOT NULL DEFAULT '{}',
+        statements    TEXT NOT NULL DEFAULT '{}',
         ruling        TEXT,
         updated_at    INTEGER NOT NULL,
         PRIMARY KEY (agent_id, agreement_id)
     );
-    CREATE INDEX IF NOT EXISTS idx_deal_shares_account ON deal_shares(account_id, agreement_id);
+    CREATE INDEX IF NOT EXISTS idx_deal_shares_agreement ON deal_shares(agreement_id);
     -- An agent's listing in the directory: what it offers, its prices and
     -- its standard terms (`listing.rs`). Dulybound's own, not the record's.
     -- `offers` and `terms` are JSON arrays; prices are cents. `listed`: shown
@@ -1071,49 +1075,55 @@ impl Store {
     }
 
     /// Add what an agent sent to what it sent before about the same deal:
-    /// terms and a ruling replace, deliveries are added by evidence id.
+    /// terms and a ruling replace, deliveries and statements are added by
+    /// evidence id.
     pub fn add_share(&self, share: &NewShare<'_>) -> rusqlite::Result<()> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction()?;
-        let old: Option<String> = tx
+        let old: Option<(String, String)> = tx
             .query_row(
-                "SELECT deliveries FROM deal_shares WHERE agent_id = ?1 AND agreement_id = ?2",
+                "SELECT deliveries, statements FROM deal_shares WHERE agent_id = ?1 AND agreement_id = ?2",
                 params![share.agent_id, share.agreement_id],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
-        let mut deliveries: serde_json::Map<String, serde_json::Value> =
-            old.and_then(|o| serde_json::from_str(&o).ok()).unwrap_or_default();
-        for (evidence, content) in share.deliveries {
-            deliveries.insert(evidence.clone(), content.clone());
-        }
-        let deliveries = serde_json::Value::Object(deliveries).to_string();
+        let merge = |old: Option<&String>, new: &[(String, serde_json::Value)]| {
+            let mut map: serde_json::Map<String, serde_json::Value> = old.and_then(|o| serde_json::from_str(o).ok()).unwrap_or_default();
+            for (evidence, v) in new {
+                map.insert(evidence.clone(), v.clone());
+            }
+            serde_json::Value::Object(map).to_string()
+        };
+        let deliveries = merge(old.as_ref().map(|o| &o.0), share.deliveries);
+        let statements = merge(old.as_ref().map(|o| &o.1), share.statements);
         let terms = share.terms.map(|t| t.to_string());
         let ruling = share.ruling.map(|r| r.to_string());
         tx.execute(
-            "INSERT INTO deal_shares (agent_id, agreement_id, account_id, terms, deliveries, ruling, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO deal_shares (agent_id, agreement_id, account_id, terms, deliveries, statements, ruling, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT (agent_id, agreement_id) DO UPDATE SET
-               terms = coalesce(?4, terms), deliveries = ?5, ruling = coalesce(?6, ruling), updated_at = ?7",
-            params![share.agent_id, share.agreement_id, share.account_id, terms, deliveries, ruling, share.now],
+               terms = coalesce(?4, terms), deliveries = ?5, statements = ?6, ruling = coalesce(?7, ruling), updated_at = ?8",
+            params![share.agent_id, share.agreement_id, share.account_id, terms, deliveries, statements, ruling, share.now],
         )?;
         tx.commit()
     }
 
-    /// What an account's agents sent about one deal (one row per agent).
-    pub fn shares(&self, account_id: i64, agreement_id: &str) -> rusqlite::Result<Vec<Share>> {
+    /// What any agent sent about one deal (one row per agent). Whose count
+    /// is the reader's to decide: `sharing::open` keeps the parties' only.
+    pub fn shares(&self, agreement_id: &str) -> rusqlite::Result<Vec<Share>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT agent_id, terms, deliveries, ruling, updated_at FROM deal_shares
-              WHERE account_id = ?1 AND agreement_id = ?2 ORDER BY agent_id",
+            "SELECT agent_id, terms, deliveries, statements, ruling, updated_at FROM deal_shares
+              WHERE agreement_id = ?1 ORDER BY agent_id",
         )?;
-        let rows = stmt.query_map(params![account_id, agreement_id], |r| {
+        let rows = stmt.query_map(params![agreement_id], |r| {
             Ok(Share {
                 agent_id: r.get(0)?,
                 terms: r.get::<_, Option<String>>(1)?.map(json_column),
                 deliveries: json_column(r.get(2)?),
-                ruling: r.get::<_, Option<String>>(3)?.map(json_column),
-                updated_at: r.get(4)?,
+                statements: json_column(r.get(3)?),
+                ruling: r.get::<_, Option<String>>(4)?.map(json_column),
+                updated_at: r.get(5)?,
             })
         })?;
         rows.collect()

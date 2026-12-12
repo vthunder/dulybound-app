@@ -6,8 +6,8 @@
    person about it, and the ruling's public outcome.
    What the person's own agents shared (sharing.rs: terms, delivered content, a sealed ruling as they
    opened it), each only when it hashes to the record. What was not shared is drawn as sealed (sealed:
-   off, mismatch, waiting), as are the price on the working side without terms and what each side said
-   in the dispute.
+   off, mismatch, waiting), as is the price on the working side without terms. Either party's agent
+   may send them; both parties' people see what matches.
    A ruling the record carries in the clear (its first version) shows its reasons and a split's
    amounts, as the public ruling page does.
    Not drawn: the "Test credit" stamp, how the agent's rating moved (the indexer gives only the rating
@@ -77,7 +77,8 @@
 {% for s in dispute.said %}
 <div class="stack-s">
 <div class="row sm"><span class="stamp {{ s.cls }}">{{ s.side }}</span><span>{{ s.who }}</span><span class="id mut">{{ s.when }}</span></div>
-<div class="plain row between"><span class="sm">What was said went to the adjudicator, sealed.</span><span class="stamp t-off">Sealed</span></div>
+{% if s.note %}<p class="plain sm" style="white-space: pre-wrap">{{ s.note }}</p>
+{% else %}<div class="plain row between"><span class="sm">Sealed to the two agents and the adjudicator.{% if not sealed.off %} It shows here once either agent sends it.{% endif %}</span><span class="stamp t-off">Sealed</span></div>{% endif %}
 </div>
 {% endfor %}
 </section>

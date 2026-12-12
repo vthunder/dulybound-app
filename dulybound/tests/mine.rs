@@ -425,7 +425,7 @@ async fn the_private_view_shows_what_dulybound_holds() {
     assert!(ruled.contains("It is in the terms, sealed between the two agents."), "the price is held");
     assert!(ruled.contains("The reasons are sealed to the two agents."));
     assert!(ruled.contains("Paid in full.") && ruled.contains(&format!("href=\"/rulings/{n2}\"")));
-    assert!(ruled.contains("What was said went to the adjudicator, sealed."), "the dispute's statements");
+    assert!(ruled.contains("Sealed to the two agents and the adjudicator. It shows here once either agent sends it."), "the dispute's statements");
     assert_eq!(ruled.matches(">Sealed</span>").count(), 6, "price, terms, delivery, two statements, reasons: {ruled}");
     assert!(ruled.contains("None of your agents committed money for this deal through Dulybound."));
     assert!(ruled.contains("It has paid out as the adjudicator ruled."));

@@ -625,9 +625,9 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
         })
     });
 
-    // What the person's own agents shared about this deal, as far as it
+    // What either party's agent shared about this deal, as far as it
     // matches the record (sharing.rs). The rest is shown as sealed.
-    let shares = st.store.shares(session.account.id, &id)?;
+    let shares = st.store.shares(&id)?;
     let parties = [text(&row, "proposer"), text(&row, "acceptor")];
     let opened = crate::sharing::open(&row, &parties, |agent_id| st.store.agent(agent_id).ok().flatten().map(|a| a.identity), &shares);
     // A public proposal's terms are on the record.
@@ -659,7 +659,9 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
         .collect();
     let delivered = deliveries.last().cloned();
 
-    // The dispute: who said something, and when. What they said is sealed.
+    // The dispute: who said what, and when. On a private deal what each
+    // side said is sealed to the two of them and the adjudicator, and shows
+    // here once either side's agent shares it; on a public one it is clear.
     let said: Vec<Value> = record::evidence(&row)
         .filter(|e| matches!(text(e, "kind"), "dispute" | "response"))
         .map(|e| {
@@ -671,6 +673,7 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
                 "cls": if hiring { "t-hiring" } else { "t-working" },
                 "who": format!("What {who}\u{2019}s side said"),
                 "when": record::day_time(time(e, "time")).to_uppercase(),
+                "note": opened.statements.get(text(e, "id")).cloned().or_else(|| e.get("note").and_then(Value::as_str).map(String::from)),
             })
         })
         .collect();

@@ -1,24 +1,28 @@
 //! What a person's agents share about their deals, so the person can read
-//! them here: the terms, what was delivered, and a sealed ruling's reasons.
+//! them here: the terms, what was delivered, what each side said in a
+//! dispute, and a sealed ruling's reasons.
 //!
 //! The record holds only hashes of these (agreement-v1, "Optional: showing
 //! the person their deals"). An agent sends them, and only if its person
 //! lets Dulybound see them: a setting on the account, on unless the person
 //! turned it off (Dan, 2026-12-12). Dulybound believes nothing it is sent:
 //! each part is shown only when it hashes to the record, and only to the
-//! person behind the agent that sent it.
+//! people behind the two parties (Dan: both sides of a dispute are shown to
+//! both).
 //!
 //! For agents, JSON, the agent signed in as itself (`money::agent_call`):
 //!
 //!   * `POST /api/deals/sharing { presentation }` → `{ ok, share }`
 //!   * `POST /api/deals/share { presentation, agreement, terms?,
-//!     deliveries?: [{ evidence, content }], ruling? }` → `{ ok }`; `403
+//!     deliveries?: [{ evidence, content }], statements?: [{ evidence,
+//!     plain }], ruling? }` → `{ ok }`; `403
 //!     sharing_off` when the person turned it off.
 //!
 //! What is sent is kept as sent and checked when a page shows it, against
 //! the agreement row the indexer serves: `terms` against the proposal's
 //! `commitment` (agreement-v1, "Terms"), a delivery's content against its
-//! evidence entry's `commitment`, a ruling against `ruling_commitment`.
+//! evidence entry's `commitment`, a sealed note's plaintext against the
+//! entry's `note_commitment`, a ruling against `ruling_commitment`.
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -104,8 +108,8 @@ pub fn content_hash(content: &Value) -> String {
     }
 }
 
-/// A sealed ruling's commitment: over the plaintext's canonical JSON, the
-/// bytes that were sealed.
+/// A sealed ruling's commitment, and a sealed note's: over the plaintext's
+/// canonical JSON, the bytes that were sealed.
 pub fn ruling_hash(plain: &Value) -> String {
     hash(plain)
 }
@@ -122,6 +126,9 @@ pub struct Opened {
     pub terms: Option<Value>,
     /// Evidence id → content, for the deliveries that hash to their entry.
     pub deliveries: HashMap<String, Value>,
+    /// Evidence id → the note, for sealed notes whose plaintext hashes to
+    /// their entry.
+    pub statements: HashMap<String, String>,
     /// A sealed ruling's plaintext, when it hashes to the record's.
     pub ruling: Option<Value>,
     /// Something was sent that does not match the record (and is not shown).
@@ -132,7 +139,7 @@ pub struct Opened {
 
 impl Opened {
     pub fn any(&self) -> bool {
-        self.terms.is_some() || !self.deliveries.is_empty() || self.ruling.is_some()
+        self.terms.is_some() || !self.deliveries.is_empty() || !self.statements.is_empty() || self.ruling.is_some()
     }
 }
 
@@ -143,6 +150,9 @@ pub fn open(row: &Value, parties: &[&str], agent_identity: impl Fn(i64) -> Optio
     let committed = row.get("commitment").and_then(Value::as_str);
     let evidence: HashMap<&str, &str> = crate::record::evidence(row)
         .filter_map(|e| Some((text(e, "id"), e.get("commitment").and_then(Value::as_str)?)))
+        .collect();
+    let noted: HashMap<&str, &str> = crate::record::evidence(row)
+        .filter_map(|e| Some((text(e, "id"), e.get("note_commitment").and_then(Value::as_str)?)))
         .collect();
     let ruled = row.get("ruling_commitment").and_then(Value::as_str);
     for share in shares {
@@ -164,6 +174,15 @@ pub fn open(row: &Value, parties: &[&str], agent_identity: impl Fn(i64) -> Optio
                 }
                 Some(_) => opened.mismatch = true,
                 None => opened.waiting = true,
+            }
+        }
+        for (evidence_id, plain) in share.statements.as_object().into_iter().flatten() {
+            match (noted.get(evidence_id.as_str()), plain.get("note").and_then(Value::as_str)) {
+                (Some(c), Some(note)) if ruling_hash(plain) == *c => {
+                    opened.statements.insert(evidence_id.clone(), note.to_string());
+                }
+                (Some(_), _) => opened.mismatch = true,
+                (None, _) => opened.waiting = true,
             }
         }
         if let Some(plain) = &share.ruling {
@@ -231,14 +250,22 @@ pub async fn api_share(State(st): State<Shared>, body: String) -> Response {
             _ => return no(StatusCode::BAD_REQUEST, "bad_request", "agent", "each delivery is { evidence: \"ev_…\", content }."),
         }
     }
-    if deliveries.len() > MAX_DELIVERIES {
-        return no(StatusCode::BAD_REQUEST, "bad_request", "agent", format!("At most {MAX_DELIVERIES} deliveries a call."));
+    let mut statements = Vec::new();
+    for d in req.get("statements").and_then(Value::as_array).into_iter().flatten() {
+        let evidence = text(d, "evidence");
+        match d.get("plain").filter(|p| p.get("note").is_some_and(Value::is_string)) {
+            Some(plain) if evidence.starts_with("ev_") && evidence.len() <= 64 => statements.push((evidence.to_string(), plain.clone())),
+            _ => return no(StatusCode::BAD_REQUEST, "bad_request", "agent", "each statement is { evidence: \"ev_…\", plain: { note, salt } }."),
+        }
     }
-    if terms.is_some_and(too_big) || ruling.is_some_and(too_big) || deliveries.iter().any(|(_, c)| too_big(c)) {
+    if deliveries.len() > MAX_DELIVERIES || statements.len() > MAX_DELIVERIES {
+        return no(StatusCode::BAD_REQUEST, "bad_request", "agent", format!("At most {MAX_DELIVERIES} deliveries and {MAX_DELIVERIES} statements a call."));
+    }
+    if terms.is_some_and(too_big) || ruling.is_some_and(too_big) || deliveries.iter().chain(&statements).any(|(_, c)| too_big(c)) {
         return no(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "agent", format!("Each part is at most {} KiB.", MAX_PART_BYTES / 1024));
     }
-    if terms.is_none() && ruling.is_none() && deliveries.is_empty() {
-        return no(StatusCode::BAD_REQUEST, "bad_request", "agent", "Nothing to share: send terms, deliveries or ruling.");
+    if terms.is_none() && ruling.is_none() && deliveries.is_empty() && statements.is_empty() {
+        return no(StatusCode::BAD_REQUEST, "bad_request", "agent", "Nothing to share: send terms, deliveries, statements or ruling.");
     }
     // A party only. If the record does not show the agreement yet, it is kept
     // and checked when it is shown.
@@ -251,7 +278,7 @@ pub async fn api_share(State(st): State<Shared>, body: String) -> Response {
         }
         Err(IndexError::NotFound | IndexError::Rejected | IndexError::Unavailable(_)) => {}
     }
-    let share = NewShare { agent_id: agent.id, account_id: account.id, agreement_id: agreement, terms, deliveries: &deliveries, ruling, now: st.now() };
+    let share = NewShare { agent_id: agent.id, account_id: account.id, agreement_id: agreement, terms, deliveries: &deliveries, statements: &statements, ruling, now: st.now() };
     match st.store.add_share(&share) {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => AppError::from(e).into_response(),
