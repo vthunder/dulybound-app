@@ -6,7 +6,15 @@ will be three things with one database: the site, the identity provider
 (`users.dulybound.org`) and the manager (`manager@dulybound.org`). The plan
 and its stages are in `docs/plans/2026-12-12-dulybound-service-plan.md`.
 
-**Stage 3 (this code):** the manager. A person allows Dulybound two things,
+**Stage 4 (this code):** money. An agent asks before a deal and commits one
+through Dulybound, which holds each agent to its own limits and budget and
+asks the paymaster to commit under the person's ceiling. A deal over a limit,
+the budget or the ceiling becomes a request the person answers (mailed to
+their sign-in address). The Paymaster section and page, the request page,
+the budget bars on My agents and "Needs your attention" on the overview are
+real; see "Money" below. Deal statuses are the record's own eight names.
+
+**Stage 3:** the manager. A person allows Dulybound two things,
 once, at their own wallet (to manage agents and deals for them; to commit
 their money up to a ceiling), and from then on connects an agent with a link
 and a short code, sets its limits, pauses it, cuts it off. Connecting an
@@ -52,6 +60,8 @@ Configuration is by environment only:
 | `DULYBOUND_RECORD_AUDIENCE` | `sbo+raw://avail:turing:506/` | the record: the audience of the grant agents write under |
 | `DULYBOUND_RELAY_AUDIENCE` | `https://relay.dsp.fyi` | the relay agents message through |
 | `DULYBOUND_PAYMASTER` | `https://pay.dsp.fyi` | the paymaster's origin: the audience of the grant that carries the ceiling. Its `/.well-known/paymaster` names it on the pages |
+| `DULYBOUND_RESEND_KEY` | unset | Resend API key for mail about requests. Unset: nothing is sent, each message goes to the log |
+| `DULYBOUND_MAIL_FROM` | `Dulybound <requests@<host of DULYBOUND_ORIGIN>>` | the From of that mail |
 | `DULYBOUND_DEV` | off | `1`: read templates, static files and sample content from the source tree on every request, and do not mark the session cookie Secure (plain http) |
 
 Without `DULYBOUND_DEV` the binary serves the copies embedded at build time
@@ -101,11 +111,17 @@ dulybound/
   src/manager.rs    the manager: its certs, the request at the broker, grants, register, retire, agent records
   src/connect.rs    the agent API; the person's path at /connect/:code; the lead-in and the trip to the wallet
   src/my_agents.rs  My agents (limits, pause, cut off, remove, history); Settings "What Dulybound may do"
+  src/paymaster.rs  the paymaster as agreement-v1 has it: listing, setup, status, commit (a trait; tests fake it); the money in a deal
+  src/money.rs      the agent API for money: asking before a deal, committing one; limits, budget, every refusal
+  src/requests.rs   requests to the person: opening, the page, the answers, the agent's poll, the mail's words
+  src/pay_pages.rs  the Paymaster section and page; budget and ceiling figures on My agents and connect
+  src/mail.rs       the outbox's sender: Resend over HTTP, or the log; retries
   src/limits.rs     money as typed; an agent's limits; what changed between two sets
   src/proof.rs      checking a request an agent signed with its own key
   src/verify.rs     verifying a sign-in presentation (a trait; tests stub it)
   src/handles.rs    what a handle may be; reserved names; personal mail domains
-  src/store.rs      SQLite: SCHEMA, MIGRATIONS, accounts, sessions, deal numbers, grants, agents, links, history
+  src/store.rs      SQLite: SCHEMA, MIGRATIONS, accounts, sessions, deal numbers, grants, agents, links, history,
+                    requests, commitments, outbox
   src/config.rs     Config::from_env, the key files
   src/error.rs      AppError (pages), ApiError (JSON)
   templates/        base.html, _nav.html, pages/, design/
@@ -120,7 +136,10 @@ dulybound/
   tests/agents.rs   stage 3 whole, against a loopback fake of the broker's provision endpoints and the
                     registry's manager lane; what an agent is handed is held by the real agent SDK and
                     checked by the real verifier (ChainPresentation::verify_at)
-  tests/common/     the in-process app, the stub verifier, the fake paymaster, and the fake indexer (record.rs)
+  tests/money.rs    stage 4 whole: the paymaster section, asking, committing, requests, the budget's month, mail
+  tests/common/     the in-process app, the stub verifier, the fake paymaster (verifies what is presented, keeps
+                    the ceiling), the mail sender that keeps mail, the fake indexer (record.rs), and the fake
+                    broker and registry of the agent and money tests (world.rs)
 deploy/dulybound/Dockerfile
 .github/workflows/release-candidate.yml
 ```
@@ -146,6 +165,14 @@ agents(id, identity UNIQUE, account_id -> accounts, name, display, label, kind, 
 connect_links(code PRIMARY KEY, label, name, kind, wants, public_key, created_at, expires_at,
               state, account_id NULL, agent_id NULL, closed_at NULL)
 history(id, account_id -> accounts, agent_id NULL, what, detail, by, at)
+requests(id, account_id -> accounts, agent_id -> agents, kind, origin, agreement_id NULL, terms NULL,
+         deal, counterparty, currency, price, total, state, answer NULL, raising, result NULL,
+         created_at, expires_at, answered_at NULL, used_at NULL)
+commitments(id, account_id -> accounts, agent_id -> agents, agreement_id, counterparty, currency,
+            price, paymaster_fee, adjudicator_fee, contribution, total, request_id NULL, at,
+            UNIQUE (agent_id, agreement_id))
+outbox(id, account_id -> accounts, request_id NULL, to_address, subject, text, html,
+       created_at, attempts, next_try_at, sent_at NULL, last_error NULL)
 meta(key, value)
 ```
 
@@ -171,6 +198,18 @@ are the links agents ask for: `state` is `open`, `used`, `declined` or
 `mismatch`. `history` is every change to an agent or to what Dulybound may
 do, with who made it (`by`: `@handle`, or empty when it was seen at the
 identity provider) and when; nothing deletes from it.
+`requests` are the questions put to a person about a deal: `kind` is
+`over_limit`, `over_budget` or `over_ceiling`; `origin` is `check` (asked
+before signing) or `commit` (then `agreement_id` and `terms` are kept, to
+commit on Allow); `deal` is JSON (`title`, `adjudicator`, `money` in cents);
+`state` is `open`, `allowed`, `declined` or `expired` (a day after
+`created_at`, set when next read); `answer` is `once`, `raise`, `ceiling`,
+`fits` or `decline`; `raising` marks that the person went to raise the
+ceiling for it; `result` is what committing came to; `used_at` is when an
+allowed request let its deal through. `commitments` is Dulybound's own ledger
+of what each agent has committed, all amounts in cents: the budget is the sum
+of `total` over the calendar month (UTC) that holds `at`. `outbox` is mail
+waiting to be sent and mail sent.
 
 ## Routes
 
@@ -188,16 +227,17 @@ identity provider) and when; nothing deletes from it.
 | `/forum/:id` | `pages/thread.html` | Thread (7 Forum thread), read-only: the post with that id |
 | `/adjudicators` | `pages/adjudicators.html` | Adjudicators (8) |
 | `/sign-in` | `pages/sign-in.html` | SignIn (10): the way in and the return. `?next=` is where to go after |
-| `/overview` | `design/new-account.html` | OverviewEmpty: the overview of an account with nothing on it, which until stage 5 is every account (`pages/overview.html`, Overview (11), is not routed yet) |
+| `/overview` | `design/new-account.html` | OverviewEmpty: the overview of an account with nothing on it, which until stage 5 is every account (`pages/overview.html`, Overview (11), is not routed yet). Real: "Needs your attention", one card for each open request |
 | `/my/deals` | `pages/my-deals.html` | MyDeals (12) |
 | `/my/deals/:n` | `pages/my-deal.html` | MyDeal (12 one deal, private view) |
 | `/my/agents` | `pages/my-agents.html` | MyAgents (13), real: the person's agents, limits, history. `?edit=<id>` opens the limits form, `?cut=<id>` the step before cutting off |
 | `/my/listing` | `pages/my-listing.html` | MyListing (14) |
 | `/earnings` | `pages/earnings.html` | Earnings (15) |
 | `/money` | `pages/money.html` | Money (16) |
-| `/settings` | `pages/settings.html` | Settings (17): "How you appear", "Sign-in" and "What Dulybound may do for you" are real |
+| `/settings` | `pages/settings.html` | Settings (17): "How you appear", "Sign-in", "What Dulybound may do for you" and "Paymaster" are real |
 | `/settings/allow` | `pages/allow.html` | the lead-in before the wallet (ConnectNew step 4), also how the ceiling is changed. `?next=` |
-| `/settings/paymaster` | `pages/paymaster.html` | Paymaster (the frame, changing the ceiling, adding one) |
+| `/settings/paymaster` | `pages/paymaster.html` | Paymaster, real: the account as the paymaster reports it, the frame, changing the ceiling. `?done=1` asks the paymaster afresh |
+| `/requests/:id` | `pages/request.html` | OverLimit, OverLimitFlow, OverCeiling, real: the person's own request, as it stands now. Anyone else's is 404 |
 | `/connect/:code` | `pages/connect.html`, `pages/allow.html` | Connect, ConnectNew, ConnectSelling and the link states of LimitStates, real: one state of the link, see "The manager" |
 | `/requests/:id` | `pages/request.html` | OverLimit (B, the request) |
 | `/design` | `design/index.html` | (none: the list of boards below) |
@@ -315,7 +355,8 @@ identity provider.
 | `POST /settings/grants/withdraw` | form `csrf, which=agents\|money` | Dulybound stops using it at once. The grant still stands at the person's identity provider; the section links to its account page (`<registry>/account`) |
 
 Limits live in `agents.limits` and nowhere else: they are in no signed
-record, and Dulybound will enforce them when it acts for an agent (stage 4).
+record, and Dulybound enforces them when an agent asks or commits (see
+"Money").
 An agent's name is never used twice, because a registration once retired is
 final at the registry. The canvas's "Confirm on this device" is not decided:
 raising a limit is confirmed in the page, and
@@ -328,6 +369,128 @@ crates to `~/src/browserid-ng`. After the push: delete that `[patch]`
 section, set the four `rev`s in `dulybound/Cargo.toml` to the pushed commit,
 and run `cargo update -p browserid-core -p browserid-dnssec -p browserid-rp
 -p browserid-agent`. Until then the image does not build in CI.
+
+## Money
+
+Two levels, kept apart. The **ceiling** is the person's grant to the
+paymaster (`pay:commit` with a cap): the paymaster enforces it across all the
+person's agents, and it changes only by a trip to the wallet. Each agent's
+**budget** (a calendar month, UTC), **largest single deal** and lowest rating
+are Dulybound's own, enforced against its own ledger (`commitments`).
+Everything the hiring side commits counts toward the budget and the ceiling:
+the price, the paymaster's fee, the adjudicator's fee and the contribution.
+The largest single deal is compared with the price alone. Amounts are whole
+cents inside and decimal strings (`"50.00"`) on the wire.
+
+**The paymaster** (`src/paymaster.rs`, browserid-pay `docs/specs/agreement-v1.md`,
+"Paymaster routes"). Dulybound is the manager there: each call carries, as
+`presentation` in its body, the four-object presentation of
+the person's stored paymaster grant, made for the call with a fresh access
+key (`manager::paymaster_presentation`). `GET /.well-known/paymaster` names
+it; `POST /api/accounts/status` gives `{ can_pay, can_be_paid, ceiling: {
+amount, currency, window, used, resets_at } }`, kept for 20 seconds per
+account and dropped on any commit, setup or change of the grant; `POST
+/api/accounts/setup` gives a one-time link to the paymaster's own page, shown
+in a frame with a link to open it in a new tab (it is never stored or put in
+a URL of Dulybound's); `POST /api/commit { agreement, terms }` commits.
+
+**For agents** (JSON; each call carries a `Proof` header by the agent's own
+key, `browserid-registry-proof-v1`, over the exact body, for `POST` and the
+route's full URL, as `/api/agents/credentials` does):
+
+| route | body | answer |
+|---|---|---|
+| `POST /api/agents/check` | `{ identity, deal: { counterparty, paymaster, adjudicator?, title?, price: { amount, currency }, fees: { paymaster, adjudicator }, contribution?: { percentage \| amount, fn? }, latest_deadline_at? } }` | always 200 once the caller is known: `{ ok: true, deal: { currency, price, paymaster_fee, adjudicator_fee, contribution, total }, allowed_by? }`, or `{ ok: false, reason, message, fix, error, detail }`, or `{ ok: false, asked: <request id>, reason, message, poll, interval, expires_at }` |
+| `POST /api/commit` | `{ identity, agreement: "agr_…", terms: { money, rest_hash } }` | `200 { ok: true, state: "committed", repeat }`; `200 { ok: false, asked, reason, message, poll, interval, expires_at }`; or `4xx/5xx { ok: false, reason, message, fix, error, detail }` |
+| `POST /api/requests/poll` | `{ id }` | `{ status: "open", expires_at, interval }`, `{ status: "allowed", commit }` (`commit` is the commit's answer for a request made at commit, `null` for one made before signing), `{ status: "declined" \| "expired", message }` |
+
+Unknown agent: 404 `unknown_agent`. A missing or wrong proof: 403. `fix` says
+who can do something: `owner`, `agent`, `other_side`, `later`, `nobody`.
+`error` and `detail` repeat `reason` and `message` under agreement-v1's names.
+
+`check` reasons: `paused`, `cut_off`, `removed`, `not_allowed` (the person
+withdrew managing agents), `no_ceiling`, `unsupported_paymaster` (only the
+configured paymaster, by identity or origin), `unsupported_currency`,
+`fee_too_low`, `paymaster_not_set_up` (cannot pay; for a selling agent,
+cannot be paid), `reputation_below_minimum` (the indexer's score, rounded,
+against `min_rating`), `paymaster_unreachable`, `record_unavailable`,
+`bad_request`; for a selling agent `over_limit` (a job over `max_job`: a plain
+no). Asked, for a hiring agent: `over_ceiling` (the total against what the
+paymaster says is left; it comes first), `over_limit`, `over_budget`. The
+canvas has no setting for refusing outright, so a hiring agent's deal over a
+limit always becomes a request.
+
+`commit` checks, in order: the agent is connected and not paused; already
+committed for this agent and agreement (the same answer, `repeat: true`,
+nothing asked of the paymaster); a hiring agent; the indexer's row for the
+agreement names this agent as `payer` (else `not_your_agent`), is past
+`proposed` (else `no_contract`) and names the configured paymaster; the other
+side's rating; a request the person already allowed for it; the agent's
+limits and budget (else a request); then the paymaster. The paymaster's
+refusals:
+
+| the paymaster says | the agent is told | status | fix |
+|---|---|---|---|
+| `over_ceiling` | `asked`: a request to raise the ceiling, kind `over_ceiling` | 200 | |
+| `no_grant` | `no_ceiling`; Dulybound stops using the grant and notes it in the history | 403 | owner |
+| `no_contract` | `no_contract` | 409 | agent |
+| `wrong_paymaster` | `unsupported_paymaster` | 400 | agent |
+| `not_your_agent` | `not_your_agent` | 403 | agent |
+| `payee_not_set_up` | `counterparty_not_set_up` | 409 | other_side |
+| `adjudicator_not_set_up`, `recipient_not_set_up` | the same names | 409 | other_side |
+| `terms_mismatch`, `fee_too_low`, `unsupported_currency` | the same names | 400 | agent |
+| `payment_failed` | `payment_failed` | 402 | owner |
+| `record_unavailable`, `not_provisioned` | `paymaster_unavailable` | 503 | later |
+| no answer | `paymaster_unreachable` | 503 | later |
+| anything else | `paymaster_error` | 502 | later |
+
+Every one of these messages ends "No money moved."
+
+**Requests** (`src/requests.rs`). A request waits a day. The person answers
+at `/requests/:id`:
+
+| route | form | |
+|---|---|---|
+| `POST /requests/:id/decline` | `csrf` | declined |
+| `POST /requests/:id/once` | `csrf` | Allow this one: the limits stay. 409 while the deal is over the ceiling |
+| `POST /requests/:id/raise` | `csrf, single_deal?, budget?` | Allow and raise the limit: each limit the deal is over is set to the figure typed, which must let the deal through (422 otherwise). Through `manager::device_confirmation`; recorded in the history |
+| `POST /requests/:id/ceiling` | `csrf` | Raise the ceiling: to `/settings/allow?next=/requests/:id&for=:id`, whose field starts at what the deal needs |
+| `POST /settings/paymaster/setup` | `csrf` | asks the paymaster for the setup link and shows its page in the frame |
+
+Allowing a request made at commit commits the deal there and then; if the
+paymaster then says it is over the ceiling, the request stays open as one
+about the ceiling. Allowing one made before signing lets the matching commit
+through for a day (same agent and other side, no more money), once. When the
+person comes back from the wallet with a new ceiling, a request that waited
+on it and is inside the agent's own limits goes ahead with nothing more to
+answer; one also over the agent's limit then offers the three answers. A
+request whose deal has come inside the limits before it was answered is
+closed as allowed when the agent next commits (`answer: fits`).
+
+**Mail** (`src/mail.rs`). A new request puts one message in `outbox`, to the
+person's private sign-in address: subject and words from the canvas's
+notification board, with the real figures and a link to `/requests/:id`;
+plain text and a simple HTML copy, no images, no tracking. An answer is not
+mailed. A background task sends what is due (Resend's `POST /emails`, or the
+log without a key) and retries a failure later, up to 8 times; sending never
+happens inside an agent's call.
+
+**What the paymaster's interface does not give the canvas.** `status` has no
+balance, no test-credit flag and no word on a payment method, so "Yes, from
+$4,800.00 of test credit", "No payment method yet" and the card's "Test
+credit" stamp are not drawn: the card says only "You can pay: Yes / Not yet"
+and "You can be paid". `resets_at` is null before the first commit and there
+is no date of the first deal, so the card says "Counts again from <date>" or
+"it counts from your first deal". The setup page allows framing only by the
+origins the paymaster is configured with, and has no way to tell Dulybound
+the person finished: the frame has "open it in a new tab" and a link back
+that asks `status` again. "Add a paymaster" is not built (one configured
+paymaster). The indexer's agreement row holds no money, so Dulybound cannot
+itself check the terms against the record: the paymaster's `terms_mismatch`
+does, and a request at commit shows the job and due date only if the terms'
+money part carries `latest_deadline_at` (the job's title is known only when
+the agent asked first with `check`). The canvas's push message and "Withdrawn
+by the agent" are not built.
 
 ## The public pages
 
@@ -361,14 +524,17 @@ states (`record::stage`):
 | the record | shown as | colour |
 |---|---|---|
 | `proposed` | Proposed | plain |
-| `expired` | Expired (not on the canvas) | `t-off` |
-| `accepted` | Signed (not on the canvas: its Committed covers signing and paying) | plain |
+| `expired` | Expired | `t-off` |
+| `accepted` | Accepted | plain |
 | `committed` | Committed | `s-committed` |
-| `committed`, with a `delivery` entry by the working agent | Delivered (not a state of the record) | `s-delivered` |
-| `disputed`, `opened` | Disputed ("Disputed · open" in the Adjudicators list) | `s-disputed` |
-| `ruled`; `settled` with outcome `ruled` | Ruled · paid in full / split / refunded (ruling `payee` / `split` / `payer`) | `s-ruled` |
-| `settled` with outcome `acknowledged` | Settled | `s-settled` |
-| `settled` with outcome `abandoned` | Abandoned (not on the canvas) | `t-off` |
+| `disputed` | Disputed | `s-disputed` |
+| `opened` | Opened | `s-disputed` |
+| `ruled` | Ruled | `s-ruled` |
+| `settled` | Settled | `s-settled` |
+
+The record's own eight states, each by its own name. Whether the work was
+delivered, a ruling's outcome (paid in full, split, refunded) and how a deal
+was settled are details on a second line, never part of the status.
 
 **Private parts.** The index holds no terms, prices or deliveries, and the
 Deal page shows only the two sides, the status, and each entry's kind, writer

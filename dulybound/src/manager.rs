@@ -21,17 +21,12 @@
 //!
 //! Limits are not here: see `limits.rs`.
 
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Mutex;
-use std::time::{Duration as StdDuration, Instant};
-
 use browserid_agent::manager::{Manager, RecordRequest};
 use browserid_agent::AgentError;
 use browserid_core::chain::{AgentRegistration, MANAGE_AGENTS};
-use browserid_core::device::{DeviceCert, HolderMatcher, Warrant, DEVICE_CERT_VALIDITY_DAYS};
+use browserid_core::device::{AccessCert, AccessPresentation, DeviceCert, HolderMatcher, Warrant, DEVICE_CERT_VALIDITY_DAYS};
 use browserid_core::identity::identity_eq;
-use browserid_core::{Cap, Holder, Purpose, ScopeEntry, ScopeParams};
+use browserid_core::{Assertion, Cap, Holder, KeyPair, Purpose, ScopeEntry, ScopeParams};
 use serde_json::{json, Value};
 
 use crate::error::AppError;
@@ -62,73 +57,9 @@ pub const RECORD_SCOPES: &[&str] = &["action:post", "path:/agreements/**", "path
 /// What an agent may do at the relay (`sdk/agreements-mcp/server.mjs`).
 pub const RELAY_SCOPES: &[&str] = &["message"];
 
-// --------------------------------------------------------------------------
-// The paymaster
-// --------------------------------------------------------------------------
-
-/// The paymaster's own account of itself (`GET <origin>/.well-known/paymaster`).
-#[derive(Debug, Clone)]
-pub struct PaymasterListing {
-    /// `paymaster@dsp.fyi`
-    pub identity: String,
-    /// Its origin: the audience of the grant that carries the ceiling.
-    pub origin: String,
-}
-
-impl PaymasterListing {
-    /// What the pages call it: the domain of its identity (`dsp.fyi`).
-    pub fn name(&self) -> &str {
-        self.identity.rsplit('@').next().unwrap_or(&self.identity)
-    }
-}
-
-pub type ListingFuture<'a> = Pin<Box<dyn Future<Output = Result<PaymasterListing, String>> + Send + 'a>>;
-
-pub trait Paymaster: Send + Sync {
-    /// The listing. The error is a detail for the log.
-    fn listing(&self) -> ListingFuture<'_>;
-}
-
-/// The configured paymaster, read over HTTP and remembered for ten minutes.
-pub struct HttpPaymaster {
-    origin: String,
-    client: reqwest::Client,
-    known: Mutex<Option<(Instant, PaymasterListing)>>,
-}
-
-impl HttpPaymaster {
-    pub fn new(origin: &str, client: reqwest::Client) -> Self {
-        Self { origin: origin.trim_end_matches('/').to_string(), client, known: Mutex::new(None) }
-    }
-}
-
-impl Paymaster for HttpPaymaster {
-    fn listing(&self) -> ListingFuture<'_> {
-        Box::pin(async move {
-            const KEEP: StdDuration = StdDuration::from_secs(600);
-            if let Some((at, listing)) = self.known.lock().unwrap().as_ref() {
-                if at.elapsed() < KEEP {
-                    return Ok(listing.clone());
-                }
-            }
-            let url = format!("{}/.well-known/paymaster", self.origin);
-            let reply = self.client.get(&url).send().await.map_err(|e| format!("GET {url}: {e}"))?;
-            if !reply.status().is_success() {
-                return Err(format!("GET {url}: {}", reply.status()));
-            }
-            let doc: Value = reply.json().await.map_err(|e| format!("GET {url}: {e}"))?;
-            let text = |key: &str| doc[key].as_str().map(str::to_string).ok_or(format!("{url}: no {key}"));
-            let listing = PaymasterListing { identity: text("identity")?, origin: text("origin")?.trim_end_matches('/').to_string() };
-            // The document must be the configured origin's own (agreement-v1,
-            // "Finding a service": identity and origin agree in both places).
-            if listing.origin != self.origin {
-                return Err(format!("{url} names another origin, {}", listing.origin));
-            }
-            *self.known.lock().unwrap() = Some((Instant::now(), listing.clone()));
-            Ok(listing)
-        })
-    }
-}
+// The paymaster's client lives in `paymaster.rs`; these names stay here for
+// the code that came before it.
+pub use crate::paymaster::{HttpPaymaster, ListingFuture, Paymaster, PaymasterListing};
 
 // --------------------------------------------------------------------------
 // The manager itself
@@ -527,6 +458,46 @@ pub fn bundles(st: &AppState, standing: &Standing, agent: &Agent) -> Result<Vec<
         out.push(Bundle { audience: grant.audience.clone(), bundle, expires_at: record.claims().exp });
     }
     Ok(out)
+}
+
+// --------------------------------------------------------------------------
+// Presenting the person's grant at the paymaster
+// --------------------------------------------------------------------------
+
+/// How long the access cert of one presentation lasts. It is made for one
+/// call and thrown away.
+const PRESENTATION_ACCESS_MINUTES: i64 = 10;
+const PRESENTATION_ASSERTION_MINUTES: i64 = 5;
+
+/// The person's grant at the paymaster, presented by the manager: the four
+/// objects `access_cert~assertion~grant~config_cert` (agreement-v1, "The
+/// grant"), the assertion addressed to the paymaster's origin.
+///
+/// The access cert is over a key made for this one presentation, issued here
+/// by the identity provider key, as the manager's two device certs are: this
+/// server is the manager's own issuer, so nothing is minted over the network.
+pub fn paymaster_presentation(st: &AppState, grant: &Grant) -> Result<String, AppError> {
+    let (grant_jws, cert_jws) = grant.pair.split_once('~').ok_or_else(|| AppError::Internal("stored grant is not a pair".into()))?;
+    let access_key = KeyPair::generate();
+    let access_cert = AccessCert::create(
+        st.config.manager_domain(),
+        &st.config.manager_identity,
+        Holder::new(MANAGER_HOLDER).map_err(|e| internal("manager holder", e))?,
+        &access_key.public_key(),
+        chrono::Duration::minutes(PRESENTATION_ACCESS_MINUTES),
+        &st.keypair,
+        None,
+    )
+    .map_err(|e| internal("access cert", e))?;
+    let assertion = Assertion::create(&grant.audience, chrono::Duration::minutes(PRESENTATION_ASSERTION_MINUTES), &access_key)
+        .map_err(|e| internal("assertion", e))?;
+    Ok(AccessPresentation {
+        access_cert,
+        assertion,
+        warrant: Warrant::parse(grant_jws).map_err(|e| internal("stored grant", e))?,
+        config_cert: DeviceCert::parse(cert_jws).map_err(|e| internal("stored config cert", e))?,
+    }
+    .encode())
 }
 
 // --------------------------------------------------------------------------

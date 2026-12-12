@@ -19,7 +19,8 @@ use crate::config::{Config, ManagerKeys};
 use crate::error::{ApiError, AppError};
 use crate::handles::{is_personal_mail_domain, normalize_handle};
 use crate::indexer::{HttpIndexer, Indexer};
-use crate::manager::{HttpPaymaster, Paymaster};
+use crate::mail::{LogMailer, Mailer, ResendMailer};
+use crate::paymaster::{AccountStatus, HttpPaymaster, Paymaster};
 use crate::screens::{self, Screen};
 use crate::store::{HandleOutcome, Session, Store};
 use crate::verify::{DnssecVerifier, PresentationVerifier};
@@ -35,6 +36,10 @@ pub const HANDLE_CHECKS_PER_MINUTE: u32 = 60;
 const HOME_SIGNED_IN: &str = "/overview";
 const WELCOME_HANDLE: &str = "/welcome/handle";
 
+/// How long the paymaster's answer about an account is reused: long enough
+/// that one page, or an agent asking twice, makes one call.
+const STATUS_KEPT: Duration = Duration::from_secs(20);
+
 pub struct AppState {
     pub config: Config,
     pub store: Store,
@@ -47,8 +52,18 @@ pub struct AppState {
     pub indexer: Box<dyn Indexer>,
     /// The manager's two keys (`manager.rs`). Its certs are issued by `keypair`.
     pub manager_keys: ManagerKeys,
-    /// The paymaster's account of itself.
+    /// The paymaster: its account of itself, and the calls made with a
+    /// person's grant (`paymaster.rs`).
     pub paymaster: Box<dyn Paymaster>,
+    /// Sends what is in the outbox (`mail.rs`).
+    pub mailer: Box<dyn Mailer>,
+    /// Wakes the outbox's background task when there is new mail.
+    pub mail_wake: tokio::sync::Notify,
+    /// The time, for everything about money: budgets by calendar month,
+    /// when a request closes, the outbox. Tests move it.
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Account id → the paymaster's status for it, kept for a few seconds.
+    statuses: Mutex<HashMap<i64, (Instant, AccountStatus)>>,
     /// For the calls to the broker (the request for a person's grants).
     pub http: reqwest::Client,
     /// Session id → (start of the current minute, checks made in it).
@@ -74,7 +89,11 @@ impl AppState {
         let verifier = Box::new(DnssecVerifier { broker_domain: config.broker_domain.clone() });
         let indexer = Box::new(HttpIndexer::new(&config.indexer)?);
         let paymaster = Box::new(HttpPaymaster::new(&config.paymaster, http_client()?));
-        Self::with_parts(store, config, keypair, manager_keys, verifier, indexer, paymaster)
+        let mailer: Box<dyn Mailer> = match &config.resend_key {
+            Some(key) => Box::new(ResendMailer::new(key, &config.mail_from, http_client()?)),
+            None => Box::new(LogMailer),
+        };
+        Ok(Self::with_parts(store, config, keypair, manager_keys, verifier, indexer, paymaster)?.with_mailer(mailer))
     }
 
     /// As [`AppState::new`], with the given presentation verifier, indexer
@@ -98,10 +117,56 @@ impl AppState {
             indexer,
             manager_keys,
             paymaster,
+            mailer: Box::new(LogMailer),
+            mail_wake: tokio::sync::Notify::new(),
+            clock: Arc::new(|| chrono::Utc::now().timestamp()),
+            statuses: Mutex::new(HashMap::new()),
             http: http_client()?,
             handle_checks: Mutex::new(HashMap::new()),
             api_calls: Mutex::new(HashMap::new()),
         })
+    }
+
+    /// With this sender for the outbox (tests: one that keeps what it is given).
+    pub fn with_mailer(mut self, mailer: Box<dyn Mailer>) -> Self {
+        self.mailer = mailer;
+        self
+    }
+
+    /// With this clock (tests of months and of expiry).
+    pub fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Now, in seconds, on the app's clock.
+    pub fn now(&self) -> i64 {
+        (self.clock)()
+    }
+
+    /// The paymaster's status for an account, if it was read in the last few seconds.
+    pub(crate) fn status_kept(&self, account_id: i64) -> Option<AccountStatus> {
+        let kept = self.statuses.lock().unwrap();
+        kept.get(&account_id).filter(|(at, _)| at.elapsed() < STATUS_KEPT).map(|(_, status)| status.clone())
+    }
+
+    pub(crate) fn keep_status(&self, account_id: i64, status: &AccountStatus) {
+        let mut kept = self.statuses.lock().unwrap();
+        if kept.len() > 10_000 {
+            kept.retain(|_, (at, _)| at.elapsed() < STATUS_KEPT);
+        }
+        kept.insert(account_id, (Instant::now(), status.clone()));
+    }
+
+    /// Forget the status kept for an account: something that changes it has
+    /// just happened (a commit, a setup, a new ceiling).
+    pub fn forget_status(&self, account_id: i64) {
+        self.statuses.lock().unwrap().remove(&account_id);
+    }
+
+    /// Forget every status kept (tests that change the paymaster under the app).
+    pub fn forget_statuses(&self) {
+        self.statuses.lock().unwrap().clear();
     }
 
     /// Count one call of the agent-facing API against `who` (a caller and a
@@ -316,13 +381,13 @@ pub async fn overview(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
         Err(away) => return away,
     };
     let screen = screens::by_route("/overview");
-    html(st.views.page(
-        "design/new-account.html",
-        screen.title,
-        screen_nav(screen, Some(&session)),
-        &st.config.origin,
-        Map::new(),
-    ))
+    // What waits for the person's answer: their agents' open requests.
+    let mut vars = Map::new();
+    match crate::requests::open_cards(&st, session.account.id) {
+        Ok(cards) => vars.insert("requests".into(), json!(cards)),
+        Err(e) => return e.into_response(),
+    };
+    html(st.views.page("design/new-account.html", screen.title, screen_nav(screen, Some(&session)), &st.config.origin, vars))
 }
 
 // --------------------------------------------------------------------------
@@ -584,6 +649,12 @@ pub async fn settings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
         Ok(allowed) => vars.insert("allowed".into(), allowed),
         Err(e) => return e.into_response(),
     };
+    // "Paymaster": the person's account there, as the paymaster reports it.
+    match crate::pay_pages::card_vars(&st, &session).await {
+        Ok(pay) => vars.insert("pay".into(), pay),
+        Err(e) => return e.into_response(),
+    };
+    vars.insert("updated".into(), json!(false));
     render_screen(&st, screens::by_route("/settings"), Some(&session), vars)
 }
 

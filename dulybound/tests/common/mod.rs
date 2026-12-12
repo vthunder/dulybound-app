@@ -4,16 +4,22 @@
 #![allow(dead_code)]
 
 pub mod record;
+pub mod world;
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use browserid_core::device::AccessPresentation;
 use browserid_core::keys::KeyPair;
 use dulybound::config::{Config, ManagerKeys};
-use dulybound::manager::{ListingFuture, Paymaster, PaymasterListing};
+use dulybound::mail::{Mail, MailFuture, Mailer};
+use dulybound::paymaster::{AccountStatus, Ceiling, ListingFuture, Money, PayError, PayFuture, Paymaster, PaymasterListing, Setup};
 use dulybound::store::Store;
 use dulybound::verify::{PresentationVerifier, Verified, VerifyFuture};
 use dulybound::{build_router, AppState, Shared};
@@ -30,20 +36,215 @@ pub const RECORD_AUDIENCE: &str = "sbo+raw://record.test/";
 pub const RELAY_AUDIENCE: &str = "https://relay.test";
 pub const PAYMASTER: &str = "https://pay.test";
 pub const PAYMASTER_IDENTITY: &str = "paymaster@pay.test";
+/// The name the fake paymaster lists itself under.
+pub const PAYMASTER_NAME: &str = "Paymaster";
 
-/// Stands in for the paymaster's `/.well-known/paymaster`. It can be taken down.
+/// One person's account at the fake paymaster.
+#[derive(Clone, Default)]
+pub struct PayAccountState {
+    pub used: u64,
+    /// When the first commit of the window was made.
+    pub first_at: Option<i64>,
+    /// Committed agreements and what each took.
+    pub committed: HashMap<String, u64>,
+}
+
+#[derive(Default)]
+pub struct PaymasterState {
+    /// The identity provider's key: presentations are verified with it.
+    pub idp_key: Option<browserid_core::PublicKey>,
+    pub accounts: HashMap<String, PayAccountState>,
+    /// People who cannot pay / cannot be paid (everyone else can).
+    pub cannot_pay: HashSet<String>,
+    pub cannot_be_paid: HashSet<String>,
+    /// The refusal the next commits get, whatever they ask: `(status, error)`.
+    pub refuse: Option<(u16, String)>,
+    /// (grantor, agreement, terms) of every commit asked for with a good presentation.
+    pub commits_asked: Vec<(String, String, Value)>,
+    pub status_calls: usize,
+    pub setups: usize,
+}
+
+/// Stands in for the paymaster: `/.well-known/paymaster` and the three
+/// manager calls of agreement-v1, in its shapes. It verifies the four-object
+/// presentation for its own origin, reads the ceiling from the `pay:commit`
+/// grant presented, counts what is committed against it, and commits an
+/// agreement once. It can be taken down.
 #[derive(Clone, Default)]
 pub struct FakePaymaster {
-    pub down: Arc<std::sync::atomic::AtomicBool>,
+    pub down: Arc<AtomicBool>,
+    pub state: Arc<Mutex<PaymasterState>>,
+}
+
+fn refused<T>(status: u16, error: &str) -> Result<T, PayError> {
+    Err(PayError::Refused { status, error: error.to_string(), detail: format!("the fake paymaster: {error}") })
+}
+
+/// The cap of the `pay:commit` scope inside a grant, in cents.
+fn cap_of(warrant_jws: &str) -> Option<u64> {
+    let payload = warrant_jws.split('.').nth(1)?;
+    let claims: Value = serde_json::from_slice(&B64.decode(payload).ok()?).ok()?;
+    fn find(v: &Value) -> Option<u64> {
+        match v {
+            Value::Object(o) if o.get("scope").and_then(Value::as_str) == Some("pay:commit") => {
+                dulybound::limits::parse_money(o.get("cap")?.get("amount")?.as_str()?)
+            }
+            Value::Object(o) => o.values().find_map(find),
+            Value::Array(l) => l.iter().find_map(find),
+            _ => None,
+        }
+    }
+    find(&claims)
+}
+
+impl FakePaymaster {
+    /// Who presents, and the ceiling their grant carries.
+    fn caller(&self, presentation: &str) -> Result<(String, u64), PayError> {
+        if self.down.load(Ordering::SeqCst) {
+            return Err(PayError::Unreachable("the fake paymaster is down".into()));
+        }
+        let key = self.state.lock().unwrap().idp_key.clone().expect("the fake paymaster knows the identity provider's key");
+        let parsed = match AccessPresentation::parse(presentation) {
+            Ok(p) => p,
+            Err(_) => return refused(401, "verification_failed"),
+        };
+        let verified = match parsed.verify(PAYMASTER, |_iss| Ok(key.clone())) {
+            Ok(v) => v,
+            Err(_) => return refused(401, "verification_failed"),
+        };
+        if verified.grantee != MANAGER {
+            return refused(401, "verification_failed");
+        }
+        match cap_of(&parsed.warrant.encoded()) {
+            Some(cap) => Ok((verified.email, cap)),
+            None => refused(403, "no_grant"),
+        }
+    }
+
+    pub fn set(&self, grantor: &str, can_pay: bool, can_be_paid: bool) {
+        let mut guard = self.state.lock().unwrap();
+        let st = &mut *guard;
+        for (set, can) in [(&mut st.cannot_pay, can_pay), (&mut st.cannot_be_paid, can_be_paid)] {
+            match can {
+                true => set.remove(grantor),
+                false => set.insert(grantor.to_string()),
+            };
+        }
+    }
+
+    /// Refuse every commit with this code (`None`: as it normally would).
+    pub fn refuse(&self, refusal: Option<(u16, &str)>) {
+        self.state.lock().unwrap().refuse = refusal.map(|(s, e)| (s, e.to_string()));
+    }
+
+    pub fn used(&self, grantor: &str) -> u64 {
+        self.state.lock().unwrap().accounts.get(grantor).map(|a| a.used).unwrap_or(0)
+    }
+
+    pub fn commits_asked(&self) -> usize {
+        self.state.lock().unwrap().commits_asked.len()
+    }
 }
 
 impl Paymaster for FakePaymaster {
     fn listing(&self) -> ListingFuture<'_> {
         Box::pin(async move {
-            match self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            match self.down.load(Ordering::SeqCst) {
                 true => Err("the fake paymaster is down".to_string()),
-                false => Ok(PaymasterListing { identity: PAYMASTER_IDENTITY.into(), origin: PAYMASTER.into() }),
+                false => Ok(PaymasterListing {
+                    identity: PAYMASTER_IDENTITY.into(),
+                    origin: PAYMASTER.into(),
+                    listed_name: Some(PAYMASTER_NAME.into()),
+                    fee: Some(100),
+                    currencies: vec!["USD".into()],
+                }),
             }
+        })
+    }
+
+    fn setup<'a>(&'a self, presentation: &'a str) -> PayFuture<'a, Setup> {
+        Box::pin(async move {
+            self.caller(presentation)?;
+            let mut st = self.state.lock().unwrap();
+            st.setups += 1;
+            Ok(Setup { setup_url: format!("{PAYMASTER}/setup/one-time-{}", st.setups), expires_in: 600 })
+        })
+    }
+
+    fn status<'a>(&'a self, presentation: &'a str) -> PayFuture<'a, AccountStatus> {
+        Box::pin(async move {
+            let (grantor, cap) = self.caller(presentation)?;
+            let mut st = self.state.lock().unwrap();
+            st.status_calls += 1;
+            let account = st.accounts.get(&grantor).cloned().unwrap_or_default();
+            Ok(AccountStatus {
+                can_pay: !st.cannot_pay.contains(&grantor),
+                can_be_paid: !st.cannot_be_paid.contains(&grantor),
+                ceiling: Some(Ceiling {
+                    amount: cap,
+                    currency: "USD".into(),
+                    window: Some("P1M".into()),
+                    used: account.used,
+                    resets_at: account.first_at.map(|t| t + 30 * 24 * 60 * 60),
+                }),
+            })
+        })
+    }
+
+    fn commit<'a>(&'a self, presentation: &'a str, agreement: &'a str, terms: &'a Value) -> PayFuture<'a, ()> {
+        Box::pin(async move {
+            let (grantor, cap) = self.caller(presentation)?;
+            let mut st = self.state.lock().unwrap();
+            st.commits_asked.push((grantor.clone(), agreement.to_string(), terms.clone()));
+            if let Some((status, error)) = st.refuse.clone() {
+                return refused(status, &error);
+            }
+            let Ok(money) = Money::from_terms(&terms["money"]) else {
+                return refused(400, "bad_request");
+            };
+            if !terms["rest_hash"].is_string() {
+                return refused(400, "bad_request");
+            }
+            if st.cannot_pay.contains(&grantor) {
+                return refused(402, "payment_failed");
+            }
+            let account = st.accounts.entry(grantor).or_default();
+            // Committed already: the same answer, and nothing taken twice.
+            if account.committed.contains_key(agreement) {
+                return Ok(());
+            }
+            if account.used + money.total() > cap {
+                return refused(403, "over_ceiling");
+            }
+            account.used += money.total();
+            account.first_at.get_or_insert(chrono::Utc::now().timestamp());
+            account.committed.insert(agreement.to_string(), money.total());
+            Ok(())
+        })
+    }
+
+    fn agreement<'a>(&'a self, _id: &'a str) -> PayFuture<'a, Value> {
+        Box::pin(async move { refused(404, "not_found") })
+    }
+}
+
+/// Keeps what it is asked to send. It can be made to fail.
+#[derive(Clone, Default)]
+pub struct CapturingMailer {
+    pub sent: Arc<Mutex<Vec<Mail>>>,
+    pub failing: Arc<AtomicBool>,
+    pub tries: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Mailer for CapturingMailer {
+    fn send<'a>(&'a self, mail: &'a Mail) -> MailFuture<'a> {
+        Box::pin(async move {
+            self.tries.fetch_add(1, Ordering::SeqCst);
+            if self.failing.load(Ordering::SeqCst) {
+                return Err("the capturing mailer was told to fail".to_string());
+            }
+            self.sent.lock().unwrap().push(mail.clone());
+            Ok(())
         })
     }
 }
@@ -79,6 +280,21 @@ pub struct App {
     /// The record the app reads: a test may change it, or take it down.
     pub indexer: record::FakeIndexer,
     pub paymaster: FakePaymaster,
+    pub mailer: CapturingMailer,
+    /// Seconds added to the real time on the app's clock.
+    pub clock_offset: Arc<AtomicI64>,
+}
+
+impl App {
+    /// Move the app's clock on by `secs`.
+    pub fn advance(&self, secs: i64) {
+        self.clock_offset.fetch_add(secs, Ordering::SeqCst);
+    }
+
+    /// Set the app's clock to `at` (seconds).
+    pub fn set_time(&self, at: i64) {
+        self.clock_offset.store(at - chrono::Utc::now().timestamp(), Ordering::SeqCst);
+    }
 }
 
 pub fn config(dev: bool) -> Config {
@@ -96,6 +312,8 @@ pub fn config(dev: bool) -> Config {
         record_audience: RECORD_AUDIENCE.into(),
         relay_audience: RELAY_AUDIENCE.into(),
         paymaster: PAYMASTER.into(),
+        resend_key: None,
+        mail_from: "Dulybound <requests@dulybound.test>".into(),
         dev,
     }
 }
@@ -127,19 +345,26 @@ pub fn app_with_config(config: Config, store: Store, canned: record::Canned) -> 
             900,
         )
         .unwrap();
+    let keypair = KeyPair::generate();
+    paymaster.state.lock().unwrap().idp_key = Some(keypair.public_key());
+    let mailer = CapturingMailer::default();
+    let clock_offset = Arc::new(AtomicI64::new(0));
+    let offset = clock_offset.clone();
     let state: Shared = Arc::new(
         AppState::with_parts(
             store,
             config,
-            KeyPair::generate(),
+            keypair,
             ManagerKeys::generate(),
             Box::new(StubVerifier),
             Box::new(indexer.clone()),
             Box::new(paymaster.clone()),
         )
-        .unwrap(),
+        .unwrap()
+        .with_mailer(Box::new(mailer.clone()))
+        .with_clock(Arc::new(move || chrono::Utc::now().timestamp() + offset.load(Ordering::SeqCst))),
     );
-    App { router: build_router(state.clone()), state, indexer, paymaster }
+    App { router: build_router(state.clone()), state, indexer, paymaster, mailer, clock_offset }
 }
 
 pub struct Reply {

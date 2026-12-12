@@ -42,6 +42,11 @@ pub struct Config {
     /// The paymaster's origin. Its `/.well-known/paymaster` document names
     /// it, and its origin is the audience of the grant that carries the ceiling.
     pub paymaster: String,
+    /// Resend API key for outgoing mail. Without one, mail is written to the
+    /// log and not sent.
+    pub resend_key: Option<String>,
+    /// The `From` of outgoing mail.
+    pub mail_from: String,
     /// Dev mode: templates, static files and sample data are read from the
     /// source tree on every request instead of from the copies in the binary,
     /// and the session cookie is not marked Secure (plain http on localhost).
@@ -74,6 +79,8 @@ impl Config {
             record_audience: env_or("DULYBOUND_RECORD_AUDIENCE", "sbo+raw://avail:turing:506/"),
             relay_audience: env_or("DULYBOUND_RELAY_AUDIENCE", "https://relay.dsp.fyi").trim_end_matches('/').to_string(),
             paymaster: env_or("DULYBOUND_PAYMASTER", "https://pay.dsp.fyi").trim_end_matches('/').to_string(),
+            resend_key: std::env::var("DULYBOUND_RESEND_KEY").ok().filter(|k| !k.trim().is_empty()),
+            mail_from: env_or("DULYBOUND_MAIL_FROM", format!("Dulybound <requests@{}>", host_of_origin(&origin))),
             origin,
             handle_domain: env_or("DULYBOUND_HANDLE_DOMAIN", "users.dulybound.org").to_lowercase(),
             broker_domain: env_or("DULYBOUND_BROKER_DOMAIN", "browserid.me"),
@@ -266,6 +273,8 @@ mod tests {
             record_audience: "sbo+raw://record.test/".into(),
             relay_audience: "https://relay.test".into(),
             paymaster: "https://pay.test".into(),
+            resend_key: None,
+            mail_from: "Dulybound <requests@dulybound.test>".into(),
             dev: false,
         }
     }

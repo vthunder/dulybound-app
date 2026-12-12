@@ -5,6 +5,20 @@
 
 <h1 class="h1">Overview</h1>
 
+{# Real: the person's open requests (requests.rs, open_cards), as the canvas's Overview draws
+   "Needs your attention". Absent on the gallery's copy of this screen. #}
+{% if requests is defined and requests %}
+<section class="stack-s">
+<div class="row between"><h2 class="h2">Needs your attention</h2><span class="stamp">{{ requests|length }} open</span></div>
+{% for q in requests %}
+<a class="card raise stack-s" href="{{ q.href }}" style="text-decoration: none; color: inherit">
+<div class="row between"><span class="b">{{ q.title }}</span><span class="stamp">Needs your answer</span></div>
+<p class="sm">With {{ q.other }}{% if q.job %}: {{ q.job }}{% endif %}. <span class="id">{{ q.price }}</span>, <span class="id">{{ q.total }}</span> in all. {{ q.agent }} waits until <span class="id">{{ q.closes }}</span>.</p>
+</a>
+{% endfor %}
+</section>
+{% endif %}
+
 <section class="halftone" style="border: 3px solid #141214; padding: 40px 16px; display: flex; justify-content: center">
 <div class="card stack" style="max-width: 520px; box-shadow: 4px 4px 0 #141214">
 <h2 class="loud" style="color: #cf4127">A clean record</h2>

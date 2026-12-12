@@ -1,5 +1,6 @@
 //! SQLite store: accounts, sessions, deal numbers, and what the manager
-//! keeps: grants, agents, connect links and the history of changes.
+//! keeps: grants, agents, connect links, the history of changes, requests to
+//! the person, the ledger of committed deals, and the mail outbox.
 //!
 //! An account is keyed by the person's verified private address (the one
 //! their own identity provider confirmed at sign-in). A handle, once chosen,
@@ -164,6 +165,110 @@ pub struct NewAgent<'a> {
     pub holder: &'a str,
 }
 
+/// A request to the person about a deal over a limit or the ceiling.
+#[derive(Debug, Clone)]
+pub struct Request {
+    pub id: i64,
+    pub account_id: i64,
+    pub agent_id: i64,
+    /// `over_limit`, `over_budget` or `over_ceiling`.
+    pub kind: String,
+    /// `check` or `commit`.
+    pub origin: String,
+    pub agreement_id: Option<String>,
+    /// `{ money, rest_hash }` as the agent sent them, for a request made at commit.
+    pub terms: Option<serde_json::Value>,
+    /// The summary shown: `{ title, due, money: { … cents } }`.
+    pub deal: serde_json::Value,
+    pub counterparty: String,
+    pub currency: String,
+    pub price: u64,
+    pub total: u64,
+    /// `open`, `allowed`, `declined` or `expired`.
+    pub state: String,
+    /// `once`, `raise` or `ceiling`.
+    pub answer: Option<String>,
+    pub raising: bool,
+    pub result: Option<serde_json::Value>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub answered_at: Option<i64>,
+    pub used_at: Option<i64>,
+}
+
+pub const REQUEST_OPEN: &str = "open";
+pub const REQUEST_ALLOWED: &str = "allowed";
+pub const REQUEST_DECLINED: &str = "declined";
+pub const REQUEST_EXPIRED: &str = "expired";
+
+/// What a new request is made from.
+pub struct NewRequest<'a> {
+    pub account_id: i64,
+    pub agent_id: i64,
+    pub kind: &'a str,
+    pub origin: &'a str,
+    pub agreement_id: Option<&'a str>,
+    pub terms: Option<&'a serde_json::Value>,
+    pub deal: &'a serde_json::Value,
+    pub counterparty: &'a str,
+    pub currency: &'a str,
+    pub price: u64,
+    pub total: u64,
+    pub now: i64,
+    pub ttl_secs: i64,
+}
+
+/// One committed deal in Dulybound's ledger.
+#[derive(Debug, Clone)]
+pub struct Commitment {
+    pub id: i64,
+    pub account_id: i64,
+    pub agent_id: i64,
+    pub agreement_id: String,
+    pub counterparty: String,
+    pub currency: String,
+    pub price: u64,
+    pub paymaster_fee: u64,
+    pub adjudicator_fee: u64,
+    pub contribution: u64,
+    pub total: u64,
+    pub request_id: Option<i64>,
+    pub at: i64,
+}
+
+/// A row of the ledger about to be written.
+pub struct NewCommitment<'a> {
+    pub account_id: i64,
+    pub agent_id: i64,
+    pub agreement_id: &'a str,
+    pub counterparty: &'a str,
+    pub currency: &'a str,
+    pub price: u64,
+    pub paymaster_fee: u64,
+    pub adjudicator_fee: u64,
+    pub contribution: u64,
+    pub total: u64,
+    pub request_id: Option<i64>,
+    pub at: i64,
+}
+
+/// A message in the outbox.
+#[derive(Debug, Clone)]
+pub struct OutboxRow {
+    pub id: i64,
+    pub account_id: i64,
+    pub request_id: Option<i64>,
+    pub to_address: String,
+    pub subject: String,
+    pub text: String,
+    pub html: String,
+    pub created_at: i64,
+    pub attempts: i64,
+    pub next_try_at: i64,
+    pub sent_at: Option<i64>,
+    pub last_error: Option<String>,
+}
+
 /// What became of a request to take a handle.
 #[derive(Debug, PartialEq, Eq)]
 pub enum HandleOutcome {
@@ -279,6 +384,80 @@ const SCHEMA: &str = r#"
         at          INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_history_agent ON history(agent_id);
+    -- A request to the person: one of their agents wants a deal that is over
+    -- a limit of its own (`over_limit`: largest single deal; `over_budget`)
+    -- or over the person's ceiling at the paymaster (`over_ceiling`).
+    -- `origin`: 'check' (asked before the agent signed: there is no
+    -- agreement yet) or 'commit' (asked when the agent tried to commit: the
+    -- agreement and the terms' money part are kept, and allowing commits).
+    -- `deal` is the summary shown (JSON); amounts are cents.
+    -- `state`: open | allowed | declined | expired. `answer`: once | raise |
+    -- ceiling. `raising`: the person chose to raise the ceiling and the
+    -- request waits for that trip. `result`: what committing came to (JSON).
+    -- `used_at`: when the deal it allowed was committed.
+    CREATE TABLE IF NOT EXISTS requests (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id    INTEGER NOT NULL REFERENCES accounts(id),
+        agent_id      INTEGER NOT NULL REFERENCES agents(id),
+        kind          TEXT NOT NULL,
+        origin        TEXT NOT NULL,
+        agreement_id  TEXT,
+        terms         TEXT,
+        deal          TEXT NOT NULL,
+        counterparty  TEXT NOT NULL,
+        currency      TEXT NOT NULL,
+        price         INTEGER NOT NULL,
+        total         INTEGER NOT NULL,
+        state         TEXT NOT NULL DEFAULT 'open',
+        answer        TEXT,
+        raising       INTEGER NOT NULL DEFAULT 0,
+        result        TEXT,
+        created_at    INTEGER NOT NULL,
+        expires_at    INTEGER NOT NULL,
+        answered_at   INTEGER,
+        used_at       INTEGER
+    );
+    CREATE INDEX IF NOT EXISTS idx_requests_account ON requests(account_id, state);
+    CREATE INDEX IF NOT EXISTS idx_requests_agent ON requests(agent_id, state);
+    -- Dulybound's own ledger of what each agent has committed: one row per
+    -- deal the paymaster took money for. An agent's budget is counted from
+    -- it, by calendar month (UTC) of `at`. Amounts are cents; `total` is
+    -- everything the hiring side committed (price, the paymaster's fee, the
+    -- adjudicator's fee, the contribution).
+    CREATE TABLE IF NOT EXISTS commitments (
+        id               INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id       INTEGER NOT NULL REFERENCES accounts(id),
+        agent_id         INTEGER NOT NULL REFERENCES agents(id),
+        agreement_id     TEXT NOT NULL,
+        counterparty     TEXT NOT NULL,
+        currency         TEXT NOT NULL,
+        price            INTEGER NOT NULL,
+        paymaster_fee    INTEGER NOT NULL,
+        adjudicator_fee  INTEGER NOT NULL,
+        contribution     INTEGER NOT NULL,
+        total            INTEGER NOT NULL,
+        request_id       INTEGER REFERENCES requests(id),
+        at               INTEGER NOT NULL,
+        UNIQUE (agent_id, agreement_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_commitments_agent ON commitments(agent_id, at);
+    -- Mail waiting to go out, and what went. A row is sent by the background
+    -- task (`mail.rs`); one that fails is tried again later. `to_address` is
+    -- the person's private sign-in address.
+    CREATE TABLE IF NOT EXISTS outbox (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        account_id   INTEGER NOT NULL REFERENCES accounts(id),
+        request_id   INTEGER REFERENCES requests(id),
+        to_address   TEXT NOT NULL,
+        subject      TEXT NOT NULL,
+        text         TEXT NOT NULL,
+        html         TEXT NOT NULL,
+        created_at   INTEGER NOT NULL,
+        attempts     INTEGER NOT NULL DEFAULT 0,
+        next_try_at  INTEGER NOT NULL,
+        sent_at      INTEGER,
+        last_error   TEXT
+    );
 "#;
 
 /// Changes to tables that may already exist (SQLite has no ADD COLUMN IF NOT
@@ -356,6 +535,34 @@ fn link_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectLink> {
         account_id: r.get(9)?,
         agent_id: r.get(10)?,
         closed_at: r.get(11)?,
+    })
+}
+
+const REQUEST_COLUMNS: &str = "id, account_id, agent_id, kind, origin, agreement_id, terms, deal, counterparty, currency, price, \
+                               total, state, answer, raising, result, created_at, expires_at, answered_at, used_at";
+
+fn request_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Request> {
+    Ok(Request {
+        id: r.get(0)?,
+        account_id: r.get(1)?,
+        agent_id: r.get(2)?,
+        kind: r.get(3)?,
+        origin: r.get(4)?,
+        agreement_id: r.get(5)?,
+        terms: r.get::<_, Option<String>>(6)?.map(json_column),
+        deal: json_column(r.get(7)?),
+        counterparty: r.get(8)?,
+        currency: r.get(9)?,
+        price: r.get::<_, i64>(10)? as u64,
+        total: r.get::<_, i64>(11)? as u64,
+        state: r.get(12)?,
+        answer: r.get(13)?,
+        raising: r.get::<_, i64>(14)? != 0,
+        result: r.get::<_, Option<String>>(15)?.map(json_column),
+        created_at: r.get(16)?,
+        expires_at: r.get(17)?,
+        answered_at: r.get(18)?,
+        used_at: r.get(19)?,
     })
 }
 
@@ -796,6 +1003,306 @@ impl Store {
             Ok(HistoryRow { agent_id: r.get(0)?, what: r.get(1)?, detail: r.get(2)?, by: r.get(3)?, at: r.get(4)? })
         })?;
         rows.collect()
+    }
+
+    // ------------------------------------------------------------------
+    // Requests to the person
+    // ------------------------------------------------------------------
+
+    pub fn create_request(&self, new: &NewRequest<'_>) -> rusqlite::Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO requests (account_id, agent_id, kind, origin, agreement_id, terms, deal, counterparty, currency,
+                                   price, total, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                new.account_id,
+                new.agent_id,
+                new.kind,
+                new.origin,
+                new.agreement_id,
+                new.terms.map(|t| t.to_string()),
+                new.deal.to_string(),
+                new.counterparty,
+                new.currency,
+                new.price as i64,
+                new.total as i64,
+                new.now,
+                new.now + new.ttl_secs
+            ],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// A request. One still open past its expiry is closed as `expired`
+    /// first (as of `now`), so a reader never sees a stale open one.
+    pub fn request(&self, id: i64, now: i64) -> rusqlite::Result<Option<Request>> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE requests SET state = 'expired', answered_at = expires_at WHERE id = ?1 AND state = 'open' AND expires_at <= ?2",
+            params![id, now],
+        )?;
+        conn.query_row(&format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE id = ?1"), params![id], request_from_row).optional()
+    }
+
+    /// An account's open requests, oldest first (expired ones closed first).
+    pub fn open_requests(&self, account_id: i64, now: i64) -> rusqlite::Result<Vec<Request>> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE requests SET state = 'expired', answered_at = expires_at WHERE account_id = ?1 AND state = 'open' AND expires_at <= ?2",
+            params![account_id, now],
+        )?;
+        let mut stmt =
+            conn.prepare(&format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE account_id = ?1 AND state = 'open' ORDER BY id"))?;
+        let rows = stmt.query_map(params![account_id], request_from_row)?;
+        rows.collect()
+    }
+
+    /// The open request an agent already has for the same deal: the same
+    /// agreement when there is one, else the same other side and amount
+    /// asked before signing.
+    pub fn open_request_for(
+        &self,
+        agent_id: i64,
+        agreement_id: Option<&str>,
+        counterparty: &str,
+        total: u64,
+        now: i64,
+    ) -> rusqlite::Result<Option<Request>> {
+        let conn = self.conn.lock().unwrap();
+        let sql = match agreement_id {
+            Some(_) => format!(
+                "SELECT {REQUEST_COLUMNS} FROM requests WHERE agent_id = ?1 AND state = 'open' AND expires_at > ?2
+                 AND agreement_id = ?3 AND counterparty = ?4 AND total = ?5 ORDER BY id DESC LIMIT 1"
+            ),
+            None => format!(
+                "SELECT {REQUEST_COLUMNS} FROM requests WHERE agent_id = ?1 AND state = 'open' AND expires_at > ?2
+                 AND agreement_id IS NULL AND ?3 IS NULL AND counterparty = ?4 AND total = ?5 ORDER BY id DESC LIMIT 1"
+            ),
+        };
+        conn.query_row(&sql, params![agent_id, now, agreement_id, counterparty, total as i64], request_from_row).optional()
+    }
+
+    /// The request that allows this deal, if the person allowed one and it
+    /// has not been used: for this agreement, or one allowed before signing
+    /// for the same other side and at least this much, answered since `since`.
+    pub fn allowed_request_for(
+        &self,
+        agent_id: i64,
+        agreement_id: Option<&str>,
+        counterparty: &str,
+        total: u64,
+        since: i64,
+    ) -> rusqlite::Result<Option<Request>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            &format!(
+                "SELECT {REQUEST_COLUMNS} FROM requests WHERE agent_id = ?1 AND state = 'allowed' AND used_at IS NULL
+                 AND counterparty = ?2 AND total >= ?3 AND answered_at >= ?4
+                 AND (agreement_id IS NULL OR agreement_id = ?5) ORDER BY id LIMIT 1"
+            ),
+            params![agent_id, counterparty, total as i64, since, agreement_id],
+            request_from_row,
+        )
+        .optional()
+    }
+
+    /// Answer an open request. False when it was not open any more.
+    pub fn answer_request(&self, id: i64, state: &str, answer: &str, result: Option<&serde_json::Value>, now: i64) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE requests SET state = ?1, answer = ?2, result = ?3, answered_at = ?4, raising = 0
+             WHERE id = ?5 AND state = 'open' AND expires_at > ?4",
+            params![state, answer, result.map(|r| r.to_string()), now, id],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// Note on an open request that the person went to raise the ceiling for it.
+    pub fn set_request_raising(&self, id: i64, raising: bool) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE requests SET raising = ?1 WHERE id = ?2 AND state = 'open'", params![raising, id])?;
+        Ok(())
+    }
+
+    /// An open request turns out to be about something else (the paymaster
+    /// refused for the ceiling a deal Dulybound thought was only over a limit).
+    pub fn set_request_kind(&self, id: i64, kind: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE requests SET kind = ?1 WHERE id = ?2 AND state = 'open'", params![kind, id])?;
+        Ok(())
+    }
+
+    /// Keep what committing came to, on a request already answered.
+    pub fn set_request_result(&self, id: i64, result: &serde_json::Value, used_at: Option<i64>) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE requests SET result = ?1, used_at = COALESCE(?2, used_at) WHERE id = ?3",
+            params![result.to_string(), used_at, id],
+        )?;
+        Ok(())
+    }
+
+    /// Move a request's expiry back (tests of expiry).
+    #[doc(hidden)]
+    pub fn age_request(&self, id: i64, secs: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE requests SET expires_at = expires_at - ?1 WHERE id = ?2", params![secs, id])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // The ledger of committed deals
+    // ------------------------------------------------------------------
+
+    /// Write a committed deal. False when this agent's row for the agreement
+    /// was already there (nothing is written twice).
+    pub fn add_commitment(&self, new: &NewCommitment<'_>) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "INSERT OR IGNORE INTO commitments (account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee,
+                                                adjudicator_fee, contribution, total, request_id, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                new.account_id,
+                new.agent_id,
+                new.agreement_id,
+                new.counterparty,
+                new.currency,
+                new.price as i64,
+                new.paymaster_fee as i64,
+                new.adjudicator_fee as i64,
+                new.contribution as i64,
+                new.total as i64,
+                new.request_id,
+                new.at
+            ],
+        )?;
+        Ok(n == 1)
+    }
+
+    pub fn commitment(&self, agent_id: i64, agreement_id: &str) -> rusqlite::Result<Option<Commitment>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT id, account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee, adjudicator_fee,
+                    contribution, total, request_id, at
+             FROM commitments WHERE agent_id = ?1 AND agreement_id = ?2",
+            params![agent_id, agreement_id],
+            |r| {
+                Ok(Commitment {
+                    id: r.get(0)?,
+                    account_id: r.get(1)?,
+                    agent_id: r.get(2)?,
+                    agreement_id: r.get(3)?,
+                    counterparty: r.get(4)?,
+                    currency: r.get(5)?,
+                    price: r.get::<_, i64>(6)? as u64,
+                    paymaster_fee: r.get::<_, i64>(7)? as u64,
+                    adjudicator_fee: r.get::<_, i64>(8)? as u64,
+                    contribution: r.get::<_, i64>(9)? as u64,
+                    total: r.get::<_, i64>(10)? as u64,
+                    request_id: r.get(11)?,
+                    at: r.get(12)?,
+                })
+            },
+        )
+        .optional()
+    }
+
+    /// What an agent committed from `from` up to (not including) `until`, in cents.
+    pub fn committed_between(&self, agent_id: i64, from: i64, until: i64) -> rusqlite::Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        let sum: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(total), 0) FROM commitments WHERE agent_id = ?1 AND at >= ?2 AND at < ?3",
+            params![agent_id, from, until],
+            |r| r.get(0),
+        )?;
+        Ok(sum as u64)
+    }
+
+    // ------------------------------------------------------------------
+    // The outbox
+    // ------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn enqueue_mail(
+        &self,
+        account_id: i64,
+        request_id: Option<i64>,
+        to: &str,
+        subject: &str,
+        text: &str,
+        html: &str,
+        now: i64,
+    ) -> rusqlite::Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO outbox (account_id, request_id, to_address, subject, text, html, created_at, next_try_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+            params![account_id, request_id, to, subject, text, html, now],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// Mail not yet sent whose turn has come, oldest first.
+    pub fn due_mail(&self, now: i64, limit: u32) -> rusqlite::Result<Vec<OutboxRow>> {
+        self.outbox_where("sent_at IS NULL AND next_try_at <= ?1 ORDER BY id LIMIT ?2", params![now, limit])
+    }
+
+    /// Every row of the outbox, oldest first (tests, and the operator).
+    pub fn outbox(&self) -> rusqlite::Result<Vec<OutboxRow>> {
+        self.outbox_where("1 = 1 ORDER BY id", params![])
+    }
+
+    fn outbox_where(&self, tail: &str, args: impl rusqlite::Params) -> rusqlite::Result<Vec<OutboxRow>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT id, account_id, request_id, to_address, subject, text, html, created_at, attempts, next_try_at, sent_at, last_error
+             FROM outbox WHERE {tail}"
+        ))?;
+        let rows = stmt.query_map(args, |r| {
+            Ok(OutboxRow {
+                id: r.get(0)?,
+                account_id: r.get(1)?,
+                request_id: r.get(2)?,
+                to_address: r.get(3)?,
+                subject: r.get(4)?,
+                text: r.get(5)?,
+                html: r.get(6)?,
+                created_at: r.get(7)?,
+                attempts: r.get(8)?,
+                next_try_at: r.get(9)?,
+                sent_at: r.get(10)?,
+                last_error: r.get(11)?,
+            })
+        })?;
+        rows.collect()
+    }
+
+    pub fn mail_sent(&self, id: i64, now: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE outbox SET sent_at = ?1, attempts = attempts + 1, last_error = NULL WHERE id = ?2", params![now, id])?;
+        Ok(())
+    }
+
+    /// A send failed: count it, and try again at `next_try_at`.
+    pub fn mail_failed(&self, id: i64, error: &str, next_try_at: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE outbox SET attempts = attempts + 1, last_error = ?1, next_try_at = ?2 WHERE id = ?3",
+            params![error, next_try_at, id],
+        )?;
+        Ok(())
+    }
+
+    /// Record a change at a given time (the money paths run on the app's clock).
+    pub fn add_history_at(&self, account_id: i64, agent_id: Option<i64>, what: &str, detail: &str, by: &str, at: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO history (account_id, agent_id, what, detail, by, at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![account_id, agent_id, what, detail, by, at],
+        )?;
+        Ok(())
     }
 
     // ------------------------------------------------------------------

@@ -58,8 +58,8 @@ fn has(body: &str, path: &str, texts: &[&str]) {
 
 /// An app whose deals have their numbers: Home has been read once. Of the
 /// seven deals on it the oldest proposal is the ruled one, so that is deal
-/// 0001, then: 0002 split, 0003 delivered, 0004 committed, 0005 signed,
-/// 0006 expired, 0007 proposed.
+/// 0001, then: 0002 ruled (a split), 0003 committed with the work delivered,
+/// 0004 committed, 0005 accepted, 0006 expired, 0007 proposed.
 async fn seen() -> App {
     let app = app(false);
     ok(&app, "/").await;
@@ -77,10 +77,13 @@ async fn home_shows_the_record() {
         "<span class=\"lbl\">Disputes ruled</span><span class=\"amt\">2</span>",
         // The feed: each deal at its latest step, newest first.
         "<a href=\"/deals/0007\">scribe proposed terms to carol+helper@example.org.</a> <span class=\"sm mut\">Not yet signed.</span>",
-        "<span class=\"stamp s-ruled\">Ruled · paid in full</span>",
-        "<a href=\"/rulings/0001\">scribe hired smith.</a> <span class=\"sm mut\">Gavel ruled for the working agent.</span>",
+        // Settled as ruled: the status is the record's, the ruling's outcome is beside it.
+        "<span class=\"stamp s-settled\">Settled</span>",
+        "<a href=\"/rulings/0001\">scribe hired smith.</a> <span class=\"sm mut\">Settled as Gavel ruled: paid in full.</span>",
         "DEAL 0001 · 8 Dec 12:05",
-        "<span class=\"stamp s-delivered\">Delivered</span>",
+        "<span class=\"stamp s-ruled\">Ruled</span>",
+        // Committed, with the work delivered: still Committed.
+        "<a href=\"/deals/0003\">scribe hired smith.</a> <span class=\"sm mut\">Work delivered. Waiting for scribe.</span>",
         // The best rated of the agents: smith (75), scribe (61), then the helper from elsewhere (58).
         "<a class=\"b\" href=\"/agents/bo/smith\">smith</a> <span class=\"sm mut\">run by @bo</span>",
         "<a class=\"b\" href=\"/agents/carol+helper@example.org\">carol+helper@example.org</a> <span class=\"sm mut\">run by carol@example.org</span>",
@@ -102,32 +105,38 @@ async fn the_feed_has_a_word_for_every_state_of_the_record() {
         // proposed
         "<span class=\"stamp \">Proposed</span><span class=\"id mut\">DEAL 0007 · 10:00</span>",
         // settled, outcome ruled
-        "<span class=\"stamp s-ruled\">Ruled · paid in full</span><span class=\"id mut\">DEAL 0001 · 8 DEC 12:05</span>",
+        "<span class=\"stamp s-settled\">Settled</span><span class=\"id mut\">DEAL 0001 · 8 DEC 12:05</span>",
+        "Settled as Gavel ruled: paid in full.",
         // ruled
-        "<span class=\"stamp s-ruled\">Ruled · split</span>",
+        "<span class=\"stamp s-ruled\">Ruled</span>",
         "Gavel split the payment between the two sides.",
         // expired
         "<span class=\"stamp t-off\">Expired</span>",
         "The offer ran out before it was signed.",
         // accepted
-        "<span class=\"stamp \">Signed</span>",
+        "<span class=\"stamp \">Accepted</span>",
         "<a href=\"/deals/0005\">solo@example.net hired scribe.</a> <span class=\"sm mut\">Terms signed. Payment not yet committed.</span>",
         // committed
         "<span class=\"stamp s-committed\">Committed</span>",
         "Terms signed. Payment committed.",
-        // committed, with the work delivered
-        "<span class=\"stamp s-delivered\">Delivered</span>",
+        // committed, with the work delivered: the delivery is in the sentence
         "Work delivered. Waiting for scribe.",
         // opened
-        "<span class=\"stamp s-disputed\">Disputed</span>",
+        "<span class=\"stamp s-disputed\">Opened</span>",
         "Disputed by solo@example.net. Gavel will rule.",
         // settled, outcome acknowledged
         "<span class=\"stamp s-settled\">Settled</span>",
         "Delivered and accepted.",
         // settled, outcome abandoned
-        "<span class=\"stamp t-off\">Abandoned</span>",
         "Nobody finished it. The paymaster closed it.",
     ]);
+    // The record's states by their own names, and no other status word: two
+    // committed deals (one delivered), three settled (acknowledged, ruled, abandoned).
+    assert_eq!(body.matches("<span class=\"stamp s-committed\">Committed</span>").count(), 2);
+    assert_eq!(body.matches("<span class=\"stamp s-settled\">Settled</span>").count(), 3);
+    for old in ["Signed<", "Delivered<", "Abandoned", "Ruled ·", "Disputed ·", "s-delivered"] {
+        assert!(!body.contains(old), "/feed still shows {old:?} as a status");
+    }
     // All ten, and no way further back.
     assert_eq!(body.matches("<div class=\"li stack-s\">").count(), 10);
     assert!(!body.contains("Show earlier"));
@@ -243,9 +252,9 @@ async fn a_deal_page_shows_only_what_the_record_makes_public() {
     has(&body, "/deals/0001", &[
         "<title>Deal 0001, public page · Dulybound</title>",
         "DEAL 0001 · PRIVATE DEAL",
-        "<span class=\"stamp s-ruled\">Ruled · paid in full</span>",
+        "<span class=\"stamp s-settled\">Settled</span>",
         "<h1 class=\"h1\">scribe hired smith</h1>",
-        "Terms were signed on 1 December. The work was delivered, then disputed. An adjudicator ruled on 8 December that smith be paid in full.",
+        "Terms were signed on 1 December. The work was delivered, then disputed. An adjudicator ruled on 8 December that smith be paid in full. The deal was settled as ruled on 8 December.",
         "<span class=\"stamp t-hiring\">Hiring</span></span>\n<p><a class=\"b\" href=\"/agents/ada/scribe\">scribe</a></p>\n<p class=\"sm mut\">Run by @ada</p>",
         "<span class=\"stamp t-working\">Working</span></span>\n<p><a class=\"b\" href=\"/agents/bo/smith\">smith</a></p>\n<p class=\"sm mut\">Run by @bo</p>",
         // Every entry, with the time the record gave it.
@@ -257,7 +266,7 @@ async fn a_deal_page_shows_only_what_the_record_makes_public() {
         "<p class=\"b\">Dispute opened</p><p class=\"sm mut\">Gavel took the case. The other side may answer until 4 Dec 13:10.</p>",
         "<p class=\"b\">Dispute answered</p><p class=\"sm mut\">smith answered the dispute.</p>",
         "<p class=\"b\">Ruled: paid in full</p><p class=\"sm mut\">Gavel ruled for the working agent. <a href=\"/rulings/0001\">See the ruling</a></p></div><span class=\"id mut\">8 DEC 12:00</span>",
-        "<p class=\"b\">Paid as ruled</p>",
+        "<p class=\"b\">Settled</p><p class=\"sm mut\">The paymaster paid out as the adjudicator ruled.</p>",
         // The canvas's own treatment of a private deal.
         "<h2 class=\"h2\">This is a private deal</h2>",
         "The price, the terms and the delivered work are private to the two sides.",
@@ -353,10 +362,11 @@ async fn adjudicators_shows_the_listings_and_their_cases() {
         "aria-label=\"1 paid in full, 1 split, 0 refunded\"",
         "<div style=\"width: 50%; background: #cf4127\"></div><div style=\"width: 50%; background: #141214\"></div><div style=\"width: 0%; background: #f4c531\"></div>",
         "<span class=\"sm mut\">2 in all</span>",
-        "<span class=\"stamp s-ruled\">Ruled · paid in full</span></span>\n<span class=\"grow\"><a href=\"/rulings/0001\">scribe hired smith</a></span>",
-        "<span class=\"stamp s-ruled\">Ruled · split</span></span>\n<span class=\"grow\"><a href=\"/rulings/0002\">carol+helper@example.org hired smith</a></span>",
+        // Each case by its record state: settled as ruled, ruled, opened.
+        "<span class=\"stamp s-settled\">Settled</span></span>\n<span class=\"grow\"><a href=\"/rulings/0001\">scribe hired smith</a></span>",
+        "<span class=\"stamp s-ruled\">Ruled</span></span>\n<span class=\"grow\"><a href=\"/rulings/0002\">carol+helper@example.org hired smith</a></span>",
         // An open case leads to its deal: there is no ruling yet.
-        "<span class=\"stamp s-disputed\">Disputed · open</span></span>\n<span class=\"grow\"><a href=\"/deals/0008\">solo@example.net hired smith</a></span>",
+        "<span class=\"stamp s-disputed\">Opened</span></span>\n<span class=\"grow\"><a href=\"/deals/0008\">solo@example.net hired smith</a></span>",
         "<span class=\"cell\" style=\"flex-basis: 150px\">Gavel</span>",
     ]);
     assert_eq!(body.matches("<section class=\"housecard stack\">").count(), 1);

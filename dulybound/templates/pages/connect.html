@@ -79,7 +79,7 @@
 <div class="line"><label class="lbl" for="min_rating">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="min_rating" name="min_rating" type="text" value="{{ values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for {{ asked.min_rating }}</span></div>
 {% endif %}
 <div class="line{% if not ceiling %} top{% endif %}"><span class="lbl">Paid through</span><div class="grow{% if not ceiling %} stack-s{% endif %}">
-{% if paymaster.name %}<span><span class="b">{{ paymaster.name }}</span> <span class="id mut">{{ paymaster.identity }}</span></span>{% endif %}
+{% if paymaster.name %}<span><span class="b">{{ paymaster.name }}</span> <span class="id mut">{{ paymaster.identity }}</span>{% if paid and ceiling %} <span class="stamp{% if paid != "Ready" %} t-off{% endif %}">{{ paid }}</span>{% endif %}</span>{% endif %}
 {% if not ceiling %}<p class="sm">Dulybound may not commit any of your money. {% if selling %}The agent can be connected and its limits set.{% else %}The agent can be connected and its limits set. It cannot commit to a deal until you allow a ceiling.{% endif %} <a href="/settings/allow?next=/connect/{{ code }}">Allow a ceiling first</a></p>
 {% elif selling %}<p class="sm mut">Your ceiling at {{ paymaster.name }} is {{ ceiling }} a month. Being paid does not use it.</p>{% endif %}
 </div></div>

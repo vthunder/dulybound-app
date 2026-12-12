@@ -3,6 +3,11 @@
 //! The binary (`src/main.rs`) is a thin wrapper; the router lives here so
 //! integration tests can boot the real app in-process.
 //!
+//! Stage 4 adds money (`money.rs`, `requests.rs`, `paymaster.rs`,
+//! `pay_pages.rs`, `mail.rs`): an agent asks before a deal and commits one,
+//! under its limits and the person's ceiling; a deal over either becomes a
+//! request the person answers; requests are mailed from an outbox.
+//!
 //! Stage 3: people sign in, have an account and a handle, this server is
 //! the identity provider for `handle@<handle domain>` and for their agents
 //! (`handle+name@…`), the public pages show the record, read through the
@@ -20,11 +25,16 @@ pub mod handles;
 pub mod idp;
 pub mod indexer;
 pub mod limits;
+pub mod mail;
 pub mod manager;
+pub mod money;
 pub mod my_agents;
+pub mod pay_pages;
+pub mod paymaster;
 pub mod proof;
 pub mod public;
 pub mod record;
+pub mod requests;
 pub mod routes;
 pub mod screens;
 pub mod store;
@@ -66,6 +76,14 @@ pub fn build_router(state: Shared) -> Router {
         .route("/api/connect", post(connect::api_connect))
         .route("/api/connect/poll", post(connect::api_poll))
         .route("/api/agents/credentials", post(connect::api_credentials))
+        // Money: asking before a deal, committing one, and what became of a
+        // request to the person.
+        .route("/api/agents/check", post(money::api_check))
+        .route("/api/commit", post(money::api_commit))
+        .route("/api/requests/poll", post(requests::api_poll))
+        // The person's answer to a request, and their account at the paymaster.
+        .route("/requests/:id/:answer", post(requests::answer))
+        .route("/settings/paymaster/setup", post(pay_pages::setup))
         // What a person allows Dulybound: the lead-in, and the trip to the wallet.
         .route("/settings/allow", get(connect::allow_page))
         .route("/api/grants/request", post(connect::api_grants_request))
@@ -91,6 +109,8 @@ pub fn build_router(state: Shared) -> Router {
             "/sign-in" => router.route(screen.route, get(routes::sign_in)),
             "/overview" => router.route(screen.route, get(routes::overview)),
             "/settings" => router.route(screen.route, get(routes::settings)),
+            "/settings/paymaster" => router.route(screen.route, get(pay_pages::paymaster_page)),
+            "/requests/:id" => router.route(screen.route, get(requests::request_page)),
             "/my/agents" => router.route(screen.route, get(my_agents::my_agents)),
             "/connect/:code" => router.route(screen.route, get(connect::connect)),
             // The public pages: the record, through the indexer.

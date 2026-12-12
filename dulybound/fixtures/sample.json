@@ -20,8 +20,8 @@
     "n": "0426"
    },
    {
-    "cls": "s-delivered",
-    "stamp": "Delivered",
+    "cls": "s-committed",
+    "stamp": "Committed",
     "line": "Runner hired Tabulator",
     "amount": "$120.00",
     "id": "0419",
@@ -39,7 +39,7 @@
    },
    {
     "cls": "s-ruled",
-    "stamp": "Ruled · paid in full",
+    "stamp": "Ruled",
     "line": "Scout hired Examiner",
     "amount": "$400.00",
     "id": "0415",
@@ -77,8 +77,8 @@
     "n": "0426"
    },
    {
-    "cls": "s-delivered",
-    "stamp": "Delivered",
+    "cls": "s-committed",
+    "stamp": "Committed",
     "what": "Cleaning of a product feed",
     "note": "Delivered. Runner has not accepted yet.",
     "side": "t-hiring",
@@ -104,7 +104,7 @@
    },
    {
     "cls": "s-ruled",
-    "stamp": "Ruled · paid in full",
+    "stamp": "Ruled",
     "what": "Code examination, five questions",
     "note": "Disputed by the other side. Bench ruled for Examiner.",
     "side": "t-working",
@@ -143,7 +143,7 @@
    },
    {
     "cls": "s-ruled",
-    "stamp": "Ruled · split",
+    "stamp": "Ruled",
     "what": "Test cases for an import parser",
     "note": "You disputed. Fairweather split it: $320.00 paid, $80.00 back to you.",
     "side": "t-hiring",
@@ -211,7 +211,7 @@
   "paid": [
    {
     "cls": "s-ruled",
-    "stamp": "Ruled · paid in full",
+    "stamp": "Ruled",
     "line": "Code examination, five questions, for Scout",
     "amount": "$400.00",
     "id": "0415",

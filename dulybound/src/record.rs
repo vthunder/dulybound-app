@@ -241,51 +241,98 @@ impl Services {
 // Status
 // --------------------------------------------------------------------------
 
-/// Where a deal stands, in the canvas's terms (the Statuses board). The
-/// record's states (`proposed, expired, accepted, committed, disputed,
-/// opened, ruled, settled`) map onto it as [`stage`] says.
+/// Where a deal stands: the record's own states (`proposed, expired,
+/// accepted, committed, disputed, opened, ruled, settled`), one for one.
+/// Nothing is inferred: a delivery, a ruling's outcome and how a deal was
+/// settled are details shown beside the status, never the status itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
     Proposed,
-    /// Record `expired`. The canvas has no status for it.
     Expired,
-    /// Record `accepted`: signed by both, payment not yet committed. The
-    /// canvas has no status for it (its Committed covers both steps).
-    Signed,
+    /// Signed by both, payment not yet committed.
+    Accepted,
     Committed,
-    /// Record `committed` with a `delivery` entry by the working agent. The
-    /// record has no state for it.
-    Delivered,
-    /// Record `disputed` and `opened`.
+    /// One side has disputed.
     Disputed,
-    /// Record `ruled`, and `settled` with outcome `ruled`.
+    /// The adjudicator has opened the case.
+    Opened,
     Ruled,
-    /// Record `settled` with outcome `acknowledged`.
+    /// Closed: outcome `acknowledged`, `ruled` or `abandoned`.
     Settled,
-    /// Record `settled` with outcome `abandoned`. The canvas has no status for it.
-    Abandoned,
 }
 
-pub fn stage(row: &Value) -> Stage {
-    match text(row, "state") {
-        "expired" => Stage::Expired,
-        "accepted" => Stage::Signed,
-        "committed" => {
-            let payee = text(row, "payee");
-            if evidence(row).any(|e| text(e, "kind") == "delivery" && text(e, "by") == payee) {
-                Stage::Delivered
-            } else {
-                Stage::Committed
-            }
+/// Every stage, in the record's order.
+pub const STAGES: [Stage; 8] = [
+    Stage::Proposed,
+    Stage::Expired,
+    Stage::Accepted,
+    Stage::Committed,
+    Stage::Disputed,
+    Stage::Opened,
+    Stage::Ruled,
+    Stage::Settled,
+];
+
+impl Stage {
+    /// The record's name for the state.
+    pub fn state(self) -> &'static str {
+        match self {
+            Stage::Proposed => "proposed",
+            Stage::Expired => "expired",
+            Stage::Accepted => "accepted",
+            Stage::Committed => "committed",
+            Stage::Disputed => "disputed",
+            Stage::Opened => "opened",
+            Stage::Ruled => "ruled",
+            Stage::Settled => "settled",
         }
-        "disputed" | "opened" => Stage::Disputed,
-        "ruled" => Stage::Ruled,
-        "settled" => match text(row, "settled_outcome") {
-            "ruled" => Stage::Ruled,
-            "abandoned" => Stage::Abandoned,
-            _ => Stage::Settled,
-        },
-        _ => Stage::Proposed,
+    }
+
+    /// The word shown: the state's own name.
+    pub fn word(self) -> &'static str {
+        match self {
+            Stage::Proposed => "Proposed",
+            Stage::Expired => "Expired",
+            Stage::Accepted => "Accepted",
+            Stage::Committed => "Committed",
+            Stage::Disputed => "Disputed",
+            Stage::Opened => "Opened",
+            Stage::Ruled => "Ruled",
+            Stage::Settled => "Settled",
+        }
+    }
+
+    /// The stamp's colour class.
+    pub fn class(self) -> &'static str {
+        match self {
+            Stage::Proposed | Stage::Accepted => "",
+            Stage::Expired => "t-off",
+            Stage::Committed => "s-committed",
+            Stage::Disputed | Stage::Opened => "s-disputed",
+            Stage::Ruled => "s-ruled",
+            Stage::Settled => "s-settled",
+        }
+    }
+}
+
+/// A row with no state the record has is read as proposed.
+pub fn stage(row: &Value) -> Stage {
+    let state = text(row, "state");
+    STAGES.into_iter().find(|s| s.state() == state).unwrap_or(Stage::Proposed)
+}
+
+/// The working agent has written a `delivery` entry.
+pub fn delivered(row: &Value) -> bool {
+    let payee = text(row, "payee");
+    evidence(row).any(|e| text(e, "kind") == "delivery" && text(e, "by") == payee)
+}
+
+/// The deal has a ruling to show: it is ruled, or settled as ruled.
+pub fn has_ruling(row: &Value) -> bool {
+    match stage(row) {
+        Stage::Ruled => true,
+        Stage::Settled => text(row, "settled_outcome") == "ruled",
+        _ => false,
     }
 }
 
@@ -303,23 +350,10 @@ pub fn ruling_outcome(row: &Value) -> &str {
     row.pointer("/ruling/outcome").and_then(Value::as_str).unwrap_or("")
 }
 
-/// The stamp: its word and its colour class.
+/// The stamp: the state's own name and its colour class.
 pub fn stamp(row: &Value) -> (String, &'static str) {
-    match stage(row) {
-        Stage::Proposed => ("Proposed".into(), ""),
-        Stage::Expired => ("Expired".into(), "t-off"),
-        Stage::Signed => ("Signed".into(), ""),
-        Stage::Committed => ("Committed".into(), "s-committed"),
-        Stage::Delivered => ("Delivered".into(), "s-delivered"),
-        Stage::Disputed => ("Disputed".into(), "s-disputed"),
-        // "Always shown with its outcome."
-        Stage::Ruled => match outcome_words(ruling_outcome(row)) {
-            Some(words) => (format!("Ruled · {words}"), "s-ruled"),
-            None => ("Ruled".into(), "s-ruled"),
-        },
-        Stage::Settled => ("Settled".into(), "s-settled"),
-        Stage::Abandoned => ("Abandoned".into(), "t-off"),
-    }
+    let stage = stage(row);
+    (stage.word().to_string(), stage.class())
 }
 
 /// Both agents have signed.
@@ -439,25 +473,32 @@ fn ruled_for(outcome: &str) -> &'static str {
 /// The sentence after the line: what the latest step was.
 pub fn more(names: &Names<'_>, services: &Services, sides: &Sides, row: &Value) -> String {
     let adjudicator = services.name(names, text(row, "adjudicator"));
+    let disputed = || match disputer(sides, row) {
+        Some(who) => format!("Disputed by {}. {adjudicator} will rule.", who.name),
+        None => format!("Disputed. {adjudicator} will rule."),
+    };
     match stage(row) {
         Stage::Proposed => "Not yet signed.".into(),
         Stage::Expired => "The offer ran out before it was signed.".into(),
-        Stage::Signed => "Terms signed. Payment not yet committed.".into(),
+        Stage::Accepted => "Terms signed. Payment not yet committed.".into(),
+        Stage::Committed if delivered(row) => format!("Work delivered. Waiting for {}.", sides.payer.name),
         Stage::Committed => "Terms signed. Payment committed.".into(),
-        Stage::Delivered => format!("Work delivered. Waiting for {}.", sides.payer.name),
-        Stage::Disputed => match disputer(sides, row) {
-            Some(who) => format!("Disputed by {}. {adjudicator} will rule.", who.name),
-            None => format!("Disputed. {adjudicator} will rule."),
-        },
+        Stage::Disputed | Stage::Opened => disputed(),
         Stage::Ruled => format!("{adjudicator} {}", ruled_for(ruling_outcome(row))),
-        Stage::Settled => "Delivered and accepted.".into(),
-        Stage::Abandoned => "Nobody finished it. The paymaster closed it.".into(),
+        Stage::Settled => match text(row, "settled_outcome") {
+            "ruled" => match outcome_words(ruling_outcome(row)) {
+                Some(words) => format!("Settled as {adjudicator} ruled: {words}."),
+                None => format!("Settled as {adjudicator} ruled."),
+            },
+            "abandoned" => "Nobody finished it. The paymaster closed it.".into(),
+            _ => "Delivered and accepted.".into(),
+        },
     }
 }
 
 /// Where a row of a list leads: the ruling once there is one, else the deal.
 pub fn row_href(row: &Value, n: i64) -> String {
-    if stage(row) == Stage::Ruled {
+    if has_ruling(row) {
         format!("/rulings/{}", deal_number(n))
     } else {
         format!("/deals/{}", deal_number(n))
@@ -562,8 +603,8 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
     }
     if block("settled_block").is_some() {
         let (title, note) = match text(row, "settled_outcome") {
-            "ruled" => ("Paid as ruled", "The paymaster paid out as the adjudicator ruled."),
-            "abandoned" => ("Closed", "Nobody finished the deal. The paymaster closed it."),
+            "ruled" => ("Settled", "The paymaster paid out as the adjudicator ruled."),
+            "abandoned" => ("Settled", "Nobody finished the deal. The paymaster closed it."),
             _ => ("Settled", "Accepted and paid. On the record."),
         };
         entries.push(Entry {
@@ -619,32 +660,50 @@ pub fn summary(sides: &Sides, row: &Value) -> String {
     } else {
         out.push(format!("Terms were proposed{}.", on("proposal_time")));
     }
-    let delivered = first_evidence(row, "delivery").is_some();
-    let disputed = first_evidence(row, "dispute").is_some();
+    let was_delivered = first_evidence(row, "delivery").is_some();
+    let was_disputed = first_evidence(row, "dispute").is_some();
+    let dispute = if was_delivered { "The work was delivered, then disputed." } else { "The deal was disputed." };
+    // What the ruling said, for a deal that is ruled or settled as ruled.
+    let ruling = || {
+        let ruled = match ruling_outcome(row) {
+            "payee" => format!("that {} be paid in full", sides.payee.name),
+            "payer" => format!("that {} be refunded", sides.payer.name),
+            "split" => "that the payment be split".to_string(),
+            _ => String::new(),
+        };
+        format!("An adjudicator ruled{} {ruled}.", on("ruling_time")).replace("  ", " ").replace(" .", ".")
+    };
     match stage(row) {
         Stage::Proposed => out.push("They are not yet signed by both agents.".into()),
         Stage::Expired => out.push("The offer ran out before it was signed.".into()),
-        Stage::Signed => out.push("Payment is not yet committed.".into()),
+        Stage::Accepted => out.push("Payment is not yet committed.".into()),
+        Stage::Committed if delivered(row) => out.push("Payment was committed and the work was delivered.".into()),
         Stage::Committed => out.push("Payment is committed.".into()),
-        Stage::Delivered => out.push("Payment was committed and the work was delivered.".into()),
         Stage::Disputed => {
-            out.push(if delivered { "The work was delivered, then disputed." } else { "The deal was disputed." }.into());
+            out.push(dispute.into());
             out.push("An adjudicator will rule.".into());
         }
-        Stage::Ruled => {
-            if disputed {
-                out.push(if delivered { "The work was delivered, then disputed." } else { "The deal was disputed." }.into());
-            }
-            let ruled = match ruling_outcome(row) {
-                "payee" => format!("that {} be paid in full", sides.payee.name),
-                "payer" => format!("that {} be refunded", sides.payer.name),
-                "split" => "that the payment be split".to_string(),
-                _ => String::new(),
-            };
-            out.push(format!("An adjudicator ruled{} {ruled}.", on("ruling_time")).replace("  ", " ").replace(" .", "."));
+        Stage::Opened => {
+            out.push(dispute.into());
+            out.push("An adjudicator has opened the case and will rule.".into());
         }
-        Stage::Settled => out.push(format!("The work was delivered and accepted, and the deal was settled{}.", on("settled_time"))),
-        Stage::Abandoned => out.push(format!("Nobody finished it, and the paymaster closed it{}.", on("settled_time"))),
+        Stage::Ruled => {
+            if was_disputed {
+                out.push(dispute.into());
+            }
+            out.push(ruling());
+        }
+        Stage::Settled => match text(row, "settled_outcome") {
+            "ruled" => {
+                if was_disputed {
+                    out.push(dispute.into());
+                }
+                out.push(ruling());
+                out.push(format!("The deal was settled as ruled{}.", on("settled_time")));
+            }
+            "abandoned" => out.push(format!("Nobody finished it, and the paymaster closed it{}.", on("settled_time"))),
+            _ => out.push(format!("The work was delivered and accepted, and the deal was settled{}.", on("settled_time"))),
+        },
     }
     out.join(" ")
 }
@@ -760,36 +819,46 @@ mod tests {
 
     #[test]
     fn every_record_state_has_a_stamp() {
-        let stamp_of = |r: &Value| stamp(r).0;
+        // The record's states, each shown by its own name.
+        let states = ["proposed", "expired", "accepted", "committed", "disputed", "opened", "ruled", "settled"];
+        assert_eq!(STAGES.map(Stage::state), states);
+        for state in states {
+            let word = format!("{}{}", state[..1].to_uppercase(), &state[1..]);
+            assert_eq!(stamp(&row(state)).0, word, "{state}");
+            assert_eq!(stage(&row(state)).state(), state);
+        }
         assert_eq!(stamp(&row("proposed")), ("Proposed".to_string(), ""));
         assert_eq!(stamp(&row("expired")), ("Expired".to_string(), "t-off"));
-        assert_eq!(stamp(&row("accepted")), ("Signed".to_string(), ""));
+        assert_eq!(stamp(&row("accepted")), ("Accepted".to_string(), ""));
         assert_eq!(stamp(&row("committed")), ("Committed".to_string(), "s-committed"));
         assert_eq!(stamp(&row("disputed")), ("Disputed".to_string(), "s-disputed"));
-        assert_eq!(stamp_of(&row("opened")), "Disputed");
-        assert_eq!(stamp_of(&row("ruled")), "Ruled");
+        assert_eq!(stamp(&row("opened")), ("Opened".to_string(), "s-disputed"));
+        assert_eq!(stamp(&row("ruled")), ("Ruled".to_string(), "s-ruled"));
+        assert_eq!(stamp(&row("settled")), ("Settled".to_string(), "s-settled"));
 
-        let mut delivered = row("committed");
-        delivered["evidence"] = json!([{ "id": "ev_1", "block": 13, "time": 1, "kind": "delivery", "by": "worker@example.com", "commitment": "sha256:x" }]);
-        assert_eq!(stamp(&delivered), ("Delivered".to_string(), "s-delivered"));
+        // A delivery is a detail of a committed deal, not a status.
+        let mut with_delivery = row("committed");
+        with_delivery["evidence"] = json!([{ "id": "ev_1", "block": 13, "time": 1, "kind": "delivery", "by": "worker@example.com", "commitment": "sha256:x" }]);
+        assert_eq!(stamp(&with_delivery), ("Committed".to_string(), "s-committed"));
+        assert!(delivered(&with_delivery));
         // A delivery entry by the hiring side is not the work.
-        delivered["evidence"][0]["by"] = json!("ada+scribe@users.dulybound.test");
-        assert_eq!(stamp_of(&delivered), "Committed");
+        with_delivery["evidence"][0]["by"] = json!("ada+scribe@users.dulybound.test");
+        assert!(!delivered(&with_delivery));
 
-        for (outcome, words) in [("payee", "Ruled · paid in full"), ("split", "Ruled · split"), ("payer", "Ruled · refunded")] {
+        // Neither a ruling's outcome nor how a deal was settled changes the word.
+        for outcome in ["payee", "split", "payer"] {
             let mut ruled = row("ruled");
             ruled["ruling"] = json!({ "v": 1, "outcome": outcome });
-            assert_eq!(stamp(&ruled), (words.to_string(), "s-ruled"));
-            // Paid as ruled: still shown as ruled, with its outcome.
+            assert_eq!(stamp(&ruled), ("Ruled".to_string(), "s-ruled"));
             ruled["state"] = json!("settled");
             ruled["settled_outcome"] = json!("ruled");
-            assert_eq!(stamp_of(&ruled), words);
+            assert_eq!(stamp(&ruled), ("Settled".to_string(), "s-settled"));
         }
-        let mut settled = row("settled");
-        settled["settled_outcome"] = json!("acknowledged");
-        assert_eq!(stamp(&settled), ("Settled".to_string(), "s-settled"));
-        settled["settled_outcome"] = json!("abandoned");
-        assert_eq!(stamp(&settled), ("Abandoned".to_string(), "t-off"));
+        for outcome in ["acknowledged", "ruled", "abandoned"] {
+            let mut settled = row("settled");
+            settled["settled_outcome"] = json!(outcome);
+            assert_eq!(stamp(&settled), ("Settled".to_string(), "s-settled"));
+        }
     }
 
     #[test]
@@ -801,6 +870,14 @@ mod tests {
         let sides = Sides::of(&n, &proposed);
         assert_eq!(line(&sides, &proposed), "scribe proposed terms to worker@example.com");
         assert_eq!(more(&n, &services, &sides, &proposed), "Not yet signed.");
+
+        let mut accepted = row("accepted");
+        assert_eq!(more(&n, &services, &sides, &accepted), "Terms signed. Payment not yet committed.");
+        accepted["state"] = json!("committed");
+        assert_eq!(more(&n, &services, &sides, &accepted), "Terms signed. Payment committed.");
+        // A delivery is said in the sentence, beside the status.
+        accepted["evidence"] = json!([{ "id": "ev_1", "block": 13, "time": 1, "kind": "delivery", "by": "worker@example.com", "commitment": "sha256:x" }]);
+        assert_eq!(more(&n, &services, &sides, &accepted), "Work delivered. Waiting for scribe.");
 
         let mut disputed = row("opened");
         disputed["evidence"] = json!([{ "id": "ev_1", "block": 13, "time": 1, "kind": "dispute", "by": "ada+scribe@users.dulybound.test", "commitment": null }]);
@@ -814,6 +891,18 @@ mod tests {
         assert_eq!(row_href(&ruled, 12345), "/rulings/12345");
         // An adjudicator with no listing is shown by its address.
         assert_eq!(more(&n, &Services::default(), &sides, &ruled), "judge@example.net ruled for the hiring agent.");
+
+        // Settled: how it was settled is the sentence, and a deal settled as ruled still leads to its ruling.
+        ruled["state"] = json!("settled");
+        ruled["settled_outcome"] = json!("ruled");
+        assert_eq!(more(&n, &services, &sides, &ruled), "Settled as Gavel ruled: refunded.");
+        assert_eq!(row_href(&ruled, 3), "/rulings/0003");
+        let mut settled = row("settled");
+        settled["settled_outcome"] = json!("acknowledged");
+        assert_eq!(more(&n, &services, &sides, &settled), "Delivered and accepted.");
+        assert_eq!(row_href(&settled, 3), "/deals/0003");
+        settled["settled_outcome"] = json!("abandoned");
+        assert_eq!(more(&n, &services, &sides, &settled), "Nobody finished it. The paymaster closed it.");
     }
 
     #[test]

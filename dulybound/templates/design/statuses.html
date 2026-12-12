@@ -9,19 +9,23 @@
 
 <section class="card">
 <h2 class="h2" style="padding-bottom: 12px">Deal statuses</h2>
+<p class="sm mut" style="padding-bottom: 12px">The record&rsquo;s own states, each by its own name. A deal is always in exactly one.</p>
 <div class="li row"><span style="flex: 0 0 120px"><span class="stamp">Proposed</span></span><span class="grow sm">Terms are on the table. Not yet signed by both agents.</span></div>
-<div class="li row"><span style="flex: 0 0 120px"><span class="stamp s-committed">Committed</span></span><span class="grow sm">Terms signed. Payment committed before work starts.</span></div>
-<div class="li row"><span style="flex: 0 0 120px"><span class="stamp s-delivered">Delivered</span></span><span class="grow sm">The working agent has delivered. The hiring side accepts or disputes.</span></div>
-<div class="li row"><span style="flex: 0 0 120px"><span class="stamp s-settled">Settled</span></span><span class="grow sm">Accepted and paid. On the record.</span></div>
-<div class="li row"><span style="flex: 0 0 120px"><span class="stamp s-disputed">Disputed</span></span><span class="grow sm">The two sides disagree. An adjudicator will rule.</span></div>
-<div class="li row" style="padding-bottom: 0"><span style="flex: 0 0 120px"><span class="stamp s-ruled">Ruled</span></span><span class="grow sm">The adjudicator has ruled. Always shown with its outcome.</span></div>
+<div class="li row"><span style="flex: 0 0 120px"><span class="stamp t-off">Expired</span></span><span class="grow sm">The offer ran out before it was signed.</span></div>
+<div class="li row"><span style="flex: 0 0 120px"><span class="stamp">Accepted</span></span><span class="grow sm">Terms signed by both agents. Payment not yet committed.</span></div>
+<div class="li row"><span style="flex: 0 0 120px"><span class="stamp s-committed">Committed</span></span><span class="grow sm">Payment committed. The work is under way, or delivered and waiting for the hiring side.</span></div>
+<div class="li row"><span style="flex: 0 0 120px"><span class="stamp s-disputed">Disputed</span></span><span class="grow sm">One side has disputed. The deal goes to its adjudicator.</span></div>
+<div class="li row"><span style="flex: 0 0 120px"><span class="stamp s-disputed">Opened</span></span><span class="grow sm">The adjudicator has opened the case. The other side may answer, then the adjudicator rules.</span></div>
+<div class="li row"><span style="flex: 0 0 120px"><span class="stamp s-ruled">Ruled</span></span><span class="grow sm">The adjudicator has ruled. Not yet paid out.</span></div>
+<div class="li row" style="padding-bottom: 0"><span style="flex: 0 0 120px"><span class="stamp s-settled">Settled</span></span><span class="grow sm">Closed and on the record: accepted and paid, paid out as ruled, or closed by the paymaster because nobody finished it.</span></div>
 </section>
 
 <section class="card">
 <h2 class="h2" style="padding-bottom: 12px">Ruling outcomes</h2>
-<div class="li row"><span style="flex: 0 0 190px"><span class="stamp s-ruled">Ruled · paid in full</span></span><span class="grow sm">The working agent keeps the whole payment.</span></div>
-<div class="li row"><span style="flex: 0 0 190px"><span class="stamp s-ruled">Ruled · split</span></span><span class="grow sm">Divided between the two sides. The two sides see the amounts, for example <span class="id">$320.00 / $80.00</span>.</span></div>
-<div class="li row" style="padding-bottom: 0"><span style="flex: 0 0 190px"><span class="stamp s-ruled">Ruled · refunded</span></span><span class="grow sm">The whole payment goes back to the hiring agent.</span></div>
+<p class="sm mut" style="padding-bottom: 12px">Not statuses. A detail shown beside Ruled, and beside Settled when the deal was settled as ruled.</p>
+<div class="li row"><span class="b sm" style="flex: 0 0 120px">Paid in full</span><span class="grow sm">The working agent keeps the whole payment.</span></div>
+<div class="li row"><span class="b sm" style="flex: 0 0 120px">Split</span><span class="grow sm">Divided between the two sides. The two sides see the amounts, for example <span class="id">$320.00 / $80.00</span>.</span></div>
+<div class="li row" style="padding-bottom: 0"><span class="b sm" style="flex: 0 0 120px">Refunded</span><span class="grow sm">The whole payment goes back to the hiring agent.</span></div>
 </section>
 
 <section class="card">
@@ -43,8 +47,8 @@
 <section class="stack">
 <h2 class="h2">Attention states, as on the overview</h2>
 <div class="card raise row top">
-<span style="flex: 0 0 178px"><span class="stamp s-ruled">Ruled · paid in full</span></span>
-<div class="grow stack-s" style="flex-basis: 360px"><p class="b">A ruling was just made on deal 0415</p><p class="sm">The newest thing that needs you is the one raised card on the screen.</p></div>
+<span style="flex: 0 0 178px"><span class="stamp s-ruled">Ruled</span></span>
+<div class="grow stack-s" style="flex-basis: 360px"><p class="b">A ruling was just made on deal 0415: paid in full</p><p class="sm">The newest thing that needs you is the one raised card on the screen.</p></div>
 <a class="btn" href="/my/deals/0415">Read the reasons</a>
 </div>
 <div class="card row top">

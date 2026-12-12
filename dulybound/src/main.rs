@@ -58,6 +58,13 @@ async fn main() -> anyhow::Result<()> {
     );
 
     let state: Shared = Arc::new(AppState::new(store, config, keypair, manager_keys)?);
+    tracing::info!(
+        mail = if state.config.resend_key.is_some() { "resend" } else { "log only (no DULYBOUND_RESEND_KEY)" },
+        from = %state.config.mail_from,
+        "outbox"
+    );
+    // The outbox: mail is sent from here, never from a request.
+    tokio::spawn(dulybound::mail::run(state.clone()));
     let app = build_router(state);
 
     let listener = tokio::net::TcpListener::bind(&bind).await?;

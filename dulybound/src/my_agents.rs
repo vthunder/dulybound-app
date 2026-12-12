@@ -60,7 +60,7 @@ struct Open<'a> {
     lowered: bool,
 }
 
-fn agent_card(session: &Session, agent: &Agent, history: &[HistoryRow], open: &Open<'_>) -> Value {
+fn agent_card(st: &AppState, session: &Session, agent: &Agent, history: &[HistoryRow], open: &Open<'_>) -> Result<Value, AppError> {
     let handle = session.account.handle.as_deref().unwrap_or_default();
     let selling = agent.kind == limits::SELLING;
     let cut_off = agent.state == AGENT_CUT_OFF;
@@ -77,8 +77,9 @@ fn agent_card(session: &Session, agent: &Agent, history: &[HistoryRow], open: &O
             }
         }
     }
-    json!({
+    Ok(json!({
         "id": agent.id,
+        "budget": crate::pay_pages::budget_vars(st, agent)?,
         "display": agent.display,
         "label": agent.label,
         "selling": selling,
@@ -102,7 +103,7 @@ fn agent_card(session: &Session, agent: &Agent, history: &[HistoryRow], open: &O
             },
             "when": when(h.at),
         })).collect::<Vec<_>>(),
-    })
+    }))
 }
 
 async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCode) -> Response {
@@ -111,7 +112,7 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
         let standing = Standing::load(st, account.id)?;
         let agents = st.store.agents(account.id)?;
         let history = st.store.history(account.id)?;
-        let cards: Vec<Value> = agents.iter().map(|a| agent_card(session, a, &history, &open)).collect();
+        let cards: Vec<Value> = agents.iter().map(|a| agent_card(st, session, a, &history, &open)).collect::<Result<_, _>>()?;
         let mut vars = Map::new();
         vars.insert("csrf".into(), json!(session.csrf));
         vars.insert("agents".into(), json!(cards));
@@ -119,6 +120,7 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
         vars.insert("ceiling".into(), json!(standing.ceiling().map(limits::dollars)));
         vars.insert("default_ceiling".into(), json!(limits::dollars(manager::DEFAULT_CEILING_CENTS)));
         vars.insert("paymaster".into(), json!(paymaster_name(st).await));
+        vars.insert("ceiling_use".into(), crate::pay_pages::ceiling_use_vars(st, account.id, &standing).await);
         // Why Dulybound cannot manage agents now, when it cannot.
         let gate = match (standing.manages(), standing.manager_withdrawn()) {
             (true, _) => "",
@@ -421,6 +423,7 @@ pub async fn withdraw(State(st): State<Shared>, cookies: Cookies, Form(form): Fo
         _ => return AppError::BadRequest("which is agents or money".into()).into_response(),
     };
     let done = (|| -> Result<(), AppError> {
+        st.forget_status(session.account.id);
         if st.store.withdraw_grants(session.account.id, &audiences, "here")? > 0 {
             st.store.add_history(session.account.id, None, what, "Here, in Settings.", &by(&session))?;
         }

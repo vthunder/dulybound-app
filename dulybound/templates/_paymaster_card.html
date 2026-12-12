@@ -1,0 +1,38 @@
+{# The paymaster's card, from the design canvas Settings.dc.html ("Paymaster") and, for the
+   states with no account to show, MoneyStates.dc.html ("Not allowed at this paymaster",
+   "Paymaster cannot be reached"). pay: pay_pages.rs card_vars. allowed.idp_href: the person's
+   identity provider. Shown in Settings and on /settings/paymaster.
+   Not drawn, because the paymaster's status call does not say: whether there is a payment
+   method on file or test credit behind "You can pay" (so no "Test credit" stamp and no
+   balance), and the date of the first deal (the card gives the date the ceiling counts again). #}
+{% if pay.state == "known" %}
+<div class="plain stack">
+<div class="row between top"><div><span class="b">{{ pay.name }}</span><br><span class="id">{{ pay.identity }}</span></div><span class="stamp{% if not pay.ready %} t-off{% endif %}">{% if updated %}Updated just now · {% endif %}{{ pay.stamp }}</span></div>
+<div>
+{% if pay.fee %}<div class="li row between"><span class="sm">Its fee</span><span class="sm"><span class="id">{{ pay.fee }}</span> a deal, paid by the hiring side</span></div>{% endif %}
+<div class="li row between"><span class="sm">You can pay</span><span class="sm">{% if pay.can_pay %}Yes{% else %}Not yet{% endif %}</span></div>
+<div class="li row between"><span class="sm">You can be paid</span><span class="sm">{% if pay.can_be_paid %}Yes{% else %}Not yet{% endif %}</span></div>
+{% if pay.ceiling %}
+<div class="li row between"><span class="sm">Ceiling</span><span class="id">{{ pay.ceiling }} A MONTH</span></div>
+<div class="li stack-s">
+<div class="row between"><span class="sm">Used</span><span class="sm"><span class="id">{{ pay.used }}</span> of <span class="id">{{ pay.ceiling }}</span></span></div>
+<div class="bar" role="img" aria-label="{{ pay.used }} used of {{ pay.ceiling }}"><div style="width: {{ pay.used_pct }}%; background: #141214"></div></div>
+<span class="sm mut"><span class="id">{{ pay.left }}</span> left. {% if pay.resets %}Counts again from {{ pay.resets }}.{% else %}Nothing committed yet: it counts from your first deal.{% endif %}</span>
+</div>
+{% endif %}
+<div class="li row between" style="padding-bottom: 0"><span class="sm">Allowed since</span><span class="id">{{ pay.since }}</span></div>
+</div>
+<p class="sm mut">The ceiling is the most all your agents together can commit through {{ pay.name }}, whatever each agent&rsquo;s own limits are. {{ pay.name }} enforces it. It counts from your first deal and starts again each month on that day. Money committed counts for that month even if the deal is later refunded. {{ pay.name }} tells Dulybound only that you can pay and be paid. Dulybound never sees the details.</p>
+<div class="row">
+<form method="post" action="/settings/paymaster/setup"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn{% if not pay.ready %} btn-p{% endif %}" type="submit">{{ pay.setup }}</button></form>
+<a class="btn" href="/settings/paymaster#ceiling">Change the ceiling</a>
+<a class="lnk" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a>
+</div>
+</div>
+{% elif pay.state == "unreachable" %}
+<div class="callout stack-s"><div class="row between"><span class="b">{{ pay.name }} is not answering</span><span class="stamp">Trying again</span></div><p class="sm">No money can be committed or paid out through it right now, so your agents cannot start new deals. Money already committed is safe there, and deals in progress carry on.</p><p class="sm">Dulybound asks again each time this page is opened. Last tried <span class="id">{{ pay.tried }}</span>.</p></div>
+{% elif pay.state == "not_accepted" %}
+<div class="card stack-s"><div class="row between"><span class="b">{{ pay.name }} no longer accepts what you allowed</span><span class="stamp t-off">No ceiling</span></div><p class="sm">It may have run out, or been withdrawn at your identity provider. Your agents stay connected and keep their limits. None of them can commit to a deal.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/settings/paymaster">Allow a ceiling</a></div><p class="sm mut">A trip to your identity provider. You choose the amount before you go.</p></div>
+{% else %}
+<div class="card stack-s"><div class="row between"><span class="b">Dulybound may not commit your money through {{ pay.name }}</span><span class="stamp t-off">No ceiling</span></div><p class="sm">You have not allowed a ceiling there, or you withdrew it. Your agents stay connected and keep their limits. None of them can commit to a deal.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/settings/paymaster">Allow a ceiling</a></div><p class="sm mut">A trip to your identity provider. You choose the amount before you go.</p></div>
+{% endif %}

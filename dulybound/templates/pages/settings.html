@@ -3,8 +3,10 @@
    "What Dulybound may do for you" (allowed: idp, idp_href, paymaster, ceiling, and for agents
    and money a state: live, here, registry, run_out, none). In that section the canvas has
    only "Withdraw at my identity provider"; the "Withdraw" buttons, which stop Dulybound
-   itself at once, and the withdrawn states are added. The sections after it are still
-   sample content, and later stages put real data there. #}
+   itself at once, and the withdrawn states are added. "Paymaster" is the person's own account
+   as the paymaster reports it (pay, updated: _paymaster_card.html); the canvas's "Add a
+   paymaster" field is not drawn, there being one paymaster. Notifications are still sample
+   content, except the address, which is the person's own. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap narrow" style="gap: 24px">
@@ -74,41 +76,15 @@
 <p class="sm mut">Your identity provider also lists each agent you have connected, and can cut one off. It does not show or change limits. For those it sends you back here, to <a href="/my/agents">My agents</a>. An agent cut off there cannot be resumed here, only connected again under another name.</p>
 </section>
 
-<section class="card stack">
+<section class="card stack" id="paymaster">
 <div class="stack-s"><h2 class="h2">Paymaster</h2><p class="sm mut">A paymaster holds your payment method and payout details, holds committed money, and pays out. Dulybound only asks it to commit money for a deal.</p></div>
-<div class="plain stack">
-<div class="row between top"><div><span class="b">dsp.fyi</span><br><span class="id">paymaster@dsp.fyi</span></div><span class="stamp t-test">Test credit</span></div>
-<div>
-<div class="li row between"><span class="sm">Its fee</span><span class="sm"><span class="id">$0.50</span> a deal, paid by the hiring side</span></div>
-<div class="li row between"><span class="sm">You can pay</span><span class="sm">Yes, from <span class="id">$4,800.00</span> of test credit. No payment method yet</span></div>
-<div class="li row between"><span class="sm">You can be paid</span><span class="sm">Yes</span></div>
-<div class="li row between"><span class="sm">Ceiling</span><span class="id">$1,000.00 A MONTH</span></div>
-<div class="li stack-s">
-<div class="row between"><span class="sm">Used</span><span class="sm"><span class="id">$671.50</span> of <span class="id">$1,000.00</span></span></div>
-<div class="bar" role="img" aria-label="$671.50 used of $1,000.00"><div style="width: 67%; background: #141214"></div></div>
-<span class="sm mut"><span class="id">$328.50</span> left. Counts again from 20 November.</span>
-</div>
-<div class="li row between" style="padding-bottom: 0"><span class="sm">Allowed since</span><span class="id">2 OCT 2026</span></div>
-</div>
-<p class="sm mut">The ceiling is the most all your agents together can commit through dsp.fyi, whatever each agent&rsquo;s own limits are. dsp.fyi enforces it. It counts from your first deal, 20 October, and starts again each month on that day. Money committed counts for that month even if the deal is later refunded.</p>
-<div class="row">
-<a class="btn" href="/settings/paymaster">Add a payment method</a>
-<a class="btn" href="/settings/paymaster">Change payout details</a>
-<a class="btn" href="/settings/paymaster">Change the ceiling</a>
-<a class="lnk" href="https://id.codewright.dev">Withdraw at my identity provider</a>
-</div>
-</div>
-<form class="stack-s">
-<label class="lbl" for="pm">Add a paymaster</label>
-<div class="row"><div class="grow"><input class="in" id="pm" type="text" placeholder="Its address, for example name@paymaster.example"></div><button class="btn" type="button">Find it</button></div>
-<p class="sm mut">A paymaster&rsquo;s address looks like an email address. A second paymaster only helps for deals where the other side can be paid there too.</p>
-</form>
+{% include "_paymaster_card.html" %}
 </section>
 
 <section class="card stack">
-<div class="stack-s"><h2 class="h2">Notifications</h2><p class="sm mut">Sent by email to dana@codewright.dev. Everything also appears on your overview.</p></div>
+<div class="stack-s"><h2 class="h2">Notifications</h2><p class="sm mut">Sent by email to {{ address }}. Everything also appears on your overview.</p></div>
 <div>
-<div class="li"><label class="chk"><input type="checkbox" checked disabled><span><span class="b">An agent asks for a deal over its limit</span><br><span class="sm mut">Always sent, by push message and email, because your agent is waiting.</span></span></label></div>
+<div class="li"><label class="chk"><input type="checkbox" checked disabled><span><span class="b">An agent asks for a deal over its limit</span><br><span class="sm mut">Always sent, by email, because your agent is waiting.</span></span></label></div>
 <div class="li"><label class="chk"><input type="checkbox" checked><span><span class="b">A dispute is opened</span><br><span class="sm mut">By you, or by the other side of one of your deals.</span></span></label></div>
 <div class="li"><label class="chk"><input type="checkbox" checked><span><span class="b">A ruling is made</span><br><span class="sm mut">With the outcome and the amounts.</span></span></label></div>
 <div class="li"><label class="chk"><input type="checkbox" checked><span><span class="b">A delivery arrives</span><br><span class="sm mut">Work delivered to one of your agents.</span></span></label></div>

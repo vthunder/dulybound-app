@@ -34,6 +34,7 @@
 <div class="plain stack-s">
 <p class="b">Dulybound may commit up to <span class="id" id="ceiling-shown" style="font-size: 16px">{{ ceiling }}</span> a month of your money, through {{ paymaster }}.</p>
 <div>
+{% if needs %}<div class="line"><span class="lbl">{{ needs.agent }}&rsquo;s deal needs</span><span class="grow">At least <span class="id">{{ needs.least }}</span> a month</span></div>{% endif %}
 {% if asked_budget %}<div class="line"><span class="lbl">Your agent asked for</span><span class="grow">A budget of <span class="id">{{ asked_budget }}</span> a month</span></div>{% endif %}
 {% if had_ceiling %}<div class="line"><span class="lbl">Ceiling now</span><span class="grow"><span class="id">{{ had_ceiling }}</span> a month</span></div>
 {% else %}<div class="line"><span class="lbl">Ceiling to start</span><span class="grow"><span class="id">{{ default_ceiling }}</span> a month.{% if asked_more %} Less than your agent asked for.{% endif %}</span></div>{% endif %}

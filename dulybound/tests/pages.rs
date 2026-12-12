@@ -26,6 +26,45 @@ const HANDLE: &str = "ada";
 async fn signed_in(dev: bool) -> (App, Browser) {
     let app = app(dev);
     let browser = sign_in_with_handle(&app, ADDRESS, HANDLE).await;
+    // The request the screen table's example path names (/requests/1): an
+    // agent of this person's, and a deal over its largest single deal.
+    let store = &app.state.store;
+    let account = store.account_by_handle(HANDLE).unwrap().unwrap();
+    let limits = serde_json::json!({ "budget": 50_000, "single_deal": 20_000, "min_rating": 80 });
+    let key = browserid_core::keys::KeyPair::generate().public_key().to_string();
+    store.create_connect_link("PGS-RQ2", "a test machine", "Scout", "hiring", &limits, &key, 900).unwrap();
+    let agent = dulybound::store::NewAgent {
+        identity: "ada+scribe@users.dulybound.test",
+        account_id: account.id,
+        name: "scribe",
+        display: "Scribe",
+        label: "a test machine",
+        kind: "hiring",
+        limits: &limits,
+        registration: "",
+        public_key: &key,
+        holder: "agent:scribe",
+    };
+    let agent_id = store.connect_agent("PGS-RQ2", &agent, "@ada", "").unwrap().expect("the link was open");
+    let money = serde_json::json!({ "currency": "USD", "price": 26_000, "paymaster_fee": 100, "adjudicator_fee": 500, "contribution": 260, "deadline": null });
+    let id = store
+        .create_request(&dulybound::store::NewRequest {
+            account_id: account.id,
+            agent_id,
+            kind: "over_limit",
+            origin: "check",
+            agreement_id: None,
+            terms: None,
+            deal: &serde_json::json!({ "title": "Translate a manual", "adjudicator": "", "money": money }),
+            counterparty: "carol+helper@example.org",
+            currency: "USD",
+            price: 26_000,
+            total: 26_860,
+            now: chrono::Utc::now().timestamp(),
+            ttl_secs: 86_400,
+        })
+        .unwrap();
+    assert_eq!(id, 1);
     (app, browser)
 }
 
@@ -122,9 +161,11 @@ async fn path_parameters_are_accepted() {
     let (app, browser) = signed_in(false).await;
     // (On the pages that still show sample content. A public page reads its
     // parameter: public.rs.)
-    for path in ["/my/deals/0426", "/requests/7"] {
+    for path in ["/my/deals/0426"] {
         assert_eq!(get(&app, path, Some(&browser)).await.0, StatusCode::OK, "{path}");
     }
+    // A request is a real one, and the person's own, or nothing (money.rs).
+    assert_eq!(get(&app, "/requests/7", Some(&browser)).await.0, StatusCode::NOT_FOUND);
     // A connect link is a real one, or nothing.
     assert_eq!(get(&app, "/connect/R82-TPX", Some(&browser)).await.0, StatusCode::NOT_FOUND);
 }

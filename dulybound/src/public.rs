@@ -674,7 +674,9 @@ async fn adjudicators_vars(st: &AppState) -> Built {
         let outcomes = |outcome: &str| ruled_on.rows.iter().filter(|d| record::ruling_outcome(d) == outcome).count();
         let (full, split, refunded) = (outcomes("payee"), outcomes("split"), outcomes("payer"));
         let ruled = ruled_on.rows.iter().filter(|d| d.get("ruling").is_some_and(|r| !r.is_null())).count();
-        let open = ruled_on.rows.iter().filter(|d| record::stage(d) == Stage::Disputed).count();
+        // Open now: disputed, or opened by the adjudicator, and not yet ruled.
+        let open_case = |d: &Value| matches!(record::stage(d), Stage::Disputed | Stage::Opened);
+        let open = ruled_on.rows.iter().filter(|d| open_case(*d)).count();
         let took: Vec<i64> = ruled_on
             .rows
             .iter()
@@ -700,7 +702,7 @@ async fn adjudicators_vars(st: &AppState) -> Built {
             })),
         }));
         for deal in ruled_on.rows {
-            if record::stage(&deal) == Stage::Disputed || deal.get("ruling").is_some_and(|r| !r.is_null()) {
+            if open_case(&deal) || deal.get("ruling").is_some_and(|r| !r.is_null()) {
                 cases.push((deal, name.clone()));
             }
         }
@@ -715,11 +717,7 @@ async fn adjudicators_vars(st: &AppState) -> Built {
         .zip(given)
         .map(|((deal, by), number)| {
             let sides = Sides::of(&n, deal);
-            let (stamp, cls) = match record::stage(deal) {
-                // An open case, on the canvas's Adjudicators board.
-                Stage::Disputed => ("Disputed · open".to_string(), "s-disputed"),
-                _ => record::stamp(deal),
-            };
+            let (stamp, cls) = record::stamp(deal);
             json!({
                 "cls": cls,
                 "stamp": stamp,

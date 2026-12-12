@@ -114,6 +114,14 @@
 {% endif %}
 <div class="li row between"><span class="sm">Paid through</span><span class="sm">{{ paymaster }}</span></div>
 </div>
+{% if a.budget %}
+<div class="stack-s">
+<div class="row between"><span class="lbl">Budget used this month</span><span class="sm"><span class="id">{{ a.budget.used }}</span> of <span class="id">{{ a.budget.of }}</span></span></div>
+<div class="bar" role="img" aria-label="{{ a.budget.used }} used of {{ a.budget.of }}"><div style="width: {{ a.budget.pct }}%; background: #141214"></div></div>
+<span class="sm mut"><span class="id">{{ a.budget.left }}</span> left until {{ a.budget.until }}. Paymaster&rsquo;s fees count.</span>
+{% if ceiling_use %}<span class="sm mut">Your ceiling at {{ paymaster }}, for all your agents together: <span class="id">{{ ceiling_use.used }}</span> of <span class="id">{{ ceiling_use.amount }}</span> used.</span>{% endif %}
+</div>
+{% endif %}
 <div>
 <span class="lbl">History</span>
 {% for h in a.history %}
