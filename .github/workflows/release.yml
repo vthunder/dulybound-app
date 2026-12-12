@@ -1,8 +1,10 @@
-# Push to main = release (as browserid-pay; no staging copy yet). Every
-# release-candidate check runs once on the pushed commit, and the app deploys
-# only if every check passed. A failed check blocks the deploy, not the push:
-# fix forward, or re-run. deploy.yml keeps workflow_dispatch for a manual
-# deploy that skips the checks.
+# Push to main = STAGE (as browserid-ng and mingo). Every release-candidate
+# check runs once on the pushed commit; only if every check passed,
+# stage.yml builds the image, tags it :staging and deploys it to
+# staging.dulybound.org. Production changes only on a promote (promote.yml,
+# `make promote`), which deploys the staged image by digest. A failed check
+# blocks the staging, not the push: fix forward, or re-run. stage.yml keeps
+# workflow_dispatch to stage without the checks.
 name: release
 
 on:
@@ -25,8 +27,8 @@ jobs:
   checks:
     uses: ./.github/workflows/release-candidate.yml
 
-  deploy:
+  stage:
     needs: [checks]
-    uses: ./.github/workflows/deploy.yml
+    uses: ./.github/workflows/stage.yml
     secrets: inherit
     permissions: { contents: read, packages: write }

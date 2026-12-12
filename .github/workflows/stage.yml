@@ -1,23 +1,24 @@
-# Build the Dulybound image in CI and release it to dokku by image
-# (git:from-image): the host never compiles.
+# Build the Dulybound image in CI, tag it :<sha> and :staging, and deploy it
+# to the staging app (dulybound-staging, staging.dulybound.org) by image:
+# the host never compiles. Production gets the same image, by digest, only on
+# a promote (promote.yml).
 #
-# One-time setup on the hobby host (declared in sandmill-infra
-# apps/hobby/dulybound-app.conf and applied with bin/apply-apps.sh): app
-# `dulybound-app`, domains app.dulybound.org and users.dulybound.org, storage
-# /data, letsencrypt. Repo secrets: DOKKU_SSH_KEY (the dulybound-app-ci key,
-# dokku user only), TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET (CI's tailnet
-# client: the host's SSH is tailnet-only). Repo variables: DOKKU_HOST,
-# DOKKU_KNOWN_HOSTS. Without DOKKU_HOST the image is built and pushed only.
-name: deploy
+# One-time setup (sandmill-infra apps/hobby/dulybound-staging.conf and
+# dulybound-app.conf, applied with bin/apply-apps.sh). Repo secrets:
+# DOKKU_SSH_KEY (the dulybound-app-ci key, dokku user only),
+# TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET (CI's tailnet client: the host's SSH
+# is tailnet-only). Repo variables: DOKKU_HOST, DOKKU_KNOWN_HOSTS. Without
+# DOKKU_HOST the image is built, pushed and tagged only.
+name: stage
 
 # Runs from release.yml after every release-candidate check passed on the
-# pushed commit. workflow_dispatch deploys by hand without the checks.
+# pushed commit. workflow_dispatch stages by hand without the checks.
 on:
   workflow_call: {}
   workflow_dispatch: {}
 
 concurrency:
-  group: deploy
+  group: stage
   cancel-in-progress: false
 
 permissions:
@@ -28,7 +29,7 @@ env:
   IMAGE: ghcr.io/vthunder/dulybound-app/dulybound
 
 jobs:
-  build-and-deploy:
+  build-and-stage:
     # Only the canonical repo deploys (forks run this file too).
     if: github.repository == 'vthunder/dulybound-app'
     runs-on: ubuntu-latest
@@ -48,7 +49,9 @@ jobs:
           push: true
           tags: |
             ${{ env.IMAGE }}:${{ github.sha }}
-            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:staging
+          # promote-plan.sh reads it to say which commit a promote moves to.
+          labels: org.opencontainers.image.revision=${{ github.sha }}
           # The release-candidate image job built this already; same scope.
           cache-from: type=gha,scope=dulybound
           cache-to: type=gha,mode=max,scope=dulybound
@@ -62,7 +65,7 @@ jobs:
           # 1.106 is the first release whose WireGuard handshakes include ML-KEM-768.
           version: 1.106.3
           ping: ${{ vars.DOKKU_HOST }}
-      - name: Deploy to dokku
+      - name: Deploy to staging
         if: ${{ vars.DOKKU_HOST != '' }}
         env:
           DOKKU_SSH_KEY: ${{ secrets.DOKKU_SSH_KEY }}
@@ -75,16 +78,16 @@ jobs:
           # The host key is pinned (repo variable), and only its RSA key is accepted.
           echo "$DOKKU_KNOWN_HOSTS" > ~/.ssh/known_hosts
           out=$(ssh -i ~/.ssh/dokku_key -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=rsa-sha2-512 \
-            "dokku@$DOKKU_HOST" git:from-image dulybound-app "$IMAGE:$GITHUB_SHA" 2>&1) \
+            "dokku@$DOKKU_HOST" git:from-image dulybound-staging "$IMAGE:$GITHUB_SHA" 2>&1) \
             || { echo "$out" | grep -q "No changes detected" \
                  && echo "no-op: image digest unchanged (already deployed)" \
                  || { echo "$out" | tail -30; exit 1; }; }
           echo "$out" | tail -5
-      - name: Production answers
+      - name: Staging answers
         if: ${{ vars.DOKKU_HOST != '' }}
         run: |
           for i in $(seq 1 30); do
-            curl -sf -o /dev/null https://app.dulybound.org/healthz && { echo "app.dulybound.org answers"; exit 0; }
+            curl -sf -o /dev/null https://staging.dulybound.org/healthz && { echo "staging.dulybound.org answers"; exit 0; }
             sleep 2
           done
-          echo "::error::https://app.dulybound.org/healthz did not answer"; exit 1
+          echo "::error::https://staging.dulybound.org/healthz did not answer"; exit 1

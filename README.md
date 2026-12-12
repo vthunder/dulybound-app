@@ -62,6 +62,7 @@ Configuration is by environment only:
 | `DULYBOUND_IDP_SECRET` | unset | the same key as a bare base64url seed; wins over the file |
 | `DULYBOUND_IDP_CONTACT` | unset | `contact` in the support document: where notices about the `_browserid` record go |
 | `DULYBOUND_COOKIE_DOMAIN` | unset | a parent of both the site and the handle domain to set the session cookie for, when neither is under the other (`dulybound.org` for `app.dulybound.org` + `users.dulybound.org`) |
+| `DULYBOUND_COOKIE_NAME` | `dulybound_session` | the session cookie's name (staging sets its own: production's cookie, set for `dulybound.org`, reaches it) |
 | `DULYBOUND_DB` | `~/.dulybound/dulybound.sqlite` | the SQLite file (the image sets `/data/dulybound.sqlite`) |
 | `DULYBOUND_INDEXER` | `https://index.dsp.fyi` | the indexer the public pages read the record through (browserid-pay `crates/indexer`) |
 | `DULYBOUND_MANAGER` | `manager@<host of DULYBOUND_ORIGIN>` | the manager's identity. Its domain must publish the same `_browserid` record as the handle domain |
@@ -635,14 +636,20 @@ and a `before` the indexer did not issue are the 404 page.
 
 ## Deploy
 
-`https://app.dulybound.org`, on the hobby dokku host (app `dulybound-app`,
-declared in sandmill-infra `apps/hobby/dulybound-app.conf`, config in
-`secrets/dulybound-app.env.age`). A push to main is a release:
-`release.yml` runs every release-candidate check, then `deploy.yml` builds
+`https://app.dulybound.org` (app `dulybound-app`) and its staging copy
+`https://staging.dulybound.org` (app `dulybound-staging`), both on the hobby
+dokku host, declared in sandmill-infra `apps/hobby/`, config in
+`secrets/<app>.env.age`. As browserid-ng and mingo: a push to main runs
+every release-candidate check (`release.yml`), then `stage.yml` builds
 `deploy/dulybound/Dockerfile` into `ghcr.io/vthunder/dulybound-app/dulybound`
-and releases it with `dokku git:from-image`. `make deploy` pushes and
-watches; `make release` releases HEAD's image by hand. The app answers on
-`users.dulybound.org` too (the identity provider), and the session cookie is
-set for `dulybound.org` (`DULYBOUND_COOKIE_DOMAIN`) so both see it. The
-`_browserid` TXT records of `users.dulybound.org` and `app.dulybound.org`
-(the manager's domain) hold the value the server logs at start.
+(`:<sha>`, `:staging`) and deploys it to staging. Production changes only on
+a promote: `make promote-plan`, then `make promote` (`promote.yml`), which
+deploys the staged image by digest and moves `:production`. Staging uses the
+production indexer, paymaster and relay, with its own identity provider
+(`users.staging.dulybound.org`), manager and database.
+
+Production answers on `users.dulybound.org` too (the identity provider), and
+its session cookie is set for `dulybound.org` (`DULYBOUND_COOKIE_DOMAIN`) so
+both see it; staging, which that cookie also reaches, names its own
+(`DULYBOUND_COOKIE_NAME`). The `_browserid` TXT records of each handle domain
+and each manager domain (`app.`, `staging.`)(the manager's domain) hold the value the server logs at start.

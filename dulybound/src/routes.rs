@@ -26,7 +26,6 @@ use crate::store::{HandleOutcome, Session, Store};
 use crate::verify::{DnssecVerifier, PresentationVerifier};
 use crate::views::Views;
 
-pub const SESSION_COOKIE: &str = "dulybound_session";
 /// The header a script sends the session's CSRF value in. (A form sends it
 /// as its `csrf` field.)
 pub const CSRF_HEADER: &str = "x-csrf-token";
@@ -209,7 +208,7 @@ impl AppState {
 
 /// The request's session, if its cookie names a live one.
 pub(crate) fn current_session(st: &AppState, cookies: &Cookies) -> Result<Option<Session>, AppError> {
-    match cookies.get(SESSION_COOKIE) {
+    match cookies.get(&st.config.cookie_name) {
         Some(c) => Ok(st.store.session(c.value())?),
         None => Ok(None),
     }
@@ -218,7 +217,7 @@ pub(crate) fn current_session(st: &AppState, cookies: &Cookies) -> Result<Option
 /// HttpOnly, 30 days, Secure outside dev. SameSite=Lax: every page that uses
 /// the session is on this site, and Lax keeps the cookie off cross-site POSTs.
 fn session_cookie(config: &Config, value: String, max_age: CookieDuration) -> Cookie<'static> {
-    let mut b = Cookie::build((SESSION_COOKIE, value))
+    let mut b = Cookie::build((config.cookie_name.clone(), value))
         .path("/")
         .http_only(true)
         .same_site(SameSite::Lax)
@@ -421,7 +420,7 @@ pub async fn session_from_presentation(
 
     let account = st.store.find_or_create_account(&verified.address)?;
     // A sign-in replaces whatever session this browser had.
-    if let Some(old) = cookies.get(SESSION_COOKIE) {
+    if let Some(old) = cookies.get(&st.config.cookie_name) {
         st.store.delete_session(old.value())?;
     }
     let (sid, csrf) = st.store.create_session(account.id, &verified.issuer)?;

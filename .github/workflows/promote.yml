@@ -1,0 +1,119 @@
+# PROMOTE: put what is staged into production. Started by hand, never by a
+# push. For each app it compares the image tagged :staging (pushed by
+# release.yml after the checks passed) with the one tagged :production, and
+# where they differ deploys the staged image to the production app BY DIGEST
+# and then moves :production (and :latest) to it. Nothing is rebuilt: what
+# was tested on staging is what runs.
+#
+#   gh workflow run promote.yml                    # everything staged
+#   gh workflow run promote.yml -f apps=dulybound   # only this one
+#   gh workflow run promote.yml -f dry_run=true    # list, change nothing
+#
+# One job works out which apps differ (scripts/promote-plan.sh, the same
+# script `make promote-plan` runs locally); only those apps get a deploy job,
+# and the deploy jobs run side by side. An app with no :staging tag is
+# skipped. Until an app has a :production tag, :latest stands in for it.
+name: promote
+
+on:
+  workflow_dispatch:
+    inputs:
+      apps:
+        description: "Apps to promote: all, or dulybound"
+        default: all
+      dry_run:
+        description: "List what would be promoted and change nothing"
+        type: boolean
+        default: false
+
+# Shares the release group: a promote waits for a running release and the
+# other way round.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: plan
+    # Only the canonical repo deploys (forks run this file too), and only from main.
+    if: github.repository == 'vthunder/dulybound-app' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+      any: ${{ steps.plan.outputs.any }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Compare staged and production
+        id: plan
+        env:
+          APPS: ${{ inputs.apps }}
+        run: scripts/promote-plan.sh "$APPS" --matrix | tee -a "$GITHUB_STEP_SUMMARY"
+
+  promote:
+    name: promote ${{ matrix.app }}
+    needs: plan
+    if: ${{ !inputs.dry_run && needs.plan.outputs.any == 'true' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      # Side by side: a deploy is mostly pulling the image and waiting for the
+      # new container, so the apps do not hold each other up.
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    env:
+      IMAGE: ${{ matrix.image }}
+      DIGEST: ${{ matrix.digest }}
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Join the tailnet (the host's SSH is not reachable from the internet)
+        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci
+          # 1.106 is the first release whose WireGuard handshakes include ML-KEM-768.
+          version: 1.106.3
+          ping: ${{ vars.DOKKU_HOST }}
+      - name: Deploy the staged image to production
+        env:
+          DOKKU_SSH_KEY: ${{ secrets.DOKKU_SSH_KEY }}
+          DOKKU_HOST: ${{ vars.DOKKU_HOST }}
+          DOKKU_KNOWN_HOSTS: ${{ vars.DOKKU_KNOWN_HOSTS }}
+          DOKKU_APP: ${{ matrix.dokku }}
+        run: |
+          mkdir -p ~/.ssh
+          echo "$DOKKU_SSH_KEY" > ~/.ssh/dokku_key
+          chmod 600 ~/.ssh/dokku_key
+          # The host key is pinned (repo variable), and only its RSA key is accepted.
+          echo "$DOKKU_KNOWN_HOSTS" > ~/.ssh/known_hosts
+          # Dokku's step headings are shown as they arrive, so the log's own
+          # timestamps say where a deploy spends its time. The rest of the
+          # output is kept back and shown only when the deploy fails.
+          set +e
+          ssh -i ~/.ssh/dokku_key -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=rsa-sha2-512 \
+            "dokku@$DOKKU_HOST" git:from-image "$DOKKU_APP" "$IMAGE@$DIGEST" 2>&1 \
+            | tee /tmp/deploy.log | grep --line-buffered -E '^(----->|=====>) '
+          status=${PIPESTATUS[0]}
+          set -e
+          [ "$status" -eq 0 ] && exit 0
+          # `git:from-image` exits 1 on an unchanged image digest: a no-op, not a failure.
+          if grep -q "No changes detected" /tmp/deploy.log; then
+            echo "no-op: image digest unchanged (already deployed)"
+          else
+            tail -30 /tmp/deploy.log; exit 1
+          fi
+      - name: Record what production runs
+        run: docker buildx imagetools create -t "$IMAGE:production" -t "$IMAGE:latest" "$IMAGE@$DIGEST"

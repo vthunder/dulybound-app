@@ -28,6 +28,9 @@ pub struct Config {
     /// session cookie for, when neither is under the other
     /// (app.dulybound.org and users.dulybound.org share dulybound.org).
     pub cookie_parent: Option<String>,
+    /// The session cookie's name. Staging under dulybound.org sets its own
+    /// (production's cookie, set for dulybound.org, reaches it too).
+    pub cookie_name: String,
     /// Base URL of the indexer the public pages read the record through
     /// (browserid-pay's `crates/indexer`), no trailing slash.
     pub indexer: String,
@@ -95,6 +98,7 @@ impl Config {
             db_path: std::env::var("DULYBOUND_DB")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| home().join(".dulybound").join("dulybound.sqlite")),
+            cookie_name: env_or("DULYBOUND_COOKIE_NAME", "dulybound_session"),
             cookie_parent: std::env::var("DULYBOUND_COOKIE_DOMAIN").ok().map(|d| d.trim().trim_start_matches('.').to_lowercase()).filter(|d| !d.is_empty()),
             indexer: env_or("DULYBOUND_INDEXER", "https://index.dsp.fyi").trim_end_matches('/').to_string(),
             dev: std::env::var("DULYBOUND_DEV")
@@ -279,6 +283,7 @@ mod tests {
             idp_contact: None,
             db_path: PathBuf::from("/nonexistent"),
             cookie_parent: None,
+            cookie_name: "dulybound_session".into(),
             indexer: "http://indexer.invalid".into(),
             manager_identity: format!("manager@{}", host_of_origin(origin)),
             manager_key_file: PathBuf::from("/nonexistent"),

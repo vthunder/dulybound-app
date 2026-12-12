@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-12T20:55:42Z
-updated_at: 2026-12-12T21:05:45Z
+updated_at: 2026-12-12T21:53:14Z
 ---
 
 Dan, 2026-12-12: public repo on GitHub, set up as the other deployments (sandmill-infra), deployed at app.dulybound.org.
@@ -18,4 +18,14 @@ Dan, 2026-12-12: public repo on GitHub, set up as the other deployments (sandmil
 - [x] DOKKU_SSH_KEY (RSA: the host refuses ed25519), DOKKU_KNOWN_HOSTS
 - [ ] TS_OAUTH_CLIENT_ID / TS_OAUTH_SECRET (Dan), then DOKKU_HOST=100.86.117.108 (until then CI builds and pushes; make release deploys)
 - [ ] _browserid TXT for users.dulybound.org and app.dulybound.org (Dan, Namecheap)
-- [ ] Resend: verify dulybound.org, then DULYBOUND_RESEND_KEY (Dan)
+- [x] Resend: verify dulybound.org, then DULYBOUND_RESEND_KEY (Dan)
+
+## Staging and promote (Dan, 2026-12-12)
+
+Push to main stages (dulybound-staging at staging.dulybound.org); make promote deploys the staged image to app.dulybound.org by digest, as browserid-ng and mingo. Staging names its own session cookie (production's is set for dulybound.org and reaches it).
+
+- [x] release.yml -> stage.yml; promote.yml + scripts/promote-plan.sh (mingo's); Makefile; README
+- [x] DULYBOUND_COOKIE_NAME
+- [ ] sandmill-infra dulybound-staging app, first staging deploy, TLS
+- [ ] Staging _browserid TXT records (Dan): _browserid.users.staging and _browserid.staging
+- [x] Mail: the account's send-only key, From requests@dulybound.org (app.dulybound.org is not a verified sender)
