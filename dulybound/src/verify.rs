@@ -44,11 +44,19 @@ pub struct Verified {
 }
 
 impl Verified {
-    /// A person signing in: an unscoped presentation of nobody's grant but
-    /// their own. A presentation with scopes is a grant to act within them
-    /// (an agent's), not a person signing in.
+    /// A person signing in: their own grant to themselves, scoped to
+    /// `login` (what a browser's sign-in presents) or to nothing. Anything
+    /// else is a grant to act within other scopes, or for someone else (an
+    /// agent's), not a person signing in. Agents' own addresses are kept out
+    /// separately: the handle domain cannot sign in as a person.
     pub fn sign_in(self) -> Result<Self, String> {
-        if self.manager.is_some() || !self.scopes.is_empty() {
+        if self.manager.is_some() {
+            return Err("a managed agent's presentation is not a person signing in".into());
+        }
+        if !identity_eq(&self.address, &self.grantee) {
+            return Err(format!("a grant from {} to {} is not a person signing in", self.address, self.grantee));
+        }
+        if self.scopes.iter().any(|s| s != LOGIN_SCOPE) {
             return Err(format!("presentation is scoped ({:?}), not a sign-in", self.scopes));
         }
         Ok(self)
@@ -138,7 +146,10 @@ mod tests {
     #[test]
     fn a_sign_in_is_unscoped_and_nobody_elses() {
         assert!(verified("ada@example.com", "ada@example.com", &[], None).sign_in().is_ok());
-        assert!(verified("ada@example.com", "ada@example.com", &[LOGIN_SCOPE], None).sign_in().is_err());
+        // What a browser's sign-in presents: the person's own grant, `login`.
+        assert!(verified("ada@example.com", "ada@example.com", &[LOGIN_SCOPE], None).sign_in().is_ok());
+        assert!(verified("ada@example.com", "ada@example.com", &[LOGIN_SCOPE, "pay:commit"], None).sign_in().is_err());
+        assert!(verified("ada@example.com", "bo@example.com", &[LOGIN_SCOPE], None).sign_in().is_err());
         assert!(verified("ada@example.com", "ada+x@example.com", &[], Some("m@example.com")).sign_in().is_err());
     }
 }

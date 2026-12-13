@@ -292,7 +292,10 @@ impl PresentationVerifier for StubVerifier {
                     address: address.to_string(),
                     issuer: address.rsplit('@').next().unwrap_or("").to_lowercase(),
                     grantee: address.to_string(),
-                    scopes: Vec::new(),
+                    // What a browser's sign-in presents: the person's own
+                    // grant, scoped to `login` (an unscoped stub hid that
+                    // Dulybound refused every real sign-in).
+                    scopes: vec!["login".to_string()],
                     manager: None,
                 }),
                 (Some("stub"), ..) => Err("stub: not a presentation for this audience".to_string()),
