@@ -950,8 +950,10 @@ async fn the_budget_counts_a_calendar_month_and_starts_again() {
     assert_eq!(s.commit(&small, "90.00").await.json()["ok"], true);
     assert_eq!(s.app().paymaster.commits_asked(), 3);
 
-    // The last second of the month: still over. The first of the next: the budget starts again.
-    s.app().set_time(month_after - 1);
+    // The month's last minute: still over. (Not its last second: the test
+    // clock is the real one plus an offset, so a second can tick before the
+    // check and land it in the next month.) The next month: the budget starts again.
+    s.app().set_time(month_after - 60);
     assert_eq!(s.check("190.00").await["error"], "over_budget");
     s.app().set_time(month_after + 9 * DAY);
     s.fresh();
