@@ -417,7 +417,23 @@ async fn an_agent_is_never_passed_more_than_the_person_allowed() {
         assert_eq!(claims.exp - claims.iat, 24 * 3600);
         assert_eq!(grant["expires_at"], claims.exp);
         let payload = String::from_utf8(B64.decode(parts[0].split('.').nth(1).unwrap()).unwrap()).unwrap();
-        assert!(!payload.contains("budget") && !payload.contains("500"));
+        // Not a substring search for "500": a time or a hash can hold those
+        // digits by chance. No field names a limit, and no value is one.
+        fn walk(v: &Value, out: &mut Vec<String>) {
+            match v {
+                Value::Object(m) => m.iter().for_each(|(k, v)| { out.push(k.clone()); walk(v, out) }),
+                Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+                Value::String(s) => out.push(s.clone()),
+                Value::Number(n) => out.push(n.to_string()),
+                _ => {}
+            }
+        }
+        let mut seen = vec![];
+        walk(&serde_json::from_str(&payload).unwrap(), &mut seen);
+        for x in &seen {
+            assert!(!x.contains("budget") && !x.contains("limit"), "{x}");
+            assert!(!["500", "500.00", "$500.00", "50000"].contains(&x.as_str()), "{x}");
+        }
     }
 }
 
