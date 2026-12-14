@@ -230,6 +230,36 @@ async fn declining_at_the_wallet_changes_nothing() {
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
 }
 
+// The broker signed people's grants in the retired browserid-warrant-v1
+// format until 2026-12-14, and agents refuse a bundle carrying one. Dulybound
+// keeps none that arrive, and asks again for any it already holds.
+#[tokio::test]
+async fn a_grant_in_the_retired_v1_format_is_not_kept_and_one_held_is_asked_for_again() {
+    let w = world().await;
+    let ada = sign_in_with_handle(&w.app, ADA, "ada").await;
+    let wallet = wallet(&w.app, &ada).await;
+    let filed = post_json(&w.app, "/api/grants/request", Some(&ada), Some(&ada.csrf), json!({ "ceiling": "100" })).await;
+    wallet.allow_v1(&w.fake, filed.json()["code"].as_str().unwrap());
+    let polled = post_json(&w.app, "/api/grants/poll", Some(&ada), Some(&ada.csrf), json!({})).await;
+    assert_eq!(polled.json()["status"], "failed");
+    assert!(w.app.state.store.grants(1).unwrap().is_empty());
+
+    // Held from before the fix: both manager grants in v1.
+    for (audience, scopes) in [
+        (RECORD_AUDIENCE, vec!["manage:agents", "action:post", "path:/agreements/**", "path:/u/**", "path:/communities/**"]),
+        (RELAY_AUDIENCE, vec!["manage:agents", "message"]),
+    ] {
+        let pair = wallet.v1_pair(ADA_ID, MANAGER, "svc.dulybound-manager", audience, scopes.into_iter().map(String::from).collect());
+        let exp = chrono::Utc::now().timestamp() + 86_400;
+        w.app.state.store.put_grant(1, audience, &pair, None, exp).unwrap();
+    }
+    assert!(get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Dulybound cannot manage agents for you yet"));
+    // Allowing again, now in v2, replaces them.
+    allow_dulybound(&w, &ada, &wallet, "100").await;
+    assert!(w.app.state.store.grants(1).unwrap().iter().all(|g| g.current_format()));
+    assert!(!get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Dulybound cannot manage agents for you yet"));
+}
+
 #[tokio::test]
 async fn grants_the_wallet_did_not_sign_for_this_person_are_not_kept() {
     let w = world().await;

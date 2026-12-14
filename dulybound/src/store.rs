@@ -75,9 +75,19 @@ pub struct Grant {
 }
 
 impl Grant {
-    /// Usable now: not withdrawn and not expired.
+    /// Usable now: not withdrawn, not expired, and in the current format.
+    /// The broker signed `browserid-warrant-v1` until 2026-12-14; agents
+    /// refuse a v1 grant inside the bundles they are handed, so one counts as
+    /// missing here and the person is asked again.
     pub fn live(&self, now: i64) -> bool {
-        self.withdrawn_at.is_none() && self.expires_at > now
+        self.withdrawn_at.is_none() && self.expires_at > now && self.current_format()
+    }
+
+    /// The warrant is `browserid-warrant-v2`.
+    pub fn current_format(&self) -> bool {
+        let warrant = self.pair.split('~').next().unwrap_or_default();
+        browserid_core::device::Warrant::parse(warrant)
+            .is_ok_and(|w| w.claims().typ == browserid_core::device::TYP_WARRANT_V2)
     }
 }
 

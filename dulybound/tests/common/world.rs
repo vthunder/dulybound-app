@@ -269,8 +269,34 @@ impl Wallet {
         self.allow_at(fake, code, &fake.status_uri);
     }
 
+    /// The same, signed as the broker's page signed until 2026-12-14: in the
+    /// retired `browserid-warrant-v1` format, holder at the top level.
+    pub fn allow_v1(&self, fake: &Fake, code: &str) {
+        self.sign_all(fake, code, &fake.status_uri, true);
+    }
+
     /// The same, with the grants living at the registry `status_uri` names.
     pub fn allow_at(&self, fake: &Fake, code: &str, status_uri: &str) {
+        self.sign_all(fake, code, status_uri, false);
+    }
+
+    /// One `warrant~config_cert` in the retired v1 format.
+    pub fn v1_pair(&self, grantor: &str, grantee: &str, holder: &str, audience: &str, scopes: Vec<String>) -> String {
+        let warrant = Warrant::create(
+            grantor,
+            grantee,
+            HolderMatcher::new(holder).unwrap(),
+            audience,
+            scopes,
+            chrono::Duration::days(90),
+            &self.config,
+            Some(StatusRef { uri: "https://registry.example/status/1".into(), idx: 1 }),
+        )
+        .unwrap();
+        format!("{}~{}", warrant.encoded(), self.config_cert)
+    }
+
+    fn sign_all(&self, fake: &Fake, code: &str, status_uri: &str, v1: bool) {
         let mut requests = fake.requests.lock().unwrap();
         let entry = requests.iter_mut().find(|r| r.0 == code).expect("a filed request");
         let body = &entry.1;
@@ -281,6 +307,13 @@ impl Wallet {
             .map(|grant| {
                 let mut idx = self.next_idx.lock().unwrap();
                 *idx += 1;
+                if v1 {
+                    let scopes: Vec<String> = grant["scopes"].as_array().unwrap().iter()
+                        .map(|s| s.as_str().map(str::to_string).unwrap_or_else(|| s["scope"].as_str().unwrap().to_string()))
+                        .collect();
+                    let pair = self.v1_pair(body["grantor"].as_str().unwrap(), body["grantee"].as_str().unwrap(), body["grantee_holder"].as_str().unwrap(), grant["audience"].as_str().unwrap(), scopes);
+                    return json!({ "audience": grant["audience"], "warrant": pair });
+                }
                 let warrant = Warrant::create_v2(
                     body["grantor"].as_str().unwrap(),
                     body["grantee"].as_str().unwrap(),

@@ -24,7 +24,7 @@
 use browserid_agent::manager::{Manager, RecordRequest};
 use browserid_agent::AgentError;
 use browserid_core::chain::{AgentRegistration, MANAGE_AGENTS};
-use browserid_core::device::{AccessCert, AccessPresentation, DeviceCert, HolderMatcher, Warrant, DEVICE_CERT_VALIDITY_DAYS};
+use browserid_core::device::{AccessCert, AccessPresentation, DeviceCert, HolderMatcher, Warrant, DEVICE_CERT_VALIDITY_DAYS, TYP_WARRANT_V2};
 use browserid_core::identity::identity_eq;
 use browserid_core::{Assertion, Cap, Holder, KeyPair, Purpose, ScopeEntry, ScopeParams};
 use serde_json::{json, Value};
@@ -341,6 +341,9 @@ pub fn accept_grants(
         }
         warrant.verify(cert.public_key()).map_err(|_| "warrant: not signed by the config cert's key")?;
         let claims = warrant.claims();
+        if claims.typ != TYP_WARRANT_V2 {
+            return Err(format!("warrant: {} is retired; agents refuse it", claims.typ));
+        }
         if !identity_eq(&claims.grantor, grantor) || !identity_eq(&claims.grantee, &st.config.manager_identity) {
             return Err(format!("warrant: from {} to {}", claims.grantor, claims.grantee));
         }
