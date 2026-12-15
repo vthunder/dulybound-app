@@ -120,7 +120,7 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
         vars.insert("ceiling".into(), json!(standing.ceiling().map(limits::dollars)));
         vars.insert("default_ceiling".into(), json!(limits::dollars(manager::DEFAULT_CEILING_CENTS)));
         vars.insert("paymaster".into(), json!(paymaster_name(st).await));
-        vars.insert("ceiling_use".into(), crate::pay_pages::ceiling_use_vars(st, account.id, &standing).await);
+        vars.insert("ceiling_use".into(), crate::pay_pages::ceiling_use_vars(st, account.id).await);
         // Why Dulybound cannot manage agents now, when it cannot.
         let gate = match (standing.manages(), standing.manager_withdrawn()) {
             (true, _) => "",
@@ -133,7 +133,7 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
         vars.insert("withdrawn".into(), withdrawn_vars(st, session, &standing));
         vars.insert("connect_origin".into(), json!(st.config.origin));
         let screen = screens::by_route(MY_AGENTS);
-        st.views.page(screen.template, screen.title, nav_for("agents", Some(session)), &st.config.origin, vars)
+        st.views.page(screen.template, screen.title, nav_for(st, "agents", Some(session)), &st.config.origin, vars)
     };
     match build.await {
         Ok(body) => (status, Html(body)).into_response(),
@@ -419,7 +419,7 @@ pub async fn withdraw(State(st): State<Shared>, cookies: Cookies, Form(form): Fo
             vec![st.config.record_audience.as_str(), st.config.relay_audience.as_str()],
             "Managing agents and deals withdrawn",
         ),
-        Some("money") => (vec![st.config.paymaster.as_str()], "Committing money withdrawn"),
+        Some("money") => (vec![st.config.paymaster.as_str()], "Paying for deals withdrawn"),
         _ => return AppError::BadRequest("which is agents or money".into()).into_response(),
     };
     let done = (|| -> Result<(), AppError> {

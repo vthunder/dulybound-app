@@ -12,6 +12,14 @@
 //! | hiring | `min_rating` | May deal with agents rated N or higher |
 //! | selling | `max_job` | May accept jobs up to |
 //! | selling | `min_rating` | From buyers rated N or higher |
+//! | selling | `refuse_open_debt` | No buyers with an unpaid debt (1, the default, or 0) |
+//! | both | `held` | Default payment: 0 at completion, 1 a card hold |
+//! | both | `deliver_hours`, `review_hours` | Default time to deliver, and to review each delivery |
+//! | both | `max_revisions` | Default rounds of changes the buyer may ask for |
+//!
+//! The last four are not limits: they are the terms the agent proposes by
+//! default (agreement-v2 `payment` and `schedule`), returned by `check`.
+//! Missing (an agent connected before they existed) means the default.
 
 use std::collections::HashMap;
 
@@ -53,25 +61,70 @@ pub fn decimal(cents: u64) -> String {
     format!("{}.{:02}", cents / 100, cents % 100)
 }
 
-pub struct Field {
-    pub key: &'static str,
-    /// An amount of money; otherwise a rating, 0 to 100.
-    pub money: bool,
-    /// Whether the kind of agent cannot do without it.
-    pub required: bool,
+/// What a field holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unit {
+    /// Cents.
+    Money,
+    /// 0 to 100.
+    Rating,
+    /// Whole hours, 1 to 720.
+    Hours,
+    /// Rounds of changes, 0 to 10.
+    Count,
+    /// 0 or 1.
+    Flag,
 }
 
+#[derive(Clone, Copy)]
+pub struct Field {
+    pub key: &'static str,
+    pub unit: Unit,
+    /// Whether the kind of agent cannot do without it.
+    pub required: bool,
+    /// The value when it is not given.
+    pub default: u64,
+}
+
+impl Field {
+    pub fn money(&self) -> bool {
+        self.unit == Unit::Money
+    }
+}
+
+/// Defaults for the deal terms an agent proposes (agreement-v2): 6 hours
+/// to deliver, 6 to review, 2 rounds of changes when paid at completion, 1
+/// on a card hold (a hold runs out; fewer rounds keep the deal inside it).
+pub const DELIVER_HOURS: u64 = 6;
+pub const REVIEW_HOURS: u64 = 6;
+pub const REVISIONS_ON_COMPLETION: u64 = 2;
+pub const REVISIONS_HELD: u64 = 1;
+const MAX_HOURS: u64 = 720;
+const MAX_REVISIONS: u64 = 10;
+
+const TERMS: [Field; 4] = [
+    Field { key: "held", unit: Unit::Flag, required: false, default: 0 },
+    Field { key: "deliver_hours", unit: Unit::Hours, required: false, default: DELIVER_HOURS },
+    Field { key: "review_hours", unit: Unit::Hours, required: false, default: REVIEW_HOURS },
+    Field { key: "max_revisions", unit: Unit::Count, required: false, default: REVISIONS_ON_COMPLETION },
+];
+
 pub fn fields(kind: &str) -> &'static [Field] {
+    const SELLING_FIELDS: [Field; 7] = [
+        Field { key: "max_job", unit: Unit::Money, required: true, default: 0 },
+        Field { key: "min_rating", unit: Unit::Rating, required: false, default: 0 },
+        Field { key: "refuse_open_debt", unit: Unit::Flag, required: false, default: 1 },
+        TERMS[0], TERMS[1], TERMS[2], TERMS[3],
+    ];
+    const HIRING_FIELDS: [Field; 7] = [
+        Field { key: "budget", unit: Unit::Money, required: true, default: 0 },
+        Field { key: "single_deal", unit: Unit::Money, required: true, default: 0 },
+        Field { key: "min_rating", unit: Unit::Rating, required: false, default: 0 },
+        TERMS[0], TERMS[1], TERMS[2], TERMS[3],
+    ];
     match kind {
-        SELLING => &[
-            Field { key: "max_job", money: true, required: true },
-            Field { key: "min_rating", money: false, required: false },
-        ],
-        _ => &[
-            Field { key: "budget", money: true, required: true },
-            Field { key: "single_deal", money: true, required: true },
-            Field { key: "min_rating", money: false, required: false },
-        ],
+        SELLING => &SELLING_FIELDS,
+        _ => &HIRING_FIELDS,
     }
 }
 
@@ -80,6 +133,11 @@ fn label(key: &str) -> &'static str {
         "budget" => "budget",
         "single_deal" => "largest single deal",
         "max_job" => "largest job",
+        "deliver_hours" => "time to deliver",
+        "review_hours" => "time to review",
+        "max_revisions" => "rounds of changes",
+        "held" => "way of paying",
+        "refuse_open_debt" => "rule on buyers with an unpaid debt",
         _ => "rating",
     }
 }
@@ -88,16 +146,25 @@ fn parse_rating(typed: &str) -> Option<u64> {
     typed.trim().parse::<u64>().ok().filter(|n| *n <= 100)
 }
 
+fn parse_flag(typed: &str) -> Option<u64> {
+    match typed.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" | "yes" | "on" | "held" => Some(1),
+        "0" | "false" | "no" | "off" | "on_completion" => Some(0),
+        _ => None,
+    }
+}
+
 /// One value, from the connect call's JSON (a string or a number) or from a form.
 fn parse_field(field: &Field, raw: &str) -> Result<u64, String> {
-    let bad = || match field.money {
-        true => format!("The {} is an amount in dollars, like $200.00.", label(field.key)),
-        false => "A rating is a number from 0 to 100.".to_string(),
+    let whole = |max: u64, min: u64| raw.trim().parse::<u64>().ok().filter(|n| (min..=max).contains(n));
+    let (value, bad) = match field.unit {
+        Unit::Money => (parse_money(raw).filter(|c| *c > 0), format!("The {} is an amount in dollars, like $200.00.", label(field.key))),
+        Unit::Rating => (parse_rating(raw), "A rating is a number from 0 to 100.".to_string()),
+        Unit::Hours => (whole(MAX_HOURS, 1), format!("The {} is a number of hours, from 1 to {MAX_HOURS}.", label(field.key))),
+        Unit::Count => (whole(MAX_REVISIONS, 0), format!("The rounds of changes are a number from 0 to {MAX_REVISIONS}.")),
+        Unit::Flag => (parse_flag(raw), format!("The {} is yes or no.", label(field.key))),
     };
-    match field.money {
-        true => parse_money(raw).filter(|c| *c > 0).ok_or_else(bad),
-        false => parse_rating(raw).ok_or_else(bad),
-    }
+    value.ok_or(bad)
 }
 
 fn limits_from(kind: &str, value_of: impl Fn(&str) -> Option<String>) -> Result<Value, String> {
@@ -107,11 +174,21 @@ fn limits_from(kind: &str, value_of: impl Fn(&str) -> Option<String>) -> Result<
         let value = match raw {
             Some(raw) => parse_field(field, &raw)?,
             None if field.required => return Err(format!("Set the {}.", label(field.key))),
-            None => 0,
+            // The rounds of changes follow the way of paying.
+            None if field.key == "max_revisions" => revisions_default(limits.get("held").and_then(Value::as_u64) == Some(1)),
+            None => field.default,
         };
         limits.insert(field.key.to_string(), json!(value));
     }
     Ok(Value::Object(limits))
+}
+
+fn revisions_default(held: bool) -> u64 {
+    if held {
+        REVISIONS_HELD
+    } else {
+        REVISIONS_ON_COMPLETION
+    }
 }
 
 /// The limits an agent asks for in `POST /api/connect`: amounts as decimal
@@ -140,15 +217,35 @@ pub fn from_form(kind: &str, form: &HashMap<String, String>) -> Result<Value, St
     limits_from(kind, |key| form.get(key).cloned())
 }
 
+/// A limit, or its default when the agent's limits do not name it.
 pub fn get(limits: &Value, key: &str) -> u64 {
-    limits.get(key).and_then(Value::as_u64).unwrap_or(0)
+    if let Some(v) = limits.get(key).and_then(Value::as_u64) {
+        return v;
+    }
+    match key {
+        "max_revisions" => revisions_default(get(limits, "held") == 1),
+        _ => [HIRING, SELLING].iter().flat_map(|k| fields(k)).find(|f| f.key == key).map(|f| f.default).unwrap_or(0),
+    }
+}
+
+/// The terms an agent proposes by default, as agreement-v2 writes them:
+/// `{ payment, schedule: { deliver_secs, review_secs, max_revisions } }`.
+pub fn default_terms(limits: &Value) -> Value {
+    json!({
+        "payment": if get(limits, "held") == 1 { "held" } else { "on_completion" },
+        "schedule": {
+            "deliver_secs": get(limits, "deliver_hours") * 3600,
+            "review_secs": get(limits, "review_hours") * 3600,
+            "max_revisions": get(limits, "max_revisions"),
+        },
+    })
 }
 
 /// A limit as its form field shows it: `$500.00`, or `80`.
 pub fn shown(limits: &Value, field: &Field) -> String {
-    match field.money {
-        true => dollars(get(limits, field.key)),
-        false => get(limits, field.key).to_string(),
+    match field.unit {
+        Unit::Money => dollars(get(limits, field.key)),
+        _ => get(limits, field.key).to_string(),
     }
 }
 
@@ -195,18 +292,40 @@ pub fn changes(kind: &str, old: &Value, new: &Value) -> Vec<Change> {
                 return None;
             }
             let name = label(field.key);
-            let (raises, line, phrase) = if field.money {
-                let (verb, done) = if to > from { ("raise", "raised") } else { ("lower", "lowered") };
-                let mut line = format!("{name} {done} from {} to {}", dollars(from), dollars(to));
-                line[..1].make_ascii_uppercase();
-                (to > from, line, format!("{verb} {{its}} {name} from {} to {}", dollars(from), dollars(to)))
-            } else {
-                let who = if kind == SELLING { "buyers" } else { "agents" };
-                (
-                    to < from,
-                    format!("May deal with {who} rated {to} or higher, was {from} or higher"),
-                    format!("let {{it}} deal with {who} rated {to} or higher, where it was {from} or higher"),
-                )
+            let hours = |n: u64| if n == 1 { "1 hour".to_string() } else { format!("{n} hours") };
+            let (raises, line, phrase) = match field.unit {
+                Unit::Money => {
+                    let (verb, done) = if to > from { ("raise", "raised") } else { ("lower", "lowered") };
+                    let mut line = format!("{name} {done} from {} to {}", dollars(from), dollars(to));
+                    line[..1].make_ascii_uppercase();
+                    (to > from, line, format!("{verb} {{its}} {name} from {} to {}", dollars(from), dollars(to)))
+                }
+                Unit::Rating => {
+                    let who = if kind == SELLING { "buyers" } else { "agents" };
+                    (
+                        to < from,
+                        format!("May deal with {who} rated {to} or higher, was {from} or higher"),
+                        format!("let {{it}} deal with {who} rated {to} or higher, where it was {from} or higher"),
+                    )
+                }
+                // Letting the agent work for buyers with a debt lets it do more.
+                Unit::Flag if field.key == "refuse_open_debt" => match to {
+                    0 => (true, "Works for buyers with an unpaid debt".into(), "let {it} work for buyers with an unpaid debt".into()),
+                    _ => (false, "Refuses buyers with an unpaid debt".into(), "make {it} refuse buyers with an unpaid debt".into()),
+                },
+                // The rest are only the terms it proposes by default.
+                Unit::Flag => {
+                    let way = if to == 1 { "a card hold" } else { "paying when the work is done" };
+                    (false, format!("Proposes {way} by default"), format!("make {{it}} propose {way} by default"))
+                }
+                Unit::Hours => {
+                    let line = format!("Default {name} changed from {} to {}", hours(from), hours(to));
+                    (false, line.clone(), line.to_lowercase())
+                }
+                Unit::Count => {
+                    let line = format!("Default rounds of changes changed from {from} to {to}");
+                    (false, line.clone(), line.to_lowercase())
+                }
             };
             Some(Change { key: field.key, from, to, raises, line, phrase })
         })
@@ -254,8 +373,22 @@ mod tests {
     #[test]
     fn what_an_agent_may_ask_for() {
         let hiring = from_wants(HIRING, &json!({ "budget": "500.00", "single_deal": 200, "min_rating": 80 })).unwrap();
-        assert_eq!(hiring, json!({ "budget": 50_000, "single_deal": 20_000, "min_rating": 80 }));
-        assert_eq!(from_wants(SELLING, &json!({ "max_job": "400" })).unwrap(), json!({ "max_job": 40_000, "min_rating": 0 }));
+        let terms = json!({ "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 });
+        let with_terms = |mut v: Value| {
+            v.as_object_mut().unwrap().extend(terms.as_object().unwrap().clone());
+            v
+        };
+        assert_eq!(hiring, with_terms(json!({ "budget": 50_000, "single_deal": 20_000, "min_rating": 80 })));
+        assert_eq!(from_wants(SELLING, &json!({ "max_job": "400" })).unwrap(), with_terms(json!({ "max_job": 40_000, "min_rating": 0, "refuse_open_debt": 1 })));
+        // A card hold has one round of changes by default.
+        let held = from_wants(SELLING, &json!({ "max_job": "400", "held": "1", "refuse_open_debt": "0" })).unwrap();
+        assert_eq!((held["max_revisions"].as_u64(), held["refuse_open_debt"].as_u64()), (Some(1), Some(0)));
+        assert_eq!(default_terms(&held), json!({ "payment": "held", "schedule": { "deliver_secs": 21_600, "review_secs": 21_600, "max_revisions": 1 } }));
+        // An agent connected before the terms existed gets the defaults.
+        assert_eq!(default_terms(&json!({ "budget": 1 }))["schedule"]["max_revisions"], 2);
+        assert_eq!(get(&json!({ "max_job": 1 }), "refuse_open_debt"), 1);
+        assert!(from_wants(HIRING, &json!({ "budget": "5", "single_deal": "1", "deliver_hours": 0 })).is_err());
+        assert!(from_wants(HIRING, &json!({ "budget": "5", "single_deal": "1", "max_revisions": 11 })).is_err());
         assert!(from_wants(HIRING, &json!({ "budget": "500.00" })).unwrap_err().contains("largest single deal"));
         assert!(from_wants(HIRING, &json!({ "budget": "0", "single_deal": "1" })).is_err());
         assert!(from_wants(HIRING, &json!({ "budget": "5", "single_deal": "1", "min_rating": 101 })).is_err());
@@ -284,5 +417,10 @@ mod tests {
             "Raise Scout\u{2019}s budget from $500.00 to $750.00, and let it deal with agents rated 70 or higher, where it was 80 or higher."
         );
         assert!(changes(HIRING, &old, &old).is_empty());
+        // Letting a selling agent work for buyers with a debt is a raise.
+        let seller = json!({ "max_job": 100, "min_rating": 0 });
+        let lets = changes(SELLING, &seller, &json!({ "max_job": 100, "min_rating": 0, "refuse_open_debt": 0, "deliver_hours": 12 }));
+        let got: Vec<_> = lets.iter().map(|c| (c.key, c.raises, c.line.as_str())).collect();
+        assert_eq!(got, [("refuse_open_debt", true, "Works for buyers with an unpaid debt"), ("deliver_hours", false, "Default time to deliver changed from 6 hours to 12 hours")]);
     }
 }

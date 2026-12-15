@@ -330,7 +330,7 @@ fn limit_strings(kind: &str, stored: &Value) -> Value {
             .iter()
             .map(|f| {
                 let v = limits::get(stored, f.key);
-                (f.key.to_string(), if f.money { json!(limits::decimal(v)) } else { json!(v) })
+                (f.key.to_string(), if f.money() { json!(limits::decimal(v)) } else { json!(v) })
             })
             .collect(),
     )
@@ -365,6 +365,8 @@ struct LeadIn<'a> {
     /// The request the ceiling is being raised for, when one sent the person
     /// here: the agent's name, and the least the ceiling must be for its deal.
     needs: Option<(String, u64)>,
+    /// The ceiling the person typed on the Money page, above the grant's cap.
+    wanted: Option<u64>,
 }
 
 async fn lead_in(st: &AppState, session: &Session, standing: &Standing, lead: LeadIn<'_>) -> Response {
@@ -377,7 +379,7 @@ async fn lead_in(st: &AppState, session: &Session, standing: &Standing, lead: Le
     };
     let asked_budget = lead.link.filter(|l| l.kind == limits::HIRING).map(|l| limits::get(&l.wants, "budget"));
     // On the way from a request, the field starts at what its deal needs.
-    let ceiling = standing.ceiling().unwrap_or(DEFAULT_CEILING_CENTS).max(lead.needs.as_ref().map(|n| n.1).unwrap_or(0));
+    let ceiling = lead.wanted.unwrap_or_else(|| standing.ceiling().unwrap_or(DEFAULT_CEILING_CENTS)).max(lead.needs.as_ref().map(|n| n.1).unwrap_or(0));
     let mut vars = Map::new();
     vars.insert("needs".into(), json!(lead.needs.as_ref().map(|(agent, least)| json!({ "agent": agent, "least": limits::dollars(*least) }))));
     vars.insert("csrf".into(), json!(session.csrf));
@@ -394,7 +396,7 @@ async fn lead_in(st: &AppState, session: &Session, standing: &Standing, lead: Le
     vars.insert("asked_more".into(), json!(asked_budget.is_some_and(|b| b > DEFAULT_CEILING_CENTS)));
     vars.insert("link_until".into(), json!(lead.link.map(|l| record::day_time(Some(l.expires_at)).to_uppercase())));
     vars.insert("withdrawn".into(), withdrawn_vars(st, session, standing));
-    let nav = nav_for(if lead.link.is_some() { "agents" } else { "settings" }, Some(session));
+    let nav = nav_for(st, if lead.link.is_some() { "agents" } else { "settings" }, Some(session));
     let title = if lead.link.is_some() { TITLE } else { "Allow Dulybound" };
     html(st.views.page("pages/allow.html", title, nav, &st.config.origin, vars))
 }
@@ -429,6 +431,8 @@ pub struct NextQuery {
     /// The request this trip is for (`/requests/:id`, "Raise the ceiling").
     #[serde(rename = "for")]
     pub for_request: Option<i64>,
+    /// The ceiling to start the field at (from the Money page).
+    pub ceiling: Option<String>,
 }
 
 /// What the person's own open request needs of the ceiling: everything used
@@ -436,8 +440,8 @@ pub struct NextQuery {
 async fn needs_of(st: &AppState, session: &Session, standing: &Standing, id: i64) -> Option<(String, u64)> {
     let request = st.store.request(id, st.now()).ok().flatten().filter(|r| r.account_id == session.account.id && r.state == "open")?;
     let agent = st.store.agent(request.agent_id).ok().flatten()?;
-    let used = match crate::money::pay_account(st, session.account.id, standing).await {
-        crate::money::PayAccount::Known(status) => status.ceiling.map(|c| c.used).unwrap_or(0),
+    let used = match crate::money::ceiling_now(st, session.account.id, standing).await {
+        Ok(Some(c)) => c.used(),
         _ => 0,
     };
     Some((agent.display, used + request.total))
@@ -460,7 +464,8 @@ pub async fn allow_page(State(st): State<Shared>, cookies: Cookies, Query(q): Qu
         Some(id) => needs_of(&st, &session, &standing, id).await,
         None => None,
     };
-    lead_in(&st, &session, &standing, LeadIn { next: &next, link: None, needs }).await
+    let wanted = q.ceiling.as_deref().and_then(limits::parse_money).filter(|c| *c > 0);
+    lead_in(&st, &session, &standing, LeadIn { next: &next, link: None, needs, wanted }).await
 }
 
 // --------------------------------------------------------------------------
@@ -489,12 +494,12 @@ pub async fn api_grants_request(
         .filter(|c| *c > 0)
         .ok_or_else(|| AppError::BadRequest("The ceiling is an amount in dollars, like $100.00.".into()))?;
     // The paymaster must be the one configured, and answering.
-    st.paymaster.listing().await.map_err(|detail| {
+    let listing = st.paymaster.listing().await.map_err(|detail| {
         tracing::warn!("the paymaster could not be read: {detail}");
         AppError::Unavailable("The paymaster could not be read just now. Try again in a moment.".into())
     })?;
     let standing = Standing::load(&st, session.account.id)?;
-    let grants = manager::grants_to_ask(&st, &standing, ceiling);
+    let grants = manager::grants_to_ask(&st, &standing, ceiling, listing.may_fund());
 
     // A request still open for the same things is used again, so a page
     // opened twice does not leave two cards at the wallet.
@@ -503,7 +508,7 @@ pub async fn api_grants_request(
             return Ok(Json(json!({ "code": open.code, "identity": identity, "verification_uri": open.uri })));
         }
     }
-    let filed = manager::file_request(&st, &identity, grants).await?;
+    let filed = manager::file_request(&st, &identity, grants, &manager::ask_message(listing.name(), ceiling)).await?;
     st.store.put_grant_request(session.account.id, &filed)?;
     Ok(Json(json!({ "code": filed.code, "identity": identity, "verification_uri": filed.uri })))
 }
@@ -563,8 +568,10 @@ pub async fn api_grants_poll(State(st): State<Shared>, cookies: Cookies, headers
                 };
                 st.store.add_history(account.id, None, &format!("Ceiling set to {} a month", limits::dollars(ceiling)), &detail, &by)?;
             }
-            // A new ceiling: what the paymaster said of the account is stale,
-            // and a request that waited on this trip may go ahead now.
+            // A new ceiling: it is the new grant's cap (any lower one set
+            // here gives way), what the paymaster said of the account is
+            // stale, and a request that waited on this trip may go ahead now.
+            st.store.clear_ceiling(account.id)?;
             st.forget_status(account.id);
             crate::requests::after_ceiling_for_account(&st, account.id).await?;
             status("allowed")
@@ -601,8 +608,8 @@ fn connect_page(st: &AppState, session: Option<&Session>, status: StatusCode, mu
         vars.entry(key.to_string()).or_insert(default);
     }
     let nav = match session.and_then(|s| s.account.handle.as_ref()) {
-        Some(_) => nav_for("agents", session),
-        None => nav_for("signin", None),
+        Some(_) => nav_for(st, "agents", session),
+        None => nav_for(st, "signin", None),
     };
     match st.views.page("pages/connect.html", TITLE, nav, &st.config.origin, vars) {
         Ok(body) => (status, Html(body)).into_response(),
@@ -677,7 +684,7 @@ pub async fn connect(State(st): State<Shared>, cookies: Cookies, Path(code): Pat
     };
     // 4. Dulybound may not manage agents for this person (yet, or any more).
     if !standing.manages() {
-        return lead_in(&st, &session, &standing, LeadIn { next: &here, link: Some(&link), needs: None }).await;
+        return lead_in(&st, &session, &standing, LeadIn { next: &here, link: Some(&link), needs: None, wanted: None }).await;
     }
     // 6. The request.
     request_view(&st, &session, &standing, &link, None, StatusCode::OK).await

@@ -112,6 +112,7 @@
 <div class="li row between"><span class="sm">Rating</span><span class="id">{{ record.rating or "None yet" }}</span></div>
 <div class="li row between"><span class="sm">Deals settled</span><span class="id">{{ record.settled }}</span></div>
 <div class="li row between"><span class="sm">Disputes won, lost</span><span class="id">{{ record.won }}, {{ record.lost }}</span></div>
+{% if record.headline %}<p class="sm">{{ record.headline }}</p>{% endif %}
 <p class="sm mut li" style="padding-bottom: 0">The record is not part of the listing. Nobody can edit it.</p>
 </section>
 

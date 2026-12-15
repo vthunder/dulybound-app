@@ -5,8 +5,10 @@
 //!
 //!   * to manage agents for them: a grant carrying `manage:agents` at the
 //!     record and one at the relay, beside the scopes agents are passed;
-//!   * to commit their money up to a ceiling: a plain grant at the
-//!     paymaster (`pay:setup`, `pay:commit` with the cap). This one is not
+//!   * to pay for their deals when the work is done, never more than their
+//!     ceiling a month: a plain grant at the paymaster (`pay:charge` with the
+//!     ceiling as its cap, `pay:read`, and `pay:fund` where the paymaster
+//!     offers test credit; agreement-v2, "The grant"). This one is not
 //!     passed on: the manager presents it itself.
 //!
 //! With the first, Dulybound connects agents with no further trip: it
@@ -37,9 +39,14 @@ use crate::store::{Agent, Grant, GrantRequest};
 /// The manager's holder: every grant to it binds to exactly this one.
 pub const MANAGER_HOLDER: &str = "svc.dulybound-manager";
 
-pub const PAY_SETUP: &str = "pay:setup";
-pub const PAY_COMMIT: &str = "pay:commit";
-/// The ceiling counts by the calendar month (agreement-v1, "The grant").
+/// Ask for approvals, place holds, charge on completion (agreement-v2). Its
+/// cap is the person's ceiling: a backstop at the paymaster.
+pub const PAY_CHARGE: &str = "pay:charge";
+/// The account's status: balance, what needs the person, the cap's use.
+pub const PAY_READ: &str = "pay:read";
+/// Add test credit, on a paymaster that offers it.
+pub const PAY_FUND: &str = "pay:fund";
+/// The ceiling counts by the calendar month.
 pub const CEILING_WINDOW: &str = "P1M";
 pub const CURRENCY: &str = "USD";
 /// The ceiling the lead-in proposes.
@@ -165,12 +172,20 @@ impl Standing {
         self.manager_grants().is_some()
     }
 
-    /// The paymaster grant, when it can be used now.
+    /// The paymaster grant, when it can be used now. One with the retired
+    /// escrow scopes (`pay:setup`, `pay:commit`) cannot: the paymaster
+    /// refuses them, and the person is asked again.
     pub fn money(&self) -> Option<&Grant> {
-        self.paymaster.as_ref().filter(|g| g.live(Self::now()))
+        self.paymaster.as_ref().filter(|g| g.live(Self::now()) && g.carries(PAY_CHARGE))
     }
 
-    /// The ceiling in cents, when Dulybound may commit money now.
+    /// Dulybound holds a paymaster grant in the retired escrow scopes.
+    pub fn money_retired(&self) -> bool {
+        self.paymaster.as_ref().is_some_and(|g| g.live(Self::now()) && !g.carries(PAY_CHARGE))
+    }
+
+    /// The cap of the grant, in cents, when Dulybound may pay now: the most
+    /// the person's ceiling may be without a new trip to the wallet.
     pub fn ceiling(&self) -> Option<u64> {
         self.money().and_then(|g| g.cap.as_ref()).and_then(|c| c["amount"].as_str()).and_then(limits::parse_money)
     }
@@ -205,8 +220,9 @@ pub fn account_page(registry: &str) -> String {
 // --------------------------------------------------------------------------
 
 /// What to ask for: the manager grants (unless held and usable), and the
-/// paymaster grant with this ceiling.
-pub fn grants_to_ask(st: &AppState, standing: &Standing, ceiling_cents: u64) -> Vec<Value> {
+/// paymaster grant with this ceiling. `fund`: the paymaster may offer test
+/// credit, so `pay:fund` is asked for too.
+pub fn grants_to_ask(st: &AppState, standing: &Standing, ceiling_cents: u64, fund: bool) -> Vec<Value> {
     let with_marker = |scopes: &[&str]| -> Vec<Value> {
         std::iter::once(MANAGE_AGENTS).chain(scopes.iter().copied()).map(|s| json!(s)).collect()
     };
@@ -215,20 +231,29 @@ pub fn grants_to_ask(st: &AppState, standing: &Standing, ceiling_cents: u64) -> 
         grants.push(json!({ "audience": st.config.record_audience, "scopes": with_marker(RECORD_SCOPES) }));
         grants.push(json!({ "audience": st.config.relay_audience, "scopes": with_marker(RELAY_SCOPES) }));
     }
-    grants.push(json!({
-        "audience": st.config.paymaster,
-        "scopes": [
-            PAY_SETUP,
-            { "scope": PAY_COMMIT, "cap": { "amount": limits::decimal(ceiling_cents), "currency": CURRENCY, "window": CEILING_WINDOW } },
-        ],
-    }));
+    let mut pay = vec![
+        json!({ "scope": PAY_CHARGE, "cap": { "amount": limits::decimal(ceiling_cents), "currency": CURRENCY, "window": CEILING_WINDOW } }),
+        json!(PAY_READ),
+    ];
+    if fund {
+        pay.push(json!(PAY_FUND));
+    }
+    grants.push(json!({ "audience": st.config.paymaster, "scopes": pay }));
     grants
+}
+
+/// The words the wallet shows beside the request.
+pub fn ask_message(paymaster: &str, ceiling_cents: u64) -> String {
+    format!(
+        "Let Dulybound manage your agents and pay for your deals through {paymaster} when the work is done, never more than {} a month.",
+        limits::dollars(ceiling_cents)
+    )
 }
 
 /// File the request at the broker (`POST /agent-provision/request`, as
 /// mingo's poster does): the person's handle identity is the grantor, the
 /// manager the grantee, bound to the manager's holder.
-pub async fn file_request(st: &AppState, grantor: &str, grants: Vec<Value>) -> Result<GrantRequest, AppError> {
+pub async fn file_request(st: &AppState, grantor: &str, grants: Vec<Value>, message: &str) -> Result<GrantRequest, AppError> {
     let asked = json!({ "audiences": grants.iter().map(|g| g["audience"].clone()).collect::<Vec<_>>(), "grants": grants });
     let url = format!("{}/agent-provision/request", st.config.broker_origin());
     let body = json!({
@@ -240,7 +265,7 @@ pub async fn file_request(st: &AppState, grantor: &str, grants: Vec<Value>) -> R
         "grantee_holder": MANAGER_HOLDER,
         "grants": asked["grants"],
         "label": "Dulybound",
-        "message": "Dulybound manages agents and deals for you, and commits your money up to the ceiling you set.",
+        "message": message,
     });
     let unavailable = |detail: String| {
         tracing::warn!("the broker could not be asked: {detail}");
@@ -356,9 +381,9 @@ pub fn accept_grants(
         let carries = |scope: &str| claims.scopes.iter().any(|s| s.scope() == scope);
         let cap = if audience == &st.config.paymaster {
             // The ceiling is what the wallet signed, not what was typed here.
-            let cap = claims.scopes.iter().find(|s| s.scope() == PAY_COMMIT).and_then(|s| s.params()).and_then(|p| p.cap.clone());
+            let cap = claims.scopes.iter().find(|s| s.scope() == PAY_CHARGE).and_then(|s| s.params()).and_then(|p| p.cap.clone());
             let cap = cap.ok_or("paymaster grant: no ceiling")?;
-            if !carries(PAY_SETUP) || carries(MANAGE_AGENTS) {
+            if !carries(PAY_READ) || carries(MANAGE_AGENTS) {
                 return Err("paymaster grant: not the scopes asked for".into());
             }
             Some(json!({ "amount": cap.amount, "currency": cap.currency, "window": cap.window }))
@@ -545,10 +570,10 @@ pub fn device_confirmation(_account_id: i64, _what: &str) -> Result<(), AppError
     Ok(())
 }
 
-/// A `pay:commit` entry, as a grant carries the ceiling (tests, and stage 4).
+/// A `pay:charge` entry, as a grant carries the ceiling (tests).
 pub fn ceiling_scope(cents: u64) -> ScopeEntry {
     ScopeEntry::Parameterized(ScopeParams {
-        scope: PAY_COMMIT.into(),
+        scope: PAY_CHARGE.into(),
         mode: None,
         cap: Some(Cap { amount: limits::decimal(cents), currency: CURRENCY.into(), window: Some(CEILING_WINDOW.into()) }),
         counterparties: None,

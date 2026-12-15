@@ -12,9 +12,10 @@
 //!   * Raise the ceiling (a deal over the ceiling): a trip to the wallet for
 //!     a new ceiling, then back; the deal goes ahead once it fits.
 //!
-//! Allowing a request made at commit commits the deal there and then.
-//! Allowing one made before the agent signed lets it through when the agent
-//! comes to commit (within a day, the same other side, no more money).
+//! Allowing a request made at approval has the deal approved there and
+//! then. Allowing one made before the agent signed lets it through when the
+//! agent comes to have it approved (within a day, the same other side, no
+//! more money).
 //! The agent learns the answer by polling `POST /api/requests/poll`.
 
 use std::collections::HashMap;
@@ -31,7 +32,7 @@ use crate::indexer::Record;
 use crate::limits;
 use crate::mail::{simple_html, Mail};
 use crate::manager::{self, Standing};
-use crate::money::{self, Deal, Outcome, PayAccount, OVER_BUDGET, OVER_CEILING, OVER_LIMIT};
+use crate::money::{self, Deal, Outcome, OVER_BUDGET, OVER_CEILING, OVER_LIMIT};
 use crate::paymaster::{Ceiling, Money};
 use crate::record::{self, Names, Who};
 use crate::routes::{check_csrf, nav_for, person, redirect, AppState, Shared};
@@ -46,7 +47,8 @@ const POLLS_PER_MINUTE: u32 = 120;
 /// What a request is opened about.
 pub struct Asking<'a> {
     pub kind: &'a str,
-    /// `check` or `commit`.
+    /// `check`, or `commit` (made when the agent asked for approval; the
+    /// stored name is kept from escrow).
     pub origin: &'a str,
     pub agreement: Option<&'a str>,
     pub terms: Option<&'a Value>,
@@ -100,7 +102,7 @@ pub struct Seen {
     pub money: Money,
     pub single_deal: u64,
     pub budget: u64,
-    /// Committed by the agent this calendar month.
+    /// Approved for the agent this calendar month.
     pub used: u64,
     /// When the next month starts.
     pub month_ends: i64,
@@ -119,9 +121,12 @@ impl Seen {
         });
         let (used, month_ends) = money::budget_used(st, agent, st.now())?;
         let standing = Standing::load(st, request.account_id)?;
-        let ceiling = match money::pay_account(st, request.account_id, &standing).await {
-            PayAccount::Known(status) => status.ceiling,
-            _ => None,
+        let ceiling = match money::ceiling_now(st, request.account_id, &standing).await {
+            Ok(c) => c.map(|c| c.view()),
+            Err(e) => {
+                tracing::warn!("the ceiling could not be counted: {e:?}");
+                None
+            }
         };
         Ok(Self {
             request: request.clone(),
@@ -150,8 +155,8 @@ impl Seen {
         self.used + self.total() > self.budget
     }
 
-    /// Over the ceiling now. When the paymaster cannot be read, a request
-    /// opened for the ceiling is taken to be over it still.
+    /// Over the ceiling now. When it cannot be counted, a request opened for
+    /// the ceiling is taken to be over it still.
     pub fn over_ceiling(&self) -> bool {
         match &self.ceiling {
             Some(c) => self.total() > c.left(),
@@ -190,7 +195,7 @@ impl Seen {
     fn money_sentence(&self) -> String {
         let m = &self.money;
         format!(
-            "It commits {} in all: the price of {}, the paymaster\u{2019}s fee of {}, the adjudicator\u{2019}s fee of {} (returned to you if the deal ends without a dispute) and a contribution of {}.",
+            "It may cost {} in all, paid when the work is done: the price of {}, the paymaster\u{2019}s fee of {}, the adjudicator\u{2019}s fee of {} (only if there is a dispute) and a contribution of {}.",
             limits::dollars(m.total()),
             limits::dollars(m.price),
             limits::dollars(m.paymaster_fee),
@@ -218,8 +223,8 @@ impl Seen {
             first.push_str(&format!("{}, ", self.job().trim_end_matches('.')));
         }
         first.push_str(&price);
-        if let Some(due) = self.money.deadline {
-            first.push_str(&format!(", due by {}", record::day_long(Some(due))));
+        if let Some(s) = self.money.schedule {
+            first.push_str(&format!(", delivered within {}", record::span(s.deliver_secs)));
         }
         first.push('.');
         let left = self.budget.saturating_sub(self.used);
@@ -230,7 +235,7 @@ impl Seen {
                     Some(c) => format!(" ({} left of {})", limits::dollars(c.left()), limits::dollars(c.amount)),
                     None => String::new(),
                 };
-                format!("{own} It is over your ceiling at {}, which covers all your agents together{ceiling}, so {name} is waiting for you. No money moved.", self.paymaster)
+                format!("{own} It is over your monthly ceiling, which covers all your agents together{ceiling}, so {name} is waiting for you. No money moved.")
             }
             OVER_BUDGET => format!(
                 "It is over what is left of {name}\u{2019}s budget this month ({} of {}), so {name} is waiting for you.",
@@ -284,7 +289,7 @@ impl Seen {
             "other": self.other.json(), "job": self.job(),
             "price": d(m.price), "paymaster_fee": d(m.paymaster_fee), "adjudicator_fee": d(m.adjudicator_fee),
             "contribution": d(m.contribution), "total": d(total),
-            "due": m.deadline.map(|t| record::day_long(Some(t))).unwrap_or_default(),
+            "due": m.schedule.map(|s| format!("within {} of the start", record::span(s.deliver_secs))).unwrap_or_default(),
             "card": self.card.map(|(rating, settled, lost)| json!({ "rating": rating, "settled": settled, "lost": lost })),
             "record_line": self.record_line().unwrap_or_default(),
             "single_deal": d(self.single_deal), "budget": d(self.budget), "used": d(self.used),
@@ -321,7 +326,7 @@ fn load(st: &AppState, request: &Request) -> Result<(Agent, Account), AppError> 
 }
 
 /// The person allowed an open request (`answer`: `once`, `raise` or
-/// `ceiling`). One made at commit is committed now; if the paymaster then
+/// `ceiling`). One made at approval is approved now; if the paymaster then
 /// says it is over the ceiling, the request stays open, as one about the
 /// ceiling. Returns whether the request is now answered.
 async fn go_ahead(st: &AppState, request: &Request, answer: &str, by: &str) -> Result<bool, AppError> {
@@ -407,7 +412,7 @@ async fn page(st: &AppState, session: &Session, request: &Request, error: &str, 
         let mut vars = Map::new();
         vars.insert("csrf".into(), json!(session.csrf));
         vars.insert("r".into(), r);
-        st.views.page("pages/request.html", crate::screens::by_route("/requests/:id").title, nav_for("overview", Some(session)), &st.config.origin, vars)
+        st.views.page("pages/request.html", crate::screens::by_route("/requests/:id").title, nav_for(st, "overview", Some(session)), &st.config.origin, vars)
     };
     match build.await {
         Ok(body) => (status, Html(body)).into_response(),
@@ -476,7 +481,7 @@ pub async fn answer(
             }
             "once" | "raise" => {
                 if seen.over_ceiling() {
-                    let why = format!("This deal is over your ceiling. {} enforces it, and it is raised only at your identity provider.", seen.paymaster);
+                    let why = "This deal is over your monthly ceiling. Raise the ceiling first, or decline.".to_string();
                     return Ok(page(&st, &session, &request, &why, None, StatusCode::CONFLICT).await);
                 }
                 let mut sentence = format!("Allow {}\u{2019}s deal with {} for {}", agent.display, request.counterparty, limits::dollars(request.total));
@@ -526,12 +531,13 @@ pub async fn answer(
 // --------------------------------------------------------------------------
 // POST /api/requests/poll  { presentation, id }
 //   -> { status: open, expires_at, interval }
-//    | { status: allowed, commit: { ok, … } | null }
+//    | { status: allowed, approve: { ok, … } | null, commit: (the same) }
 //    | { status: declined | expired, detail }
 // `presentation`: the agent signed in as itself (`money::agent_call`); only
-// its own requests are found. `commit` is what committing came to, for a
-// request made at commit; `null` for one made before signing (the agent
-// goes on to sign and commit).
+// its own requests are found. `approve` is what approving came to, for a
+// request made at approval; `null` for one made before signing (the agent
+// goes on to sign and ask for approval). `commit` repeats it, for agents
+// written for escrow.
 // --------------------------------------------------------------------------
 pub async fn api_poll(State(st): State<Shared>, headers: HeaderMap, body: String) -> Response {
     if let Err(e) = crate::connect::limited(&st, &headers, "request-poll", POLLS_PER_MINUTE) {
@@ -559,7 +565,7 @@ pub async fn api_poll(State(st): State<Shared>, headers: HeaderMap, body: String
         }
         let body = match request.state.as_str() {
             REQUEST_OPEN => json!({ "status": "open", "expires_at": request.expires_at, "interval": POLL_INTERVAL_SECS }),
-            REQUEST_ALLOWED => json!({ "status": "allowed", "commit": request.result }),
+            REQUEST_ALLOWED => json!({ "status": "allowed", "approve": request.result, "commit": request.result }),
             state => json!({ "status": state, "detail": "No money moved." }),
         };
         Ok(Json(body).into_response())

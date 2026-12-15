@@ -76,7 +76,9 @@ fn hash(v: &Value) -> String {
     sha256(canonical(v).as_bytes())
 }
 
-const MONEY_KEYS: [&str; 4] = ["price", "fees", "contribution", "latest_deadline_at"];
+/// The money part's members: escrow's (v1) deadline, and paid at
+/// completion's (agreement-v2) payment and schedule. A deal carries one set.
+const MONEY_KEYS: [&str; 6] = ["price", "fees", "contribution", "latest_deadline_at", "payment", "schedule"];
 
 /// The proposal's commitment over flat terms: `H({ money: H(money), rest:
 /// H(rest) })`, the money part carrying `v` and the terms' `money_salt`.

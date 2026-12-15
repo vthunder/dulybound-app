@@ -372,6 +372,7 @@ async fn record_vars(st: &AppState, identity: &str) -> Value {
     let row = listed.ok().and_then(|p| p.rows.into_iter().find(|a| record::text(a, "identity") == identity));
     json!({
         "rating": card["score"].as_f64().map(|s| (s.round() as i64).to_string()).unwrap_or_default(),
+        "headline": record::headline(&card),
         "settled": row.as_ref().map(|a| record::count(a, "/agreements/by_status/settled")).unwrap_or(0),
         "won": record::count(&card, "/counts/ruled_mostly_for"),
         "lost": record::count(&card, "/counts/rulings_against"),
@@ -420,7 +421,7 @@ async fn page(st: &AppState, session: &Session, shown: Shown<'_>, status: Status
             vars.insert("record".into(), record_vars(st, &agent.identity).await);
         }
         let screen = screens::by_route(MY_LISTING);
-        st.views.page(screen.template, screen.title, nav_for("listing", Some(session)), &st.config.origin, vars)
+        st.views.page(screen.template, screen.title, nav_for(st, "listing", Some(session)), &st.config.origin, vars)
     };
     match build.await {
         Ok(body) => (status, Html(body)).into_response(),
@@ -496,7 +497,7 @@ mod tests {
                 { "title": "Single question", "detail": "One answer with sources.", "price": "90" },
                 { "title": "Dependency audit", "price": { "amount": "650.00", "currency": "USD" } },
             ],
-            "terms": ["Payment is committed before work starts."],
+            "terms": ["Paid when the work is done."],
         })
     }
 

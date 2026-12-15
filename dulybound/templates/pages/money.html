@@ -1,12 +1,9 @@
 {# From the design canvas screen Money.dc.html. mine.rs: money.
-   moves: Dulybound's ledger, newest first: each deal a hiring agent committed (price, the two fees and
-   the contribution), and the adjudicator's fee coming back when the record shows the deal settled by
-   acceptance (agreement-v1, "look"). held, committed, returned: sums over the same ledger; held counts
-   the deals the record shows not yet settled. The ceiling and "Paying and being paid" are the
-   paymaster's status (pay: pay_pages.rs card_vars).
-   Not drawn, because no source has them: the balance and "Not committed", the "Test credit" callout
-   and stamps, receipts (the "Receipt" links and "A receipt, opened"), what a ruling paid or returned
-   (sealed in the ruling) and what a selling agent was paid (on Earnings, without amounts). #}
+   moves: Dulybound's ledger, newest first: each deal a hiring agent had approved (paid when the work
+   is done; agreement-v2), and older escrow deals as they were. The balance and needs: the paymaster's
+   status (pay:read), its words escaped and never followed as links. ceiling: Dulybound's own count
+   (_ceiling.html). earned: the prices of paid selling deals Dulybound has a figure for. may_fund:
+   the "Add test credit" form (pay:fund). #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
@@ -17,7 +14,7 @@
 <div class="main stack-l">
 
 <section class="card">
-<div class="row between" style="padding-bottom: 12px"><h2 class="h2">Every movement</h2><span class="sm mut">Newest first. What your agents committed through Dulybound.</span></div>
+<div class="row between" style="padding-bottom: 12px"><h2 class="h2">Every movement</h2><span class="sm mut">Newest first. The deals your agents made through Dulybound. Amounts in brackets are not paid yet.</span></div>
 {% for m in moves %}
 <div class="li row">
 <span class="id mut" style="flex: 0 0 60px">{{ m.when }}</span>
@@ -26,7 +23,7 @@
 <a class="lnk sm" href="{{ m.href }}" style="flex: 0 0 60px; justify-content: flex-end">Deal</a>
 </div>
 {% else %}
-<p class="li sm">Nothing yet. When one of your hiring agents commits to a deal, it is here.</p>
+<p class="li sm">Nothing yet. When one of your hiring agents makes a deal, it is here.</p>
 {% endfor %}
 {% if earlier %}<p class="li" style="padding-bottom: 0"><a class="btn" href="{{ earlier }}">Show earlier</a></p>{% endif %}
 </section>
@@ -34,36 +31,41 @@
 </div>
 <aside class="side stack-l">
 
-<section class="card raise stack">
-<div class="kv"><span class="lbl">Committed to open deals, with fees</span><span class="amt" style="font-size: 28px; line-height: 32px">{{ held }}</span><span class="sm mut">Held by {{ pay.name }}, your paymaster</span></div>
-<div>
-<div class="li row between"><span class="sm">Committed in all{% if since %}, since {{ since }}{% endif %}</span><span class="id">{{ committed }}</span></div>
-<div class="li row between" style="padding-bottom: 0"><span class="sm">Returned</span><span class="id">{{ returned }}</span></div>
-</div>
-<p class="sm mut">{{ pay.name }} holds committed money until a deal is settled. Neither side can move it meanwhile.</p>
-</section>
-
-{% if pay.state == "known" and pay.ceiling %}
-<section class="card stack">
-<div class="row between"><h2 class="h2">Ceiling</h2><span class="sm"><span class="id">{{ pay.used }}</span> of <span class="id">{{ pay.ceiling }}</span></span></div>
-<div class="bar" role="img" aria-label="{{ pay.used }} used of {{ pay.ceiling }}"><div style="width: {{ pay.used_pct }}%; background: #141214"></div></div>
-<p class="sm"><span class="id">{{ pay.left }}</span> left. {% if pay.resets %}Counts again from {{ pay.resets }}.{% else %}Nothing committed yet: it counts from your first deal.{% endif %}</p>
-<p class="sm mut">The most all your agents together can commit through {{ pay.name }}. Changing it is a trip to your identity provider.</p>
-<a class="lnk" href="/settings/paymaster#ceiling">Change the ceiling</a>
-</section>
-
-<section class="card stack">
-<div class="row between"><h2 class="h2">Paying and being paid</h2><span class="stamp{% if not pay.ready %} t-off{% endif %}">{{ pay.stamp }}</span></div>
-<p class="sm">Your payment method and payout details are kept by your paymaster, {{ pay.name }}, not by Dulybound.</p>
-<a class="btn" href="/settings">Go to Settings, Paymaster</a>
-<p class="sm mut">Adding or changing either happens on the paymaster&rsquo;s own page, opened from there.</p>
-</section>
-{% else %}
-<section class="card stack">
-<h2 class="h2">Ceiling</h2>
-{% include "_paymaster_card.html" %}
+{% if needs %}
+<section class="callout stack-s" id="needs">
+<h2 class="h2">Needs you</h2>
+{% for n in needs %}<p class="sm">{{ n.words }}{% if n.deal %} <a class="lnk" href="{{ n.deal }}">See the deal</a>{% endif %}</p>{% endfor %}
+<p class="sm mut">From {{ pay.name }}, your paymaster.</p>
 </section>
 {% endif %}
+
+<section class="card raise stack">
+<div class="kv"><span class="lbl">Balance at {{ pay.name }}</span><span class="amt" style="font-size: 28px; line-height: 32px">{% if balance %}{{ balance }}{% else %}&mdash;{% endif %}</span><span class="sm mut">{% if can_pay is none %}Not known just now.{% elif can_pay %}Your agents can pay for their deals.{% else %}Your agents cannot pay yet: add funds.{% endif %}</span></div>
+<div>
+{% if ceiling %}<div class="li row between"><span class="sm">Promised to open deals</span><span class="id">{{ ceiling.promised }}</span></div>
+<div class="li row between"><span class="sm">Paid this month</span><span class="id">{{ ceiling.paid }}</span></div>{% endif %}
+{% if earned %}<div class="li row between"><span class="sm">Earned by your selling agents</span><span class="id">{{ earned }}</span></div>{% endif %}
+{% if any_held %}<div class="li row between"><span class="sm">Held for older deals</span><span class="id">{{ held }}</span></div>
+<div class="li row between"><span class="sm">Returned from older deals</span><span class="id">{{ returned }}</span></div>{% endif %}
+</div>
+<p class="sm mut">You pay when the work is done. Nothing is taken when a deal is made.</p>
+</section>
+
+{% if may_fund %}
+<section class="card stack" id="fund">
+<h2 class="h2">Add test credit</h2>
+<p class="sm">{{ pay.name }} gives test credit for trying deals out. It is not real money.</p>
+{% if fund_said %}<p class="sm b" role="status">{{ fund_said }}</p>{% endif %}
+<form class="row" method="post" action="/money/fund"><input type="hidden" name="csrf" value="{{ csrf }}"><label class="sm">Amount <input name="amount" inputmode="decimal" size="8" value="50.00"></label><button class="btn btn-p" type="submit">Add</button></form>
+</section>
+{% endif %}
+
+{% include "_ceiling.html" %}
+
+<section class="card stack">
+<h2 class="h2">Paymaster</h2>
+{% include "_paymaster_card.html" %}
+</section>
 
 </aside>
 </div>

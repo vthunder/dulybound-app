@@ -19,7 +19,7 @@ use browserid_core::device::AccessPresentation;
 use browserid_core::keys::KeyPair;
 use dulybound::config::{Config, ManagerKeys};
 use dulybound::mail::{Mail, MailFuture, Mailer};
-use dulybound::paymaster::{AccountStatus, Ceiling, ListingFuture, Money, PayError, PayFuture, Paymaster, PaymasterListing, Setup};
+use dulybound::paymaster::{AccountStatus, Approved, ListingFuture, Money, PayError, PayFuture, Paymaster, PaymasterListing};
 use dulybound::store::Store;
 use dulybound::verify::{PresentationVerifier, Verified, VerifyFuture};
 use dulybound::{build_router, AppState, Shared};
@@ -42,11 +42,14 @@ pub const PAYMASTER_NAME: &str = "Paymaster";
 /// One person's account at the fake paymaster.
 #[derive(Clone, Default)]
 pub struct PayAccountState {
+    /// What its approvals count against the cap (the backstop).
     pub used: u64,
-    /// When the first commit of the window was made.
+    /// When the first approval of the window was made.
     pub first_at: Option<i64>,
-    /// Committed agreements and what each took.
+    /// Approved agreements and what each may cost.
     pub committed: HashMap<String, u64>,
+    /// Test credit, in cents.
+    pub balance: u64,
 }
 
 #[derive(Default)]
@@ -54,26 +57,36 @@ pub struct PaymasterState {
     /// The identity provider's key: presentations are verified with it.
     pub idp_key: Option<browserid_core::PublicKey>,
     pub accounts: HashMap<String, PayAccountState>,
-    /// People who cannot pay / cannot be paid (everyone else can).
+    /// People who cannot pay (everyone else can).
     pub cannot_pay: HashSet<String>,
-    pub cannot_be_paid: HashSet<String>,
-    /// The refusal the next commits get, whatever they ask: `(status, error)`.
+    /// People with an open debt.
+    pub in_debt: HashSet<String>,
+    /// What needs each person: `{ kind, detail, amount?, agreement?, deadline? }`.
+    pub needs: HashMap<String, Vec<Value>>,
+    /// The refusal the next approvals get, whatever they ask: `(status, error)`.
     pub refuse: Option<(u16, String)>,
-    /// (grantor, agreement, terms) of every commit asked for with a good presentation.
+    /// (grantor, agreement, terms) of every approval asked for with a good presentation.
     pub commits_asked: Vec<(String, String, Value)>,
+    /// (grantor, amount) of every test credit added.
+    pub funds: Vec<(String, u64)>,
+    /// The refusal the next fund calls get.
+    pub refuse_fund: Option<(u16, String)>,
     pub status_calls: usize,
-    pub setups: usize,
+    /// The listing's hold, in seconds (`None`: no holds offered).
+    pub hold_secs: Option<i64>,
+    /// The listing says it gives test credit (`None`: it does not say).
+    pub test_credit: Option<bool>,
     /// What `GET /api/agreements/<id>` says of an agreement, when a test
-    /// sets it (a settlement, a refused ruling). Otherwise one it committed
-    /// is `committed`, and any other is 404.
+    /// sets it. Otherwise one it approved is `approved`, and any other is 404.
     pub views: HashMap<String, Value>,
 }
 
-/// Stands in for the paymaster: `/.well-known/paymaster` and the three
-/// manager calls of agreement-v1, in its shapes. It verifies the four-object
-/// presentation for its own origin, reads the ceiling from the `pay:commit`
-/// grant presented, counts what is committed against it, and commits an
-/// agreement once. It can be taken down.
+/// Stands in for the paymaster: `/.well-known/paymaster` and the manager
+/// calls of agreement-v2, in its shapes. It verifies the four-object
+/// presentation for its own origin, reads the ceiling from the `pay:charge`
+/// grant presented (refusing the retired `pay:commit` with `no_grant`),
+/// counts what is approved against it, and approves an agreement once. It
+/// can be taken down.
 #[derive(Clone, Default)]
 pub struct FakePaymaster {
     pub down: Arc<AtomicBool>,
@@ -84,13 +97,13 @@ fn refused<T>(status: u16, error: &str) -> Result<T, PayError> {
     Err(PayError::Refused { status, error: error.to_string(), detail: format!("the fake paymaster: {error}") })
 }
 
-/// The cap of the `pay:commit` scope inside a grant, in cents.
+/// The cap of the `pay:charge` scope inside a grant, in cents, and whether
+/// the grant carries `scope` as a plain entry.
 fn cap_of(warrant_jws: &str) -> Option<u64> {
-    let payload = warrant_jws.split('.').nth(1)?;
-    let claims: Value = serde_json::from_slice(&B64.decode(payload).ok()?).ok()?;
+    let claims = claims_of(warrant_jws)?;
     fn find(v: &Value) -> Option<u64> {
         match v {
-            Value::Object(o) if o.get("scope").and_then(Value::as_str) == Some("pay:commit") => {
+            Value::Object(o) if o.get("scope").and_then(Value::as_str) == Some("pay:charge") => {
                 dulybound::limits::parse_money(o.get("cap")?.get("amount")?.as_str()?)
             }
             Value::Object(o) => o.values().find_map(find),
@@ -101,9 +114,26 @@ fn cap_of(warrant_jws: &str) -> Option<u64> {
     find(&claims)
 }
 
+fn claims_of(warrant_jws: &str) -> Option<Value> {
+    let payload = warrant_jws.split('.').nth(1)?;
+    serde_json::from_slice(&B64.decode(payload).ok()?).ok()
+}
+
+fn carries(warrant_jws: &str, scope: &str) -> bool {
+    fn find(v: &Value, scope: &str) -> bool {
+        match v {
+            Value::String(s) => s == scope,
+            Value::Object(o) => o.get("scope").and_then(Value::as_str) == Some(scope) || o.values().any(|x| find(x, scope)),
+            Value::Array(l) => l.iter().any(|x| find(x, scope)),
+            _ => false,
+        }
+    }
+    claims_of(warrant_jws).is_some_and(|c| find(&c, scope))
+}
+
 impl FakePaymaster {
-    /// Who presents, and the ceiling their grant carries.
-    fn caller(&self, presentation: &str) -> Result<(String, u64), PayError> {
+    /// Who presents, the ceiling their grant carries, and the grant.
+    fn caller(&self, presentation: &str) -> Result<(String, u64, String), PayError> {
         if self.down.load(Ordering::SeqCst) {
             return Err(PayError::Unreachable("the fake paymaster is down".into()));
         }
@@ -119,24 +149,22 @@ impl FakePaymaster {
         if verified.grantee != MANAGER {
             return refused(401, "verification_failed");
         }
-        match cap_of(&parsed.warrant.encoded()) {
-            Some(cap) => Ok((verified.email, cap)),
+        let warrant = parsed.warrant.encoded();
+        match cap_of(warrant) {
+            Some(cap) => Ok((verified.email, cap, warrant.to_string())),
             None => refused(403, "no_grant"),
         }
     }
 
-    pub fn set(&self, grantor: &str, can_pay: bool, can_be_paid: bool) {
-        let mut guard = self.state.lock().unwrap();
-        let st = &mut *guard;
-        for (set, can) in [(&mut st.cannot_pay, can_pay), (&mut st.cannot_be_paid, can_be_paid)] {
-            match can {
-                true => set.remove(grantor),
-                false => set.insert(grantor.to_string()),
-            };
-        }
+    pub fn set(&self, grantor: &str, can_pay: bool, _can_be_paid: bool) {
+        let mut st = self.state.lock().unwrap();
+        match can_pay {
+            true => st.cannot_pay.remove(grantor),
+            false => st.cannot_pay.insert(grantor.to_string()),
+        };
     }
 
-    /// Refuse every commit with this code (`None`: as it normally would).
+    /// Refuse every approval with this code (`None`: as it normally would).
     pub fn refuse(&self, refusal: Option<(u16, &str)>) {
         self.state.lock().unwrap().refuse = refusal.map(|(s, e)| (s, e.to_string()));
     }
@@ -154,6 +182,42 @@ impl FakePaymaster {
         let view = json!({ "id": agreement, "state": state, "outcome": outcome });
         self.state.lock().unwrap().views.insert(agreement.to_string(), view);
     }
+
+    /// The deal ended with nothing charged: it no longer counts against the
+    /// backstop (agreement-v2, check 9).
+    pub fn ended(&self, agreement: &str) {
+        let mut st = self.state.lock().unwrap();
+        for account in st.accounts.values_mut() {
+            if let Some(total) = account.committed.get(agreement).copied() {
+                account.used = account.used.saturating_sub(total);
+                account.committed.insert(agreement.to_string(), 0);
+            }
+        }
+    }
+
+    /// Give this person an open debt, or clear it.
+    pub fn debt(&self, grantor: &str, open: bool) {
+        let mut st = self.state.lock().unwrap();
+        match open {
+            true => st.in_debt.insert(grantor.to_string()),
+            false => st.in_debt.remove(grantor),
+        };
+    }
+
+    /// What needs this person from now on.
+    pub fn needs(&self, grantor: &str, needs: Value) {
+        let list = needs.as_array().cloned().unwrap_or_default();
+        self.state.lock().unwrap().needs.insert(grantor.to_string(), list);
+    }
+
+    pub fn balance(&self, grantor: &str) -> u64 {
+        self.state.lock().unwrap().accounts.get(grantor).map(|a| a.balance).unwrap_or(0)
+    }
+
+    /// Offer card holds of this length (`None`: none).
+    pub fn holds(&self, secs: Option<i64>) {
+        self.state.lock().unwrap().hold_secs = secs;
+    }
 }
 
 impl Paymaster for FakePaymaster {
@@ -161,49 +225,46 @@ impl Paymaster for FakePaymaster {
         Box::pin(async move {
             match self.down.load(Ordering::SeqCst) {
                 true => Err("the fake paymaster is down".to_string()),
-                false => Ok(PaymasterListing {
-                    identity: PAYMASTER_IDENTITY.into(),
-                    origin: PAYMASTER.into(),
-                    listed_name: Some(PAYMASTER_NAME.into()),
-                    fee: Some(100),
-                    currencies: vec!["USD".into()],
-                }),
+                false => {
+                    let st = self.state.lock().unwrap();
+                    Ok(PaymasterListing {
+                        identity: PAYMASTER_IDENTITY.into(),
+                        origin: PAYMASTER.into(),
+                        listed_name: Some(PAYMASTER_NAME.into()),
+                        fee: Some(100),
+                        currencies: vec!["USD".into()],
+                        hold_secs: st.hold_secs,
+                        test_credit: st.test_credit,
+                    })
+                }
             }
-        })
-    }
-
-    fn setup<'a>(&'a self, presentation: &'a str) -> PayFuture<'a, Setup> {
-        Box::pin(async move {
-            self.caller(presentation)?;
-            let mut st = self.state.lock().unwrap();
-            st.setups += 1;
-            Ok(Setup { setup_url: format!("{PAYMASTER}/setup/one-time-{}", st.setups), expires_in: 600 })
         })
     }
 
     fn status<'a>(&'a self, presentation: &'a str) -> PayFuture<'a, AccountStatus> {
         Box::pin(async move {
-            let (grantor, cap) = self.caller(presentation)?;
+            let (grantor, cap, warrant) = self.caller(presentation)?;
             let mut st = self.state.lock().unwrap();
             st.status_calls += 1;
             let account = st.accounts.get(&grantor).cloned().unwrap_or_default();
-            Ok(AccountStatus {
-                can_pay: !st.cannot_pay.contains(&grantor),
-                can_be_paid: !st.cannot_be_paid.contains(&grantor),
-                ceiling: Some(Ceiling {
-                    amount: cap,
-                    currency: "USD".into(),
-                    window: Some("P1M".into()),
-                    used: account.used,
-                    resets_at: account.first_at.map(|t| t + 30 * 24 * 60 * 60),
-                }),
-            })
+            let mut needs: Vec<Value> = st.needs.get(&grantor).cloned().unwrap_or_default();
+            if st.in_debt.contains(&grantor) && !needs.iter().any(|n| n["kind"] == "debt") {
+                needs.push(json!({ "kind": "debt", "detail": "An unpaid charge." }));
+            }
+            let doc = json!({
+                "balance": carries(&warrant, "pay:read").then(|| dulybound::limits::decimal(account.balance)),
+                "currency": "USD",
+                "can_pay": !st.cannot_pay.contains(&grantor),
+                "needs": needs,
+                "ceiling": { "amount": dulybound::limits::decimal(cap), "currency": "USD", "window": "P1M", "used": dulybound::limits::decimal(account.used), "resets_at": account.first_at.map(|t| t + 30 * 24 * 60 * 60) },
+            });
+            AccountStatus::from_json(&doc).ok_or_else(|| PayError::Refused { status: 502, error: "bad_answer".into(), detail: "the fake status".into() })
         })
     }
 
-    fn commit<'a>(&'a self, presentation: &'a str, agreement: &'a str, terms: &'a Value) -> PayFuture<'a, ()> {
+    fn approve<'a>(&'a self, presentation: &'a str, agreement: &'a str, terms: &'a Value) -> PayFuture<'a, Approved> {
         Box::pin(async move {
-            let (grantor, cap) = self.caller(presentation)?;
+            let (grantor, cap, _) = self.caller(presentation)?;
             let mut st = self.state.lock().unwrap();
             st.commits_asked.push((grantor.clone(), agreement.to_string(), terms.clone()));
             if let Some((status, error)) = st.refuse.clone() {
@@ -215,21 +276,49 @@ impl Paymaster for FakePaymaster {
             if !terms["rest_hash"].is_string() {
                 return refused(400, "bad_request");
             }
+            if money.v != 2 {
+                return refused(410, "escrow_retired");
+            }
+            let held = money.held();
+            if held && st.hold_secs.is_none() {
+                return refused(400, "holds_not_offered");
+            }
+            let hold_secs = st.hold_secs;
+            // Approved already: the same answer, and no second hold.
+            if st.accounts.get(&grantor).is_some_and(|a| a.committed.contains_key(agreement)) {
+                return Ok(Approved { held, hold_expires_at: held.then(|| NOW_FOR_HOLDS + hold_secs.unwrap_or(0)) });
+            }
+            if st.in_debt.contains(&grantor) {
+                return refused(403, "open_debt");
+            }
             if st.cannot_pay.contains(&grantor) {
                 return refused(402, "payment_failed");
             }
             let account = st.accounts.entry(grantor).or_default();
-            // Committed already: the same answer, and nothing taken twice.
-            if account.committed.contains_key(agreement) {
-                return Ok(());
-            }
             if account.used + money.total() > cap {
                 return refused(403, "over_ceiling");
             }
             account.used += money.total();
             account.first_at.get_or_insert(chrono::Utc::now().timestamp());
             account.committed.insert(agreement.to_string(), money.total());
-            Ok(())
+            Ok(Approved { held, hold_expires_at: held.then(|| NOW_FOR_HOLDS + hold_secs.unwrap_or(0)) })
+        })
+    }
+
+    fn fund<'a>(&'a self, presentation: &'a str, amount: u64) -> PayFuture<'a, u64> {
+        Box::pin(async move {
+            let (grantor, _, warrant) = self.caller(presentation)?;
+            if !carries(&warrant, "pay:fund") {
+                return refused(403, "no_grant");
+            }
+            let mut st = self.state.lock().unwrap();
+            if let Some((status, error)) = st.refuse_fund.clone() {
+                return refused(status, &error);
+            }
+            st.funds.push((grantor.clone(), amount));
+            let account = st.accounts.entry(grantor).or_default();
+            account.balance += amount;
+            Ok(account.balance)
         })
     }
 
@@ -244,12 +333,15 @@ impl Paymaster for FakePaymaster {
                 return Ok(view.clone());
             }
             match st.accounts.values().any(|a| a.committed.contains_key(id)) {
-                true => Ok(json!({ "id": id, "state": "committed", "outcome": null })),
+                true => Ok(json!({ "id": id, "state": "approved", "outcome": null })),
                 false => refused(404, "not_found"),
             }
         })
     }
 }
+
+/// The time a fake hold starts from (the record's test clock).
+pub const NOW_FOR_HOLDS: i64 = 1_796_904_000;
 
 /// Keeps what it is asked to send. It can be made to fail.
 #[derive(Clone, Default)]

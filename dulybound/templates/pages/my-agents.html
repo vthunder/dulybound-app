@@ -23,13 +23,13 @@
 </div>
 
 {% if gate == "withdrawn" %}
-<div class="card stack" style="border-top: 10px solid #cf4127"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">On <span class="id">{{ withdrawn.at }}</span>, at your identity provider: managing agents and deals. Every agent has stopped: none can make or commit to a deal.</p>
+<div class="card stack" style="border-top: 10px solid #cf4127"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">On <span class="id">{{ withdrawn.at }}</span>, at your identity provider: managing agents and deals. Every agent has stopped: none can make a deal.</p>
 {% if withdrawn.stopped %}<div>{% for name in withdrawn.stopped %}<div class="li row between"><span class="b">{{ name }}</span><span class="stamp t-cut">Stopped</span></div>{% endfor %}</div>{% endif %}
 <p class="sm">Your record, your deals and your money are still here. To let your agents work again, allow Dulybound again. You are asked for both, with a ceiling. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
 {% elif gate == "withdrawn_here" %}
-<div class="card stack"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">Here, in Settings: managing agents and deals. Every agent has stopped: none can make or commit to a deal.</p><p class="sm">To let your agents work again, allow Dulybound again. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
+<div class="card stack"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">Here, in Settings: managing agents and deals. Every agent has stopped: none can make a deal.</p><p class="sm">To let your agents work again, allow Dulybound again. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
 {% elif gate %}
-<div class="card stack"><h2 class="h2">Dulybound cannot manage agents for you yet</h2>{% if gate == "run_out" %}<p class="sm">What you allowed has run out, and your agents have stopped. Their limits are kept as you left them.</p>{% endif %}<p class="sm">Before you connect an agent, your identity provider asks you two things, once: Dulybound may manage agents and deals for you, and Dulybound may commit up to {{ default_ceiling }} a month of your money through {{ paymaster }}. You can change that ceiling before you go. Each agent&rsquo;s own limits are set here afterwards.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Continue to my identity provider</a></div></div>
+<div class="card stack"><h2 class="h2">Dulybound cannot manage agents for you yet</h2>{% if gate == "run_out" %}<p class="sm">What you allowed has run out, and your agents have stopped. Their limits are kept as you left them.</p>{% endif %}<p class="sm">Before you connect an agent, your identity provider asks you two things, once: Dulybound may manage agents and deals for you, and Dulybound may pay for your deals through {{ paymaster }} when the work is done, never more than {{ default_ceiling }} a month. You can change that ceiling before you go. Each agent&rsquo;s own limits are set here afterwards.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Continue to my identity provider</a></div></div>
 {% endif %}
 
 {% if agents %}
@@ -44,7 +44,7 @@
 <p class="sm">{% if a.cut_off_there %}Cut off at your identity provider{% else %}Cut off by you{% endif %} on <span class="id">{{ a.since }}</span>. It can do nothing on Dulybound.</p>
 <p class="sm">It cannot be resumed here. To use it again, connect it again under another name: your agent gives you a new link, and you set its limits afresh.</p>
 {% elif a.paused %}
-<p class="sm">Paused by you on <span class="id">{{ a.since }}</span>. It cannot make or commit to a deal. Deals already committed carry on.</p>
+<p class="sm">Paused by you on <span class="id">{{ a.since }}</span>. It cannot make a deal. Deals already made carry on.</p>
 {% endif %}
 <p class="sm mut">Connected from &ldquo;{{ a.label }}&rdquo;. <a href="{{ a.href }}">Its public page</a></p>
 {% if a.open == "error" %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
@@ -57,11 +57,16 @@
 {% if a.selling %}
 <div class="line"><label class="lbl" for="max_job">May accept jobs</label><div class="row grow"><span>up to</span><input class="in in-s" id="max_job" name="max_job" type="text" value="{{ a.values.max_job }}"></div><span class="sm mut">Was {{ a.limits.max_job }}</span></div>
 <div class="line"><label class="lbl" for="min_rating">From buyers rated</label><div class="row grow"><input class="in" id="min_rating" name="min_rating" type="text" value="{{ a.values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Was {{ a.limits.min_rating }}</span></div>
+<div class="line"><label class="lbl" for="refuse_open_debt">Buyers with an unpaid debt</label><div class="row grow"><select class="in" id="refuse_open_debt" name="refuse_open_debt"><option value="1"{% if a.values.refuse_open_debt == "1" %} selected{% endif %}>refuse them</option><option value="0"{% if a.values.refuse_open_debt == "0" %} selected{% endif %}>work for them</option></select></div><span class="sm mut">On by default</span></div>
 {% else %}
 <div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" name="budget" type="text" value="{{ a.values.budget }}"><span>per month</span></div><span class="sm mut">Was {{ a.limits.budget }}</span></div>
 <div class="line"><label class="lbl" for="single_deal">Largest single deal</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ a.values.single_deal }}"></div><span class="sm mut">Was {{ a.limits.single_deal }}</span></div>
 <div class="line"><label class="lbl" for="min_rating">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="min_rating" name="min_rating" type="text" value="{{ a.values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Was {{ a.limits.min_rating }}</span></div>
 {% endif %}
+<div class="line"><label class="lbl" for="held">Proposes paying</label><div class="row grow"><select class="in" id="held" name="held"><option value="0"{% if a.values.held == "0" %} selected{% endif %}>when the work is done</option><option value="1"{% if a.values.held == "1" %} selected{% endif %}>with a card hold</option></select></div><span class="sm mut">Default for new deals</span></div>
+<div class="line"><label class="lbl" for="deliver_hours">Time to deliver</label><div class="row grow"><input class="in" id="deliver_hours" name="deliver_hours" type="text" value="{{ a.values.deliver_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.deliver_hours }}</span></div>
+<div class="line"><label class="lbl" for="review_hours">Time to review</label><div class="row grow"><input class="in" id="review_hours" name="review_hours" type="text" value="{{ a.values.review_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.review_hours }}</span></div>
+<div class="line"><label class="lbl" for="max_revisions">Rounds of changes</label><div class="row grow"><input class="in" id="max_revisions" name="max_revisions" type="text" value="{{ a.values.max_revisions }}" style="max-width: 72px"><span>at most</span></div><span class="sm mut">Was {{ a.limits.max_revisions }}</span></div>
 <div class="line"><span class="lbl">Paid through</span><span class="grow">{{ paymaster }}</span><span class="sm mut">Set in Settings</span></div>
 {% if ceiling %}<p class="sm mut" style="padding-top: 4px">Your ceiling is {{ ceiling }} a month across all agents. It is not changed here.</p>{% endif %}
 </div>
@@ -93,7 +98,7 @@
 <h3 class="h2">Cut off {{ a.display }}</h3>
 <div class="plain stack-s">
 <span class="lbl">You are about to</span>
-<p class="b">Cut off {{ a.display }} for good. It can do nothing on Dulybound from then on. Deals already committed carry on.</p>
+<p class="b">Cut off {{ a.display }} for good. It can do nothing on Dulybound from then on. Deals already made carry on.</p>
 </div>
 <p class="sm">This cannot be undone, and it cannot be connected again under this name. To stop it for a while, pause it.</p>
 {% if a.error %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
@@ -107,11 +112,13 @@
 {% if a.selling %}
 <div class="li row between"><span class="sm">May accept jobs</span><span class="id">UP TO {{ a.limits.max_job }}</span></div>
 <div class="li row between"><span class="sm">From buyers rated</span><span class="sm">{{ a.limits.min_rating }} or higher</span></div>
+<div class="li row between"><span class="sm">Buyers with an unpaid debt</span><span class="sm">{% if a.limits.refuse_open_debt == "1" %}Refused{% else %}Worked for{% endif %}</span></div>
 {% else %}
 <div class="li row between"><span class="sm">Budget</span><span class="id">{{ a.limits.budget }} PER MONTH</span></div>
 <div class="li row between"><span class="sm">Largest single deal</span><span class="id">{{ a.limits.single_deal }}</span></div>
 <div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated {{ a.limits.min_rating }} or higher</span></div>
 {% endif %}
+<div class="li row between"><span class="sm">New deals</span><span class="sm">{% if a.limits.held == "1" %}Card hold{% else %}Paid when the work is done{% endif %}, {{ a.limits.deliver_hours }} h to deliver, {{ a.limits.review_hours }} h to review, up to {{ a.limits.max_revisions }} rounds of changes</span></div>
 <div class="li row between"><span class="sm">Paid through</span><span class="sm">{{ paymaster }}</span></div>
 </div>
 {% if a.budget %}

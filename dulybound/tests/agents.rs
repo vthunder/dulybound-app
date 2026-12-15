@@ -72,7 +72,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     for text in [
         "Two things to allow, once",
         "Dulybound may manage agents and deals for you.",
-        "a month of your money, through Paymaster.",
+        "when the work is done, never more than",
         "A budget of <span class=\"id\">$500.00</span> a month",
         "Less than your agent asked for.",
         "name=\"ceiling\" type=\"text\" value=\"$100.00\"",
@@ -105,7 +105,8 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
             json!([
                 { "audience": RECORD_AUDIENCE, "scopes": ["manage:agents", "action:post", "path:/agreements/**", "path:/u/**", "path:/communities/**"] },
                 { "audience": RELAY_AUDIENCE, "scopes": ["manage:agents", "message"] },
-                { "audience": PAYMASTER, "scopes": ["pay:setup", { "scope": "pay:commit", "cap": { "amount": "250.00", "currency": "USD", "window": "P1M" } }] },
+                // The paymaster does not say whether it gives test credit, so pay:fund is asked too.
+                { "audience": PAYMASTER, "scopes": [{ "scope": "pay:charge", "cap": { "amount": "250.00", "currency": "USD", "window": "P1M" } }, "pay:read", "pay:fund"] },
             ])
         );
     }
@@ -168,7 +169,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     }
     let row = app.state.store.agent_by_identity("ada+scout@users.dulybound.test").unwrap().unwrap();
     assert_eq!((row.kind.as_str(), row.state.as_str(), row.paused), ("hiring", "connected", false));
-    assert_eq!(row.limits, json!({ "budget": 30_000, "single_deal": 15_000, "min_rating": 85 }));
+    assert_eq!(row.limits, json!({ "budget": 30_000, "single_deal": 15_000, "min_rating": 85, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
     assert_eq!(row.public_key, agent.key.public_key().to_typed());
     assert_eq!(AgentRegistration::parse(&row.registration).unwrap().claims().grantee, row.identity);
 
@@ -182,7 +183,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     assert_eq!(handed["access_mint"], format!("https://{HANDLE_DOMAIN}/access/mint"));
     assert_eq!(handed["refresh"], format!("{ORIGIN}/api/agents/credentials"));
     assert_eq!(handed["holder"], row.holder.as_str());
-    assert_eq!(handed["limits"], json!({ "budget": "300.00", "single_deal": "150.00", "min_rating": 85 }));
+    assert_eq!(handed["limits"], json!({ "budget": "300.00", "single_deal": "150.00", "min_rating": 85, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
     let audiences: Vec<&str> = handed["grants"].as_array().unwrap().iter().map(|g| g["audience"].as_str().unwrap()).collect();
     assert_eq!(audiences, [RECORD_AUDIENCE, RELAY_AUDIENCE], "nothing is handed over for the paymaster");
     let device_cert = DeviceCert::parse(handed["device_cert"].as_str().unwrap()).unwrap();
@@ -301,7 +302,10 @@ async fn a_returning_person_goes_straight_to_the_request() {
     let handed = agent.poll(&w.app).await.json();
     assert_eq!(handed["status"], "done");
     assert_eq!(handed["kind"], "selling");
-    assert_eq!(handed["limits"], json!({ "max_job": "400.00", "min_rating": 60 }));
+    assert_eq!(
+        handed["limits"],
+        json!({ "max_job": "400.00", "min_rating": 60, "refuse_open_debt": 1, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 })
+    );
     presents(&w, &agent, &handed, ADA_ID, RECORD_AUDIENCE).await;
     // No second trip to the wallet.
     assert_eq!(w.fake.requests.lock().unwrap().len(), filed_before);
@@ -639,7 +643,7 @@ async fn lowering_a_limit_applies_at_once_and_raising_asks_first() {
 
     // Lowering: at once.
     assert_eq!(save("budget=400&single_deal=200&min_rating=80").await.location(), "/my/agents");
-    assert_eq!(limits(), json!({ "budget": 40_000, "single_deal": 20_000, "min_rating": 80 }));
+    assert_eq!(limits(), json!({ "budget": 40_000, "single_deal": 20_000, "min_rating": 80, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
 
     // Raising: shown back first, and nothing changes. What was lowered in
     // the same go has already taken effect.
@@ -656,11 +660,11 @@ async fn lowering_a_limit_applies_at_once_and_raising_asks_first() {
         assert!(asked.body.contains(text), "the confirmation lacks {text:?}: {}", asked.body);
     }
     assert!(!asked.body.contains("confirm on this device"));
-    assert_eq!(limits(), json!({ "budget": 40_000, "single_deal": 10_000, "min_rating": 80 }));
+    assert_eq!(limits(), json!({ "budget": 40_000, "single_deal": 10_000, "min_rating": 80, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
 
     // Confirmed.
     assert_eq!(save("confirmed=1&budget=750&single_deal=100&min_rating=80").await.location(), "/my/agents");
-    assert_eq!(limits(), json!({ "budget": 75_000, "single_deal": 10_000, "min_rating": 80 }));
+    assert_eq!(limits(), json!({ "budget": 75_000, "single_deal": 10_000, "min_rating": 80, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
     // Letting it deal with lower-rated agents is a raise too.
     assert_eq!(save("budget=750&single_deal=100&min_rating=60").await.status, StatusCode::OK);
     assert_eq!(limits()["min_rating"], 80);
@@ -715,7 +719,7 @@ async fn settings_shows_what_was_allowed_and_withdraws_it() {
     let live = section(&get(app, "/settings", Some(&browser)).await.body);
     for text in [
         "Manage agents and deals for you",
-        "Commit up to <span class=\"id\">$100.00</span> a month through Paymaster",
+        "Pay for your deals through Paymaster, never more than <span class=\"id\">$100.00</span> a month",
         "SINCE ",
         // Cutting off for good is done at the registry the grants live at.
         &format!("href=\"{}/account\"", w.fake.base),
@@ -735,7 +739,7 @@ async fn settings_shows_what_was_allowed_and_withdraws_it() {
         let body = &requests.iter().find(|r| r.0 == code).unwrap().1;
         assert_eq!(body["grants"].as_array().unwrap().len(), 1);
         assert_eq!(body["grants"][0]["audience"], PAYMASTER);
-        assert_eq!(body["grants"][0]["scopes"][1]["cap"]["amount"], "40.00");
+        assert_eq!(body["grants"][0]["scopes"][0]["cap"]["amount"], "40.00");
     }
     assert!(section(&get(app, "/settings", Some(&browser)).await.body).contains("<span class=\"id\">$40.00</span>"));
     let whats: Vec<String> = app.state.store.history(1).unwrap().into_iter().filter(|h| h.agent_id.is_none()).map(|h| h.what).collect();
@@ -749,11 +753,11 @@ async fn settings_shows_what_was_allowed_and_withdraws_it() {
     };
     assert_eq!(withdraw("money").await.location(), "/settings");
     let after = section(&get(app, "/settings", Some(&browser)).await.body);
-    assert!(after.contains("Dulybound commits no more of your money.") && after.contains("Withdraw at my identity provider"));
+    assert!(after.contains("Dulybound arranges no more deals where you pay.") && after.contains("Withdraw at my identity provider"));
     assert_eq!(agent.credentials(app, identity).await.status, StatusCode::OK);
     // A connect request then says so.
     let next = ask(app, "Runner", "hiring", hiring_wants()).await;
-    assert!(get(app, &next.link, Some(&browser)).await.body.contains("Dulybound may not commit any of your money."));
+    assert!(get(app, &next.link, Some(&browser)).await.body.contains("Dulybound may not pay for your deals yet."));
 
     // Withdrawing agents here: every agent stops at once.
     assert_eq!(withdraw("agents").await.location(), "/settings");
@@ -795,7 +799,7 @@ async fn a_grant_withdrawn_at_the_identity_provider_is_seen_lazily() {
     let settings = get(app, "/settings", Some(&browser)).await;
     assert!(settings.body.contains("Withdrawn at your identity provider, seen on"));
     // The money grant was not what the registry refused: it still shows.
-    assert!(settings.body.contains("Commit up to <span class=\"id\">$100.00</span>"));
+    assert!(settings.body.contains("never more than <span class=\"id\">$100.00</span>"));
 
     // A new link leads to the lead-in again, with what happened above it.
     let next = ask(app, "Runner", "hiring", hiring_wants()).await;

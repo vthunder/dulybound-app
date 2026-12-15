@@ -1,11 +1,12 @@
-//! The Paymaster section of Settings, the page it opens, and the money on
-//! My agents and on a connect request.
+//! The Paymaster section of Settings and its page, changing the ceiling,
+//! adding test credit, and the money on My agents and on a connect request.
 //!
-//! All of it is what the paymaster says of the person's account
-//! (`POST /api/accounts/status`, under the grant Dulybound holds), beside
-//! Dulybound's own ledger for each agent's budget. Dulybound shows the
-//! paymaster's own page for payment and payout details and never sees what
-//! is typed into it. The ceiling is changed only by a trip to the wallet.
+//! The paymaster holds the person's money and pays for their deals when the
+//! work is done (agreement-v2). What it says of the account (`POST
+//! /api/accounts/status` under the grant Dulybound holds: the balance and
+//! what needs the person) is shown on the Money page and in the banner at
+//! the top of every signed-in page. The ceiling is Dulybound's own: lowered
+//! here at once, raised past the grant's cap by a trip to the wallet.
 
 use std::collections::HashMap;
 
@@ -19,27 +20,20 @@ use crate::error::AppError;
 use crate::limits;
 use crate::manager::{self, Standing};
 use crate::money::{self, PayAccount};
-use crate::paymaster::{AccountStatus, PayError};
+use crate::paymaster::{Need, PayError};
 use crate::record;
 use crate::requests::pct;
-use crate::routes::{check_csrf, html, nav_for, person, AppState, Shared};
+use crate::routes::{check_csrf, encode_query_value, html, nav_for, person, redirect, AppState, Shared};
 use crate::store::{Agent, Session, AGENT_CONNECTED};
 
 const PAGE: &str = "/settings/paymaster";
+const MONEY: &str = "/money";
 
-/// The stamp on the paymaster's card: what the account can do.
-fn stamp(status: &AccountStatus) -> &'static str {
-    match (status.can_pay, status.can_be_paid) {
-        (true, true) => "Ready",
-        (true, false) => "Ready to pay",
-        (false, true) => "Ready to be paid",
-        (false, false) => "Not set up",
-    }
-}
-
-/// The paymaster's card: `state` is `known` (the paymaster answered),
-/// `no_ceiling` (Dulybound holds nothing usable there), `not_accepted` (the
-/// paymaster would not take what Dulybound holds) or `unreachable`.
+/// The paymaster's card, one line: who holds the person's money. `state` is
+/// `known` (the paymaster answered), `no_ceiling` (Dulybound holds nothing
+/// usable there), `not_accepted` (the paymaster would not take what
+/// Dulybound holds), `retired` (Dulybound holds an escrow grant, which must
+/// be allowed again) or `unreachable`.
 pub(crate) async fn card_vars(st: &AppState, session: &Session) -> Result<Value, AppError> {
     let standing = Standing::load(st, session.account.id)?;
     let listing = st.paymaster.listing().await.ok();
@@ -47,43 +41,43 @@ pub(crate) async fn card_vars(st: &AppState, session: &Session) -> Result<Value,
         Some(listing) => listing.name().to_string(),
         None => crate::config::host_of_origin(&st.config.paymaster),
     };
-    let mut card = json!({
+    let state = match money::pay_account(st, session.account.id, &standing).await {
+        PayAccount::NoCeiling if standing.money_retired() => "retired",
+        PayAccount::NoCeiling => "no_ceiling",
+        PayAccount::NotAccepted(_) => "not_accepted",
+        PayAccount::Unreachable(_) => "unreachable",
+        PayAccount::Known(_) => "known",
+    };
+    Ok(json!({
         "name": name,
         "identity": listing.as_ref().map(|l| l.identity.clone()).unwrap_or_default(),
         "fee": listing.as_ref().and_then(|l| l.fee).map(limits::dollars),
-        "state": "unreachable",
+        "state": state,
         "tried": record::day_time(Some(st.now())).to_uppercase(),
         "since": standing.paymaster.as_ref().map(|g| record::day_year(Some(g.allowed_at))).unwrap_or_default(),
-        "stamp": "", "ready": false, "can_pay": false, "can_be_paid": false, "setup": "Set up",
-        "ceiling": null, "used": "", "left": "", "used_pct": 0, "resets": "",
-        "withdrawn": standing.paymaster.as_ref().is_some_and(|g| g.withdrawn_at.is_some()),
-    });
-    match money::pay_account(st, session.account.id, &standing).await {
-        PayAccount::NoCeiling => card["state"] = json!("no_ceiling"),
-        PayAccount::NotAccepted(_) => card["state"] = json!("not_accepted"),
-        PayAccount::Unreachable(_) => {}
-        PayAccount::Known(status) => {
-            card["state"] = json!("known");
-            card["stamp"] = json!(stamp(&status));
-            card["ready"] = json!(status.can_pay || status.can_be_paid);
-            card["can_pay"] = json!(status.can_pay);
-            card["can_be_paid"] = json!(status.can_be_paid);
-            card["setup"] = json!(match (status.can_pay, status.can_be_paid) {
-                (false, false) => "Set up",
-                (false, true) => "Add a payment method",
-                (true, false) => "Set up payouts",
-                (true, true) => "Change payment or payout details",
-            });
-            if let Some(c) = &status.ceiling {
-                card["ceiling"] = json!(limits::dollars(c.amount));
-                card["used"] = json!(limits::dollars(c.used));
-                card["left"] = json!(limits::dollars(c.left()));
-                card["used_pct"] = json!(pct(c.used, c.amount));
-                card["resets"] = json!(c.resets_at.map(|t| record::day_long(Some(t))).unwrap_or_default());
-            }
-        }
+    }))
+}
+
+/// One thing that needs the person, in words: the paymaster's own detail
+/// (shown escaped), else a plain line for its kind, with the amount and the
+/// date when it gives them.
+pub(crate) fn need_words(n: &Need) -> String {
+    let mut words = match n.detail.trim() {
+        "" => match n.kind.as_str() {
+            "add_funds" => "Add funds: a payment did not go through.".to_string(),
+            "debt" => "You have an unpaid debt.".to_string(),
+            "verify" => "Verify your account before a payout.".to_string(),
+            _ => "Your paymaster needs you.".to_string(),
+        },
+        detail => detail.to_string(),
+    };
+    if let Some(amount) = n.amount {
+        words.push_str(&format!(" {}.", limits::dollars(amount)));
     }
-    Ok(card)
+    if let Some(by) = n.deadline {
+        words.push_str(&format!(" By {}.", record::day_time(Some(by))));
+    }
+    words
 }
 
 async fn render(st: &AppState, session: &Session, mut vars: Map<String, Value>) -> Response {
@@ -91,92 +85,147 @@ async fn render(st: &AppState, session: &Session, mut vars: Map<String, Value>) 
         vars.insert("csrf".into(), json!(session.csrf));
         vars.insert("pay".into(), card_vars(st, session).await?);
         vars.insert("allowed".into(), crate::my_agents::allowed_vars(st, session).await?);
-        for (key, default) in [("view", json!("card")), ("setup_url", json!("")), ("minutes", json!(10)), ("updated", json!(false)), ("error", json!(""))] {
-            vars.entry(key.to_string()).or_insert(default);
-        }
-        st.views.page("pages/paymaster.html", crate::screens::by_route(PAGE).title, nav_for("settings", Some(session)), &st.config.origin, vars)
+        vars.insert("ceiling".into(), ceiling_vars(st, session.account.id).await?);
+        vars.entry("updated".to_string()).or_insert(json!(false));
+        st.views.page("pages/paymaster.html", crate::screens::by_route(PAGE).title, nav_for(st, "settings", Some(session)), &st.config.origin, vars)
     };
     html(build.await)
 }
 
 // --------------------------------------------------------------------------
-// GET /settings/paymaster?done=1
-// The account as the paymaster reports it, and the way to change the
-// ceiling. `done`: back from the paymaster's page, so it is asked afresh.
+// GET /settings/paymaster
+// Who holds the money, and the ceiling.
 // --------------------------------------------------------------------------
-pub async fn paymaster_page(State(st): State<Shared>, cookies: Cookies, Query(q): Query<HashMap<String, String>>) -> Response {
+pub async fn paymaster_page(State(st): State<Shared>, cookies: Cookies, Query(_q): Query<HashMap<String, String>>) -> Response {
     let session = match person(&st, &cookies, PAGE) {
         Ok(s) => s,
         Err(away) => return away,
     };
-    let mut vars = Map::new();
-    if q.contains_key("done") {
-        st.forget_status(session.account.id);
-        vars.insert("updated".into(), json!(true));
-    }
-    render(&st, &session, vars).await
+    render(&st, &session, Map::new()).await
+}
+
+/// The ceiling as the pages draw it, or null when Dulybound may not pay
+/// (or the record cannot be read to count it).
+pub(crate) async fn ceiling_vars(st: &AppState, account_id: i64) -> Result<Value, AppError> {
+    let standing = Standing::load(st, account_id)?;
+    Ok(match money::ceiling_now(st, account_id, &standing).await {
+        Ok(Some(c)) => json!({
+            "amount": limits::dollars(c.amount),
+            "granted": limits::dollars(c.granted),
+            "lowered": c.amount < c.granted,
+            "used": limits::dollars(c.used()),
+            "promised": limits::dollars(c.promised),
+            "paid": limits::dollars(c.paid),
+            "left": limits::dollars(c.left()),
+            "used_pct": pct(c.used(), c.amount),
+            "resets": record::day_long(Some(c.resets_at)),
+        }),
+        Ok(None) => Value::Null,
+        Err(e) => {
+            tracing::warn!("the ceiling could not be counted: {e:?}");
+            Value::Null
+        }
+    })
 }
 
 // --------------------------------------------------------------------------
-// POST /settings/paymaster/setup   (form: csrf)
-// Asks the paymaster for the person's one-time setup link and shows its page
-// in a frame (with a link to open it in a new tab, for a paymaster that does
-// not let itself be framed here). The link is never stored.
+// POST /money/ceiling   (form: csrf, ceiling)
+// Lowering (or setting it back up to the grant's cap) takes effect at once.
+// A figure above the cap is a new grant: to the lead-in, with it filled in.
 // --------------------------------------------------------------------------
-pub async fn setup(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
-    let session = match person(&st, &cookies, PAGE) {
+pub async fn set_ceiling(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
+    let session = match person(&st, &cookies, MONEY) {
         Ok(s) => s,
         Err(away) => return away,
     };
     if let Err(e) = check_csrf(&session, form.get("csrf").map(String::as_str)) {
         return e.into_response();
     }
+    let done = (|| -> Result<Response, AppError> {
+        let Some(cents) = form.get("ceiling").and_then(|c| limits::parse_money(c)).filter(|c| *c > 0) else {
+            return Ok(redirect("/money?ceiling=bad#ceiling"));
+        };
+        let standing = Standing::load(&st, session.account.id)?;
+        let to_wallet = format!("/settings/allow?next={}&ceiling={}", encode_query_value(MONEY), limits::decimal(cents));
+        let Some(granted) = standing.ceiling() else {
+            return Ok(redirect(&to_wallet));
+        };
+        if cents > granted {
+            return Ok(redirect(&to_wallet));
+        }
+        let was = st.store.ceiling(session.account.id)?.map_or(granted, |c| c.min(granted));
+        if cents == granted {
+            st.store.clear_ceiling(session.account.id)?;
+        } else {
+            st.store.set_ceiling(session.account.id, cents, st.now())?;
+        }
+        if cents != was {
+            let verb = if cents < was { "lowered" } else { "raised" };
+            let by = format!("@{}", session.account.handle.as_deref().unwrap_or_default());
+            st.store.add_history(session.account.id, None, &format!("Ceiling {verb} to {} a month", limits::dollars(cents)), &format!("Was {} a month.", limits::dollars(was)), &by)?;
+        }
+        Ok(redirect("/money?ceiling=done#ceiling"))
+    })();
+    done.unwrap_or_else(IntoResponse::into_response)
+}
+
+// --------------------------------------------------------------------------
+// POST /money/fund   (form: csrf, amount)
+// Test credit, on a paymaster that offers it (`pay:fund`). The paymaster
+// allows one a minute and never past its most; it says so if not.
+// --------------------------------------------------------------------------
+pub async fn fund(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
+    let session = match person(&st, &cookies, MONEY) {
+        Ok(s) => s,
+        Err(away) => return away,
+    };
+    if let Err(e) = check_csrf(&session, form.get("csrf").map(String::as_str)) {
+        return e.into_response();
+    }
+    let back = |how: &str| redirect(&format!("/money?fund={how}#fund"));
+    let Some(amount) = form.get("amount").and_then(|a| limits::parse_money(a)).filter(|a| *a > 0) else {
+        return back("bad");
+    };
     let standing = match Standing::load(&st, session.account.id) {
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
-    let mut vars = Map::new();
-    let name = crate::my_agents::paymaster_name(&st).await;
-    let failed = |why: String| {
-        let mut vars = Map::new();
-        vars.insert("error".into(), json!(why));
-        vars
+    let Some(grant) = standing.money().filter(|g| g.carries(manager::PAY_FUND)) else {
+        return back("not_allowed");
     };
-    match standing.money() {
-        None => vars = failed(format!("Dulybound may not use your account at {name}. Allow a ceiling first.")),
-        Some(grant) => {
-            let presentation = match manager::paymaster_presentation(&st, grant) {
-                Ok(p) => p,
-                Err(e) => return e.into_response(),
-            };
-            match st.paymaster.setup(&presentation).await {
-                Ok(setup) => {
-                    // Whatever the person does there changes the account.
-                    st.forget_status(session.account.id);
-                    vars.insert("view".into(), json!("frame"));
-                    vars.insert("setup_url".into(), json!(setup.setup_url));
-                    vars.insert("minutes".into(), json!((setup.expires_in / 60).max(1)));
-                }
-                Err(PayError::Refused { error, detail, .. }) => {
-                    tracing::warn!("the paymaster refused a setup link: {error}: {detail}");
-                    st.forget_status(session.account.id);
-                    vars = failed(format!("{name} did not give a setup page for your account. Allow a ceiling again, then try once more."));
-                }
-                Err(PayError::Unreachable(detail)) => {
-                    tracing::warn!("the paymaster could not be asked for a setup link: {detail}");
-                    vars = failed(format!("{name} is not answering. Nothing changed. Try again in a moment."));
-                }
+    let presentation = match manager::paymaster_presentation(&st, grant) {
+        Ok(p) => p,
+        Err(e) => return e.into_response(),
+    };
+    let answer = st.paymaster.fund(&presentation, amount).await;
+    st.forget_status(session.account.id);
+    match answer {
+        Ok(_) => {
+            let by = format!("@{}", session.account.handle.as_deref().unwrap_or_default());
+            let name = crate::my_agents::paymaster_name(&st).await;
+            if let Err(e) = st.store.add_history(session.account.id, None, &format!("Added {} of test credit", limits::dollars(amount)), &format!("At {name}."), &by) {
+                return AppError::from(e).into_response();
             }
+            back("done")
+        }
+        Err(PayError::Refused { status: 429, .. }) => back("wait"),
+        Err(PayError::Refused { error, detail, .. }) => {
+            tracing::info!("the paymaster did not add test credit: {error}: {detail}");
+            back(if error.contains("max") || error.contains("ceiling") || error.contains("limit") { "most" } else { "refused" })
+        }
+        Err(PayError::Unreachable(detail)) => {
+            tracing::warn!("the paymaster could not be asked for test credit: {detail}");
+            back("down")
         }
     }
-    render(&st, &session, vars).await
 }
 
 // --------------------------------------------------------------------------
 // Money on My agents and on a connect request
 // --------------------------------------------------------------------------
 
-/// "Budget used this month" for a hiring agent that is still connected.
+/// "Budget used this month" for a hiring agent that is still connected:
+/// what was approved for it this month.
 pub(crate) fn budget_vars(st: &AppState, agent: &Agent) -> Result<Value, AppError> {
     if agent.kind != limits::HIRING || agent.state != AGENT_CONNECTED {
         return Ok(Value::Null);
@@ -192,28 +241,18 @@ pub(crate) fn budget_vars(st: &AppState, agent: &Agent) -> Result<Value, AppErro
     }))
 }
 
-/// The ceiling's use, for all agents together, when the paymaster can be read.
-pub(crate) async fn ceiling_use_vars(st: &AppState, account_id: i64, standing: &Standing) -> Value {
-    match money::pay_account(st, account_id, standing).await {
-        PayAccount::Known(AccountStatus { ceiling: Some(c), .. }) => json!({
-            "used": limits::dollars(c.used),
-            "amount": limits::dollars(c.amount),
-            "resets": c.resets_at.map(|t| record::day_long(Some(t))).unwrap_or_default(),
-        }),
-        _ => Value::Null,
-    }
+/// The ceiling's use, for all agents together.
+pub(crate) async fn ceiling_use_vars(st: &AppState, account_id: i64) -> Value {
+    ceiling_vars(st, account_id).await.unwrap_or(Value::Null)
 }
 
 /// The stamp beside "Paid through" on a connect request: "Ready" when the
 /// person's account can do what this kind of agent needs, else what is
-/// missing. Empty when the paymaster cannot be read.
+/// missing. Every account can be paid. Empty when the paymaster cannot be read.
 pub(crate) async fn paid_through_stamp(st: &AppState, account_id: i64, standing: &Standing, selling: bool) -> &'static str {
     match money::pay_account(st, account_id, standing).await {
-        PayAccount::Known(status) => match (selling, status.can_pay, status.can_be_paid) {
-            (true, _, true) | (false, true, _) => "Ready",
-            (true, _, false) => "Set up payouts",
-            (false, false, _) => "Add a payment method",
-        },
+        PayAccount::Known(status) if selling || status.can_pay => "Ready",
+        PayAccount::Known(_) => "Add funds",
         _ => "",
     }
 }

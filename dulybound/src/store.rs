@@ -83,6 +83,12 @@ impl Grant {
         self.withdrawn_at.is_none() && self.expires_at > now && self.current_format()
     }
 
+    /// The grant carries this scope (plain or with parameters).
+    pub fn carries(&self, scope: &str) -> bool {
+        let warrant = self.pair.split('~').next().unwrap_or_default();
+        browserid_core::device::Warrant::parse(warrant).is_ok_and(|w| w.claims().scopes.iter().any(|s| s.scope() == scope))
+    }
+
     /// The warrant is `browserid-warrant-v2`.
     pub fn current_format(&self) -> bool {
         let warrant = self.pair.split('~').next().unwrap_or_default();
@@ -231,7 +237,8 @@ pub struct NewRequest<'a> {
     pub ttl_secs: i64,
 }
 
-/// One committed deal in Dulybound's ledger.
+/// One deal in Dulybound's ledger: committed (v1, escrow) or approved (v2,
+/// paid at completion).
 #[derive(Debug, Clone)]
 pub struct Commitment {
     pub id: i64,
@@ -247,6 +254,16 @@ pub struct Commitment {
     pub total: u64,
     pub request_id: Option<i64>,
     pub at: i64,
+    /// 1: committed to escrow. 2: approved, paid at completion.
+    pub version: i64,
+    /// `on_completion` or `held` (v2).
+    pub payment: Option<String>,
+    pub held: bool,
+    pub hold_expires_at: Option<i64>,
+    /// When Dulybound saw it paid (the record's time of the charge when known).
+    pub paid_at: Option<i64>,
+    /// When Dulybound saw it end with nothing to pay (not delivered, refunded).
+    pub ended_at: Option<i64>,
 }
 
 /// A row of the ledger about to be written.
@@ -263,6 +280,11 @@ pub struct NewCommitment<'a> {
     pub total: u64,
     pub request_id: Option<i64>,
     pub at: i64,
+    /// 2 for every new approval; 1 only for rows written before (tests).
+    pub version: i64,
+    pub payment: Option<&'a str>,
+    pub held: bool,
+    pub hold_expires_at: Option<i64>,
 }
 
 /// A message in the outbox.
@@ -544,6 +566,14 @@ const SCHEMA: &str = r#"
     -- its standard terms (`listing.rs`). Dulybound's own, not the record's.
     -- `offers` and `terms` are JSON arrays; prices are cents. `listed`: shown
     -- in the directory. `updated_by`: 'agent' or 'owner'.
+    -- The person's one ceiling, when they lowered it below what their grant
+    -- at the paymaster allows (agreement-v2: the manager keeps the ceiling
+    -- and counts it at approval). No row: the grant's cap is the ceiling.
+    CREATE TABLE IF NOT EXISTS ceilings (
+        account_id  INTEGER PRIMARY KEY REFERENCES accounts(id),
+        cents       INTEGER NOT NULL,
+        set_at      INTEGER NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS listings (
         agent_id    INTEGER PRIMARY KEY REFERENCES agents(id),
         summary     TEXT NOT NULL,
@@ -560,7 +590,17 @@ const SCHEMA: &str = r#"
 /// EXISTS). Each runs on every open and its error is ignored, so each must be
 /// safe to repeat: an `ALTER TABLE … ADD COLUMN` fails harmlessly the second
 /// time. Append only; never edit or reorder a line that has shipped.
-const MIGRATIONS: &[&str] = &["ALTER TABLE accounts ADD COLUMN share_deals INTEGER NOT NULL DEFAULT 1"];
+const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE accounts ADD COLUMN share_deals INTEGER NOT NULL DEFAULT 1",
+    // agreement.v2: a ledger row is an approval; when it was paid or ended
+    // is learned from the record.
+    "ALTER TABLE commitments ADD COLUMN version INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE commitments ADD COLUMN payment TEXT",
+    "ALTER TABLE commitments ADD COLUMN held INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE commitments ADD COLUMN hold_expires_at INTEGER",
+    "ALTER TABLE commitments ADD COLUMN paid_at INTEGER",
+    "ALTER TABLE commitments ADD COLUMN ended_at INTEGER",
+];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
     Ok(Account {
@@ -664,7 +704,8 @@ fn request_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Request> {
 }
 
 const COMMITMENT_COLUMNS: &str = "id, account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee, \
-                                  adjudicator_fee, contribution, total, request_id, at";
+                                  adjudicator_fee, contribution, total, request_id, at, version, payment, held, \
+                                  hold_expires_at, paid_at, ended_at";
 
 fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
     Ok(Commitment {
@@ -681,6 +722,12 @@ fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
         total: r.get::<_, i64>(10)? as u64,
         request_id: r.get(11)?,
         at: r.get(12)?,
+        version: r.get(13)?,
+        payment: r.get(14)?,
+        held: r.get::<_, i64>(15)? != 0,
+        hold_expires_at: r.get(16)?,
+        paid_at: r.get(17)?,
+        ended_at: r.get(18)?,
     })
 }
 
@@ -1433,14 +1480,15 @@ impl Store {
     // The ledger of committed deals
     // ------------------------------------------------------------------
 
-    /// Write a committed deal. False when this agent's row for the agreement
-    /// was already there (nothing is written twice).
+    /// Write an approved deal (v2). False when this agent's row for the
+    /// agreement was already there (nothing is written twice).
     pub fn add_commitment(&self, new: &NewCommitment<'_>) -> rusqlite::Result<bool> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute(
             "INSERT OR IGNORE INTO commitments (account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee,
-                                                adjudicator_fee, contribution, total, request_id, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                                                adjudicator_fee, contribution, total, request_id, at, version, payment, held,
+                                                hold_expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 new.account_id,
                 new.agent_id,
@@ -1453,10 +1501,79 @@ impl Store {
                 new.contribution as i64,
                 new.total as i64,
                 new.request_id,
-                new.at
+                new.at,
+                new.version,
+                new.payment,
+                new.held as i64,
+                new.hold_expires_at
             ],
         )?;
         Ok(n == 1)
+    }
+
+    /// An account's approved deals (v2) not yet seen paid or ended.
+    pub fn open_approvals(&self, account_id: i64) -> rusqlite::Result<Vec<Commitment>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT {COMMITMENT_COLUMNS} FROM commitments
+             WHERE account_id = ?1 AND version = 2 AND paid_at IS NULL AND ended_at IS NULL ORDER BY at, id"
+        ))?;
+        let rows = stmt.query_map(params![account_id], commitment_from_row)?;
+        rows.collect()
+    }
+
+    /// What an account's approved deals (v2) were paid from `from` up to
+    /// (not including) `until`, in cents.
+    pub fn paid_between(&self, account_id: i64, from: i64, until: i64) -> rusqlite::Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        let sum: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(total), 0) FROM commitments WHERE account_id = ?1 AND version = 2 AND paid_at >= ?2 AND paid_at < ?3",
+            params![account_id, from, until],
+            |r| r.get(0),
+        )?;
+        Ok(sum as u64)
+    }
+
+    /// Note that a ledger row was paid, at `at`.
+    pub fn mark_paid(&self, id: i64, at: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE commitments SET paid_at = ?2 WHERE id = ?1 AND paid_at IS NULL", params![id, at])?;
+        Ok(())
+    }
+
+    /// Note that a ledger row ended with nothing to pay.
+    pub fn mark_ended(&self, id: i64, at: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE commitments SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL", params![id, at])?;
+        Ok(())
+    }
+
+    // ------------------------------------------------------------------
+    // The person's ceiling, when lowered below the grant's cap
+    // ------------------------------------------------------------------
+
+    pub fn ceiling(&self, account_id: i64) -> rusqlite::Result<Option<u64>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT cents FROM ceilings WHERE account_id = ?1", params![account_id], |r| r.get::<_, i64>(0))
+            .optional()
+            .map(|c| c.map(|c| c as u64))
+    }
+
+    pub fn set_ceiling(&self, account_id: i64, cents: u64, at: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO ceilings (account_id, cents, set_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id) DO UPDATE SET cents = excluded.cents, set_at = excluded.set_at",
+            params![account_id, cents as i64, at],
+        )?;
+        Ok(())
+    }
+
+    /// Back to the grant's cap (a new grant was allowed).
+    pub fn clear_ceiling(&self, account_id: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM ceilings WHERE account_id = ?1", params![account_id])?;
+        Ok(())
     }
 
     pub fn commitment(&self, agent_id: i64, agreement_id: &str) -> rusqlite::Result<Option<Commitment>> {

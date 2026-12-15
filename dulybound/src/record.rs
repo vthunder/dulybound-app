@@ -315,10 +315,138 @@ impl Stage {
     }
 }
 
-/// A row with no state the record has is read as proposed.
+/// A row with no state the record has is read as proposed. A v2 deal's
+/// states (agreement-v2) are read as the nearest escrow stage for the logic
+/// that has only those: open money (`approved` … `unpaid`) as committed,
+/// done (`paid`, `settled`, `ended`, `refunded`) as settled. What is shown
+/// for a v2 deal comes from [`v2_stamp`] and [`v2_words`] instead.
 pub fn stage(row: &Value) -> Stage {
     let state = text(row, "state");
-    STAGES.into_iter().find(|s| s.state() == state).unwrap_or(Stage::Proposed)
+    if let Some(stage) = STAGES.into_iter().find(|s| s.state() == state) {
+        return stage;
+    }
+    match state {
+        "approved" | "delivered" | "changes" | "failed" | "unpaid" => Stage::Committed,
+        "paid" | "settled" | "ended" | "refunded" => Stage::Settled,
+        _ => Stage::Proposed,
+    }
+}
+
+// --------------------------------------------------------------------------
+// Paid at completion (agreement-v2)
+// --------------------------------------------------------------------------
+
+/// The reputation card's headline in words: "12 completed deals, paid 92%
+/// on time, mostly $10\u{2013}100". Empty when the card has none, or no
+/// completed deal.
+pub fn headline(card: &Value) -> String {
+    let h = &card["headline"];
+    let completed = h["completed"].as_i64().unwrap_or(0);
+    if completed <= 0 {
+        return String::new();
+    }
+    let mut out = format!("{completed} completed {}", if completed == 1 { "deal" } else { "deals" });
+    if let Some(pct) = h["paid_on_time_pct"].as_f64() {
+        out.push_str(&format!(", paid {}% on time", pct.round() as i64));
+    }
+    let band = match h["usual_band"].as_str().unwrap_or_default() {
+        "lt10" => "under $10",
+        "10-100" => "$10\u{2013}100",
+        "100-1k" => "$100\u{2013}1,000",
+        "1k-10k" => "$1,000\u{2013}10,000",
+        "gte10k" => "over $10,000",
+        _ => "",
+    };
+    if !band.is_empty() {
+        out.push_str(&format!(", mostly {band}"));
+    }
+    out
+}
+
+/// A v2 deal's states past signing, with the word shown for each.
+pub const V2_STATES: [(&str, &str); 11] = [
+    ("approved", "Under way"),
+    ("delivered", "Delivered"),
+    ("changes", "Changes asked"),
+    ("disputed", "Disputed"),
+    ("ruled", "Ruled"),
+    ("paid", "Paid"),
+    ("settled", "Paid late"),
+    ("failed", "Payment failed"),
+    ("unpaid", "Unpaid debt"),
+    ("ended", "Ended"),
+    ("refunded", "Refunded"),
+];
+
+/// The deal is paid at completion (`version` 2 on the indexer's row).
+pub fn is_v2(row: &Value) -> bool {
+    row["version"].as_i64() == Some(2)
+}
+
+fn v2_state(row: &Value) -> Option<&'static str> {
+    let state = text(row, "state");
+    is_v2(row).then(|| V2_STATES.iter().find(|(s, _)| *s == state).map(|(s, _)| *s)).flatten()
+}
+
+fn v2_class(state: &str) -> &'static str {
+    match state {
+        "approved" => "s-committed",
+        "delivered" | "changes" => "s-delivered",
+        "disputed" | "failed" | "unpaid" => "s-disputed",
+        "ruled" => "s-ruled",
+        "paid" | "settled" => "s-settled",
+        _ => "t-off",
+    }
+}
+
+/// A v2 deal's stamp, when it is past signing.
+pub fn v2_stamp(row: &Value) -> Option<(String, &'static str)> {
+    let state = v2_state(row)?;
+    let word = V2_STATES.iter().find(|(s, _)| *s == state).map(|(_, w)| *w).unwrap_or("");
+    Some((word.to_string(), v2_class(state)))
+}
+
+/// How many counted rounds of changes the buyer has asked for, and the most.
+pub fn changes_asked(row: &Value) -> (i64, i64) {
+    let max = row.pointer("/schedule/max_revisions").and_then(Value::as_i64).unwrap_or(0);
+    let payer = text(row, "payer");
+    let n = evidence(row).filter(|e| text(e, "kind") == "changes" && text(e, "by") == payer).count() as i64;
+    (n.min(max), max)
+}
+
+/// Where a v2 deal stands, in plain words. `None` for a v1 deal, or one not
+/// yet approved.
+pub fn v2_words(names: &Names<'_>, services: &Services, sides: &Sides, row: &Value) -> Option<String> {
+    let state = v2_state(row)?;
+    let by = |prefix: &str| match time(row, "deadline") {
+        Some(t) => format!(" {prefix} {}", day_time(Some(t))),
+        None => String::new(),
+    };
+    let adjudicator = services.name(names, text(row, "adjudicator"));
+    Some(match state {
+        "approved" => format!("Waiting for {} to deliver{}.", sides.payee.name, by("by")),
+        "delivered" => format!("Delivered. Waiting for {}\u{2019}s review{}.", sides.payer.name, by("until")),
+        "changes" => {
+            let (n, max) = changes_asked(row);
+            format!("Changes asked ({n} of {max}). Waiting for delivery{}.", by("by"))
+        }
+        "disputed" => match disputer(sides, row) {
+            Some(who) => format!("Disputed by {}. {adjudicator} will rule.", who.name),
+            None => format!("Disputed. {adjudicator} will rule."),
+        },
+        "ruled" => format!("{adjudicator} {} Payment follows the ruling.", ruled_for(ruling_outcome(row))),
+        "paid" => match text(row, "accepted") {
+            "silence" => "Paid: the review time ran out with no answer, so the work counted as accepted.".into(),
+            "ruled" => format!("Paid as {adjudicator} ruled."),
+            _ => "Paid: the work was accepted.".into(),
+        },
+        "settled" => "Paid late: the first payment failed, and the buyer paid later.".into(),
+        "failed" => format!("Payment failed. {} has been asked to pay{}.", sides.payer.name, by("by")),
+        "unpaid" => format!("Unpaid debt: {} did not pay within 7 days.", sides.payer.name),
+        "ended" if row["missed_delivery"].as_bool() == Some(true) => "Ended: not delivered in time. Nothing was charged.".into(),
+        "ended" => "Ended. Nothing was charged.".into(),
+        _ => "Refunded after a ruling for the buyer.".into(),
+    })
 }
 
 /// The working agent has written a `delivery` entry.
@@ -352,6 +480,9 @@ pub fn ruling_outcome(row: &Value) -> &str {
 
 /// The stamp: the state's own name and its colour class.
 pub fn stamp(row: &Value) -> (String, &'static str) {
+    if let Some(v2) = v2_stamp(row) {
+        return v2;
+    }
     let stage = stage(row);
     (stage.word().to_string(), stage.class())
 }
@@ -472,6 +603,9 @@ fn ruled_for(outcome: &str) -> &'static str {
 
 /// The sentence after the line: what the latest step was.
 pub fn more(names: &Names<'_>, services: &Services, sides: &Sides, row: &Value) -> String {
+    if let Some(words) = v2_words(names, services, sides, row) {
+        return words;
+    }
     let adjudicator = services.name(names, text(row, "adjudicator"));
     let disputed = || match disputer(sides, row) {
         Some(who) => format!("Disputed by {}. {adjudicator} will rule.", who.name),
@@ -566,6 +700,16 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
         let note = if before_work { "Committed before any work started." } else { "The paymaster holds the payment." };
         add(time(row, "committed_time"), committed, "Payment committed", note.into());
     }
+    // Paid at completion: the paymaster's approval and its charge, when the
+    // indexer gives their times.
+    if is_v2(row) {
+        if let Some(t) = time(row, "approved_time") {
+            add(Some(t), block("approved_block"), "Payment arranged", format!("{} can pay. Nothing is taken until the work is done.", sides.payer.name));
+        }
+        if let Some(t) = time(row, "paid_time") {
+            add(Some(t), block("paid_block"), "Paid", format!("{} was paid.", sides.payee.name));
+        }
+    }
     for e in evidence(row) {
         let by = sides.side(text(e, "by")).map(|w| w.name.clone()).unwrap_or_else(|| text(e, "by").to_string());
         let (title, note) = match text(e, "kind") {
@@ -576,6 +720,7 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
             "replace_adjudicator" => ("Another adjudicator asked for", format!("{by} asked for another adjudicator.")),
             "handoff" => ("Inputs handed over", format!("{by} handed over what the work needs.")),
             "receipt" => ("Inputs answered", format!("{by} answered the handover.")),
+            "changes" => ("Changes asked", format!("{by} asked for changes.")),
             _ => continue,
         };
         add(time(e, "time"), e.get("block").and_then(Value::as_u64), title, note);
@@ -659,6 +804,11 @@ pub fn summary(sides: &Sides, row: &Value) -> String {
         out.push(format!("Terms were signed{}.", on("acceptance_time")));
     } else {
         out.push(format!("Terms were proposed{}.", on("proposal_time")));
+    }
+    // Paid at completion: the rest is in `v2_words`, beside this.
+    if v2_state(row).is_some() {
+        out.push("Payment is due when the work is done.".into());
+        return out.join(" ");
     }
     let was_delivered = first_evidence(row, "delivery").is_some();
     let was_disputed = first_evidence(row, "dispute").is_some();
@@ -776,6 +926,16 @@ mod tests {
             "proposal_block": 10, "proposal_time": 1_765_000_000i64,
             "settled_outcome": null, "ruling": null, "evidence": [],
         })
+    }
+
+    #[test]
+    fn the_headline_is_put_in_words() {
+        let card = json!({ "headline": { "completed": 12, "paid_on_time_pct": 91.7, "usual_band": "10-100" } });
+        assert_eq!(headline(&card), "12 completed deals, paid 92% on time, mostly $10\u{2013}100");
+        let one = json!({ "headline": { "completed": 1, "paid_on_time_pct": null, "usual_band": "gte10k" } });
+        assert_eq!(headline(&one), "1 completed deal, mostly over $10,000");
+        assert_eq!(headline(&json!({ "headline": { "completed": 0 } })), "");
+        assert_eq!(headline(&Value::Null), "");
     }
 
     #[test]

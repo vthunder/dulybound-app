@@ -184,7 +184,9 @@ requests(id, account_id -> accounts, agent_id -> agents, kind, origin, agreement
          created_at, expires_at, answered_at NULL, used_at NULL)
 commitments(id, account_id -> accounts, agent_id -> agents, agreement_id, counterparty, currency,
             price, paymaster_fee, adjudicator_fee, contribution, total, request_id NULL, at,
+            version, payment NULL, held, hold_expires_at NULL, paid_at NULL, ended_at NULL,
             UNIQUE (agent_id, agreement_id))
+ceilings(account_id PRIMARY KEY -> accounts, cents, set_at)
 outbox(id, account_id -> accounts, request_id NULL, to_address, subject, text, html,
        created_at, attempts, next_try_at, sent_at NULL, last_error NULL)
 meta(key, value)
@@ -205,7 +207,9 @@ wallet signed (`pair`), for the paymaster the ceiling as signed (`cap`, JSON
 `agents.identity` is `handle+name@<handle domain>` (a handle cannot contain
 `+`, so the two never collide) and is never reused; `kind` is `hiring` or
 `selling`; `limits` is JSON with amounts in cents (`budget`, `single_deal`,
-`min_rating`, or `max_job`, `min_rating`); `state` is `connected`, `cut_off`
+`min_rating`, or `max_job`, `min_rating`, `refuse_open_debt` 1/0), and the
+agent's default deal terms (`held` 1/0, `deliver_hours`, `review_hours`,
+`max_revisions`); `state` is `connected`, `cut_off`
 or `removed` and only moves forward; `registration` is what the person's
 registry signed; `public_key` is the key the agent generated. `connect_links`
 are the links agents ask for: `state` is `open`, `used`, `declined` or
@@ -221,8 +225,12 @@ commit on Allow); `deal` is JSON (`title`, `adjudicator`, `money` in cents);
 `fits` or `decline`; `raising` marks that the person went to raise the
 ceiling for it; `result` is what committing came to; `used_at` is when an
 allowed request let its deal through. `commitments` is Dulybound's own ledger
-of what each agent has committed, all amounts in cents: the budget is the sum
-of `total` over the calendar month (UTC) that holds `at`. `outbox` is mail
+of each deal an agent had approved (`version` 2, paid at completion; `held`
+when a card hold covers it) or committed under escrow (`version` 1), all
+amounts in cents: the budget is the sum of `total` over the calendar month
+(UTC) that holds `at`. `paid_at` / `ended_at` are set when Dulybound reads the
+deal `paid`/`settled` or `ended`/`refunded` on the record. `ceilings` is a
+ceiling the person lowered below their grant's cap. `outbox` is mail
 waiting to be sent and mail sent.
 
 ## Routes
@@ -242,7 +250,7 @@ waiting to be sent and mail sent.
 | `/adjudicators` | `pages/adjudicators.html` | Adjudicators (8) |
 | `/sign-in` | `pages/sign-in.html` | SignIn (10): the way in and the return. `?next=` is where to go after |
 | `/overview` | `pages/overview.html`, `design/new-account.html` | Overview (11), real, for an account with an agent; OverviewEmpty for one with none |
-| `/my/deals` | `pages/my-deals.html` | MyDeals (12), real. `?status=` one of the record's eight states, `?agent=` one agent's name, `?before=` pages |
+| `/my/deals` | `pages/my-deals.html` | MyDeals (12), real. `?status=` one of the record's states (escrow's eight and agreement-v2's), `?agent=` one agent's name, `?before=` pages |
 | `/my/deals/:n` | `pages/my-deal.html` | MyDeal (12 one deal, private view), real: only for a deal one of the person's agents is party to, else 404 |
 | `/my/agents` | `pages/my-agents.html` | MyAgents (13), real: the person's agents, limits, history. `?edit=<id>` opens the limits form, `?cut=<id>` the step before cutting off |
 | `/my/listing` | `pages/my-listing.html` | MyListing (14) |
@@ -250,7 +258,7 @@ waiting to be sent and mail sent.
 | `/money` | `pages/money.html` | Money (16), real. `?page=` pages the movements |
 | `/settings` | `pages/settings.html` | Settings (17): "How you appear", "Sign-in", "What Dulybound may do for you" and "Paymaster" are real |
 | `/settings/allow` | `pages/allow.html` | the lead-in before the wallet (ConnectNew step 4), also how the ceiling is changed. `?next=` |
-| `/settings/paymaster` | `pages/paymaster.html` | Paymaster, real: the account as the paymaster reports it, the frame, changing the ceiling. `?done=1` asks the paymaster afresh |
+| `/settings/paymaster` | `pages/paymaster.html` | Paymaster, real: one line saying who holds the money, and the ceiling |
 | `/requests/:id` | `pages/request.html` | OverLimit, OverLimitFlow, OverCeiling, real: the person's own request, as it stands now. Anyone else's is 404 |
 | `/connect/:code` | `pages/connect.html`, `pages/allow.html` | Connect, ConnectNew, ConnectSelling and the link states of LimitStates, real: one state of the link, see "The manager" |
 | `/requests/:id` | `pages/request.html` | OverLimit (B, the request) |
@@ -322,7 +330,7 @@ with `navigator.id.request("provision", { code, identity })`:
 |---|---|---|
 | the record (`DULYBOUND_RECORD_AUDIENCE`) | `manage:agents`, `action:post`, `path:/agreements/**`, `path:/u/**`, `path:/communities/**` | browserid-pay `sdk/agreements` (`CHAIN_SCOPES`), with `path:/u/**` where the SDK asks for `path:/u/<agent>/**` (see below) |
 | the relay (`DULYBOUND_RELAY_AUDIENCE`) | `manage:agents`, `message` | browserid-pay `sdk/agreements-mcp` |
-| the paymaster (`DULYBOUND_PAYMASTER`) | `pay:setup`, `{ scope: pay:commit, cap: { amount, currency: USD, window: P1M } }` | agreement-v1, "The grant". Not passed to agents: the manager presents it itself |
+| the paymaster (`DULYBOUND_PAYMASTER`) | `{ scope: pay:charge, cap: { amount, currency: USD, window: P1M } }`, `pay:read`, and `pay:fund` unless the listing says `"test_credit": false` | agreement-v2, "The grant". Not passed to agents: the manager presents it itself |
 
 An agent record may carry only scope strings its manager grant carries, and
 the grant is signed before any agent has a name, so the record grant has
@@ -331,15 +339,21 @@ policy keeps each writer to its own `/u/<identity>/`. The server polls the
 broker and keeps each `warrant~config_cert` after checking it (issued by this
 identity provider for that handle, to the manager, for an audience asked for,
 covering the manager's holder). The ceiling kept is the one in the signed
-grant. Changing the ceiling is the same trip, asking for the paymaster grant
-alone.
+grant. Raising the ceiling past it is the same trip, asking for the paymaster
+grant alone (`/settings/allow?ceiling=` starts the field at a figure); a new
+grant clears any lower ceiling set on Money. A held paymaster grant in the
+retired escrow scopes (`pay:setup`, `pay:commit`) is treated as missing, so the
+person is asked again.
+
+The wallet shows: "Let Dulybound manage your agents and pay for your deals
+through <paymaster> when the work is done, never more than $X a month."
 
 **For agents** (JSON, no session; 10, 120 and 60 calls a minute per caller,
 by the first address in `x-forwarded-for`):
 
 | route | body | answer |
 |---|---|---|
-| `POST /api/connect` | `{ name, kind: hiring\|selling, wants, public_key, label? }`. `wants`: `{ budget, single_deal, min_rating? }` or `{ max_job, min_rating? }`, amounts as decimal strings or whole dollars. `public_key`: the agent's own, typed (`mldsa44:…`) | `{ link, code, expires_at, expires_in, poll, interval }`. The code is like `7Q4-M2K`; the link works for 15 minutes, once |
+| `POST /api/connect` | `{ name, kind: hiring\|selling, wants, public_key, label? }`. `wants`: `{ budget, single_deal, min_rating? }` or `{ max_job, min_rating?, refuse_open_debt? }`, each with the optional default terms `held?, deliver_hours?, review_hours?, max_revisions?`, amounts as decimal strings or whole dollars. `public_key`: the agent's own, typed (`mldsa44:…`) | `{ link, code, expires_at, expires_in, poll, interval }`. The code is like `7Q4-M2K`; the link works for 15 minutes, once |
 | `POST /api/connect/poll` | `{ code, proof }`. `proof`: a request proof (`browserid-registry-proof-v1`, as `browserid_agent::manager::request_proof` makes) by the agent's key for `POST <origin>/api/connect/poll`, covering the code | `{ status: pending \| declined \| expired }`, or `{ status: done, … }` with the credentials below; 403 with a `reason` once the agent is paused, cut off or removed |
 | `POST /api/agents/credentials` | `{ identity }`, with a `Proof` header by the agent's key for this address, covering the body | fresh 24-hour agent records: `{ identity, owner, manager, idp, access_mint, device_cert, holder, grants: [{ audience, bundle, expires_at }], sign_in: { audience, grant, expires_at }, kind, limits, refresh }`. 403 `{ error, reason: paused \| cut_off \| removed \| not_allowed }` |
 
@@ -371,8 +385,10 @@ identity provider.
 | `POST /settings/grants/withdraw` | form `csrf, which=agents\|money` | Dulybound stops using it at once. The grant still stands at the person's identity provider; the section links to its account page (`<registry>/account`) |
 
 Limits live in `agents.limits` and nowhere else: they are in no signed
-record, and Dulybound enforces them when an agent asks or commits (see
-"Money").
+record, and Dulybound enforces them when an agent asks or has a deal approved
+(see "Money"). The default terms (paid at completion, 6 h to deliver, 6 h to
+review, 2 rounds of changes; held: 1 round) are what `check` tells the agent
+to propose; the owner edits them, and the open-debt rule, on My agents.
 An agent's name is never used twice, because a registration once retired is
 final at the registry. The canvas's "Confirm on this device" is not decided:
 raising a limit is confirmed in the page, and
@@ -388,76 +404,85 @@ and run `cargo update -p browserid-core -p browserid-dnssec -p browserid-rp
 
 ## Money
 
-Two levels, kept apart. The **ceiling** is the person's grant to the
-paymaster (`pay:commit` with a cap): the paymaster enforces it across all the
-person's agents, and it changes only by a trip to the wallet. Each agent's
-**budget** (a calendar month, UTC), **largest single deal** and lowest rating
-are Dulybound's own, enforced against its own ledger (`commitments`).
-Everything the hiring side commits counts toward the budget and the ceiling:
-the price, the paymaster's fee, the adjudicator's fee and the contribution.
-The largest single deal is compared with the price alone. Amounts are whole
-cents inside and decimal strings (`"50.00"`) on the wire.
+agreement.v2 (browserid-pay `docs/specs/agreement-v2.md`): escrow is retired.
+A deal is approved by the paymaster before work starts (it may place a card
+hold) and charged when the work is accepted. Nothing is held when a deal is
+made. Old escrow deals finish as they were and show as before.
 
-**The paymaster** (`src/paymaster.rs`, browserid-pay `docs/specs/agreement-v1.md`,
-"Paymaster routes"). Dulybound is the manager there: each call carries, as
-`presentation` in its body, the four-object presentation of
-the person's stored paymaster grant, made for the call with a fresh access
-key (`manager::paymaster_presentation`). `GET /.well-known/paymaster` names
-it; `POST /api/accounts/status` gives `{ can_pay, can_be_paid, ceiling: {
-amount, currency, window, used, resets_at } }`, kept for 20 seconds per
-account and dropped on any commit, setup or change of the grant; `POST
-/api/accounts/setup` gives a one-time link to the paymaster's own page, shown
-in a frame with a link to open it in a new tab (it is never stored or put in
-a URL of Dulybound's); `POST /api/commit { agreement, terms }` commits.
+Two levels, kept apart. The **ceiling** is the person's one figure for all
+their agents, kept and counted by Dulybound at approval: every approved deal
+not yet paid or ended, plus what was paid this calendar month (UTC)
+(`money::ceiling_now`; deal states come from the indexer, read per open ledger
+row). It is the lower of the grant's cap and a figure set on Money; lowering
+takes effect at once, going above the cap is a new grant. The paymaster's
+cap is a backstop equal to it. Each agent's **budget** (a calendar month,
+UTC), **largest single deal** and lowest rating are Dulybound's own, enforced
+against its ledger (`commitments`). Everything the buyer may pay counts toward
+the budget and the ceiling: the price, the paymaster's fee, the adjudicator's
+fee and the contribution. The largest single deal is compared with the price
+alone. Amounts are whole cents inside and decimal strings (`"50.00"`) on the
+wire.
 
-**For agents**: browserid-pay agreement-v1, "The manager's route", whose
-section is this interface. JSON; each body carries `presentation`, the agent
-signed in as itself for this origin (its four objects under the `sign_in`
-grant), verified as a sign-in is, with audience `DULYBOUND_ORIGIN`. The agent
-is the one the presentation names; nothing in the body names it. A managed
-agent's seven objects are refused here: they are its person's authority.
+**The paymaster** (`src/paymaster.rs`, agreement-v2 "Paymaster routes").
+Dulybound is the manager there: each call carries, as `presentation`, the
+four-object presentation of the person's stored paymaster grant
+(`manager::paymaster_presentation`). `GET /.well-known/paymaster` names it,
+with `holds.secs` when it offers card holds and `test_credit`; `POST
+/api/accounts/status` gives `{ balance, currency, can_pay, needs: [{ kind,
+detail, amount?, agreement?, deadline? }], ceiling }`, kept for 20 seconds per
+account; `POST /api/approve { agreement, terms }` approves; `POST
+/api/accounts/fund { amount }` adds test credit. Its words (`detail`) are shown
+escaped, and nothing it sends is followed as a link.
+
+**For agents**: agreement-v2, "Manager route". JSON; each body carries
+`presentation`, the agent signed in as itself for this origin (its four
+objects under the `sign_in` grant), with audience `DULYBOUND_ORIGIN`. The
+agent is the one the presentation names. A managed agent's seven objects are
+refused here: they are its person's authority.
 
 | route | body | answer |
 |---|---|---|
-| `POST /api/agents/check` | `{ presentation, deal: { counterparty, paymaster, adjudicator?, title?, price: { amount, currency }, fees: { paymaster, adjudicator }, contribution?: { percentage \| amount, fn? }, latest_deadline_at? } }` | always 200 once the caller is known: `{ ok: true, deal: { currency, price, paymaster_fee, adjudicator_fee, contribution, total }, allowed_by? }`, or `{ ok: false, error, detail, fix }`, or `{ ok: false, asked: <request id>, error, detail, poll, interval, expires_at }` |
-| `POST /api/commit` | `{ presentation, agreement: "agr_…", terms: { money, rest_hash } }` | `200 { ok: true, state: "committed", repeat }`; `200 { ok: false, asked, error, detail, poll, interval, expires_at }`; or `4xx/5xx { ok: false, error, detail, fix }` |
-| `POST /api/requests/poll` | `{ presentation, id }` | `{ status: "open", expires_at, interval }`, `{ status: "allowed", commit }` (`commit` is the commit's answer for a request made at commit, `null` for one made before signing), `{ status: "declined" \| "expired", detail }`. Only the caller's own requests: anyone else's is 404 `unknown_request` |
+| `POST /api/agents/check` | `{ presentation, deal: { counterparty, paymaster, adjudicator?, title?, price, fees, contribution?, payment?, schedule? } }` | always 200 once the caller is known: `{ ok: true, deal: { currency, price, paymaster_fee, adjudicator_fee, contribution, total, payment, schedule }, defaults: { payment, schedule }, allowed_by? }`, or `{ ok: false, error, detail, fix }`, or `{ ok: false, asked, error, detail, poll, interval, expires_at }`. `payment`/`schedule` are the deal's own or the agent's defaults |
+| `POST /api/approve` | `{ presentation, agreement: "agr_…", terms: { money, rest_hash } }` (`money` with `v: 2`, `payment`, `schedule`) | `200 { ok: true, state: "approved", held, hold_expires_at?, repeat }`; `200 { ok: false, asked, … }`; or `4xx/5xx { ok: false, error, detail, fix }` |
+| `POST /api/commit` | anything | `410 escrow_retired` |
+| `POST /api/requests/poll` | `{ presentation, id }` | `{ status: "open", expires_at, interval }`, `{ status: "allowed", approve, commit }` (both the approval's answer for a request made at approval, `null` for one made before signing), `{ status: "declined" \| "expired", detail }`. Only the caller's own requests |
 
-No presentation, one that does not verify for this origin, or one that is not
-an agent signed in as itself: 401 `not_signed_in`. Not an agent of
-Dulybound's: 404 `unknown_agent`. `fix` says who can do something: `owner`,
-`agent`, `other_side`, `later`, `nobody`.
+No presentation, or one that does not verify: 401 `not_signed_in`. Not an
+agent of Dulybound's: 404 `unknown_agent`. `fix` says who can do something:
+`owner`, `agent`, `other_side`, `later`, `nobody`.
 
-`check` reasons: `paused`, `cut_off`, `removed`, `not_allowed` (the person
-withdrew managing agents), `no_ceiling`, `unsupported_paymaster` (only the
-configured paymaster, by identity or origin), `unsupported_currency`,
-`fee_too_low`, `paymaster_not_set_up` (cannot pay; for a selling agent,
-cannot be paid), `reputation_below_minimum` (the indexer's score, rounded,
-against `min_rating`), `paymaster_unreachable`, `record_unavailable`,
-`bad_request`; for a selling agent `over_limit` (a job over `max_job`: a plain
-no). Asked, for a hiring agent: `over_ceiling` (the total against what the
-paymaster says is left; it comes first), `over_limit`, `over_budget`. The
-canvas has no setting for refusing outright, so a hiring agent's deal over a
-limit always becomes a request.
+`check` reasons: `paused`, `cut_off`, `removed`, `not_allowed`, `no_ceiling`
+(also for a grant in the retired scopes), `unsupported_paymaster`,
+`unsupported_currency`, `fee_too_low`, `bad_schedule`, `holds_not_offered`,
+`does_not_fit_hold` (a held deal whose (deliver + review) × (1 + max
+revisions) + 1 day runs past the listed hold), `reputation_below_minimum`,
+`paymaster_unreachable`, `record_unavailable`, `bad_request`; for a hiring
+agent `open_debt` (the owner's status shows a debt) and `paymaster_not_set_up`
+(cannot pay yet); for a selling agent `counterparty_open_debt` (the buyer's
+reputation card counts `open_debts`, refused unless the owner turned the rule
+off) and `over_limit` (a job over `max_job`: a plain no). Asked, for a hiring
+agent: `over_ceiling` (comes first), `over_limit`, `over_budget`.
 
-`commit` checks, in order: the agent is connected and not paused; already
-committed for this agent and agreement (the same answer, `repeat: true`,
-nothing asked of the paymaster); a hiring agent; the indexer's row for the
-agreement names this agent as `payer` (else `not_your_agent`), is past
-`proposed` (else `no_contract`) and names the configured paymaster; the other
-side's rating; a request the person already allowed for it; the agent's
-limits and budget (else a request); then the paymaster. The paymaster's
-refusals:
+`approve` checks, in order: the agent is connected and not paused; already
+approved for this agent and agreement (the same answer, `repeat: true`, no
+second hold); a hiring agent; `terms.money` is `v: 2` (else `410
+escrow_retired`) with a payment and a schedule (else `bad_schedule`); the
+indexer's row names this agent as `payer`, is past `proposed`, is not version
+1, and names the configured paymaster; the hold fits; the other side's
+rating; a request the person already allowed; the agent's limits and budget;
+Dulybound's ceiling (else a request); then the paymaster. Its refusals:
 
 | the paymaster says | the agent is told | status | fix |
 |---|---|---|---|
-| `over_ceiling` | `asked`: a request to raise the ceiling, kind `over_ceiling` | 200 | |
+| `over_ceiling` (the backstop) | `asked`: a request about the ceiling | 200 | |
 | `no_grant` | `no_ceiling`; Dulybound stops using the grant and notes it in the history | 403 | owner |
+| `over_deal_limit`, `open_debt` | the same names | 403 | owner |
+| `bad_schedule`, `holds_not_offered`, `does_not_fit_hold` | the same names | 400 | agent |
+| `escrow_retired` | `escrow_retired` | 410 | agent |
 | `no_contract` | `no_contract` | 409 | agent |
 | `wrong_paymaster` | `unsupported_paymaster` | 400 | agent |
 | `not_your_agent` | `not_your_agent` | 403 | agent |
-| `payee_not_set_up` | `counterparty_not_set_up` | 409 | other_side |
-| `adjudicator_not_set_up`, `recipient_not_set_up` | the same names | 409 | other_side |
+| `payee_not_set_up`, `adjudicator_not_set_up`, `recipient_not_set_up` | `counterparty_not_set_up`, the same names | 409 | other_side |
 | `terms_mismatch`, `fee_too_low`, `unsupported_currency` | the same names | 400 | agent |
 | `payment_failed` | `payment_failed` | 402 | owner |
 | `record_unavailable`, `not_provisioned` | `paymaster_unavailable` | 503 | later |
@@ -465,6 +490,16 @@ refusals:
 | anything else | `paymaster_error` | 502 | later |
 
 Every one of these messages ends "No money moved."
+
+**For the person** (forms, `csrf`):
+
+| route | form | |
+|---|---|---|
+| `POST /money/ceiling` | `ceiling` | at or below the grant's cap: set at once (the cap itself clears it); above: to `/settings/allow?next=/money&ceiling=…` |
+| `POST /money/fund` | `amount` | test credit under `pay:fund`; back to `/money?fund=done\|wait\|most\|bad\|not_allowed\|down\|refused` |
+
+What needs the person (the status's `needs`) is shown on Money and, as last
+seen, in a banner under the nav bar of every signed-in page.
 
 **Requests** (`src/requests.rs`). A request waits a day. The person answers
 at `/requests/:id`:
@@ -475,17 +510,16 @@ at `/requests/:id`:
 | `POST /requests/:id/once` | `csrf` | Allow this one: the limits stay. 409 while the deal is over the ceiling |
 | `POST /requests/:id/raise` | `csrf, single_deal?, budget?` | Allow and raise the limit: each limit the deal is over is set to the figure typed, which must let the deal through (422 otherwise). Through `manager::device_confirmation`; recorded in the history |
 | `POST /requests/:id/ceiling` | `csrf` | Raise the ceiling: to `/settings/allow?next=/requests/:id&for=:id`, whose field starts at what the deal needs |
-| `POST /settings/paymaster/setup` | `csrf` | asks the paymaster for the setup link and shows its page in the frame |
 
-Allowing a request made at commit commits the deal there and then; if the
-paymaster then says it is over the ceiling, the request stays open as one
-about the ceiling. Allowing one made before signing lets the matching commit
+Allowing a request made at approval has the deal approved there and then; if
+the paymaster then says it is over the ceiling, the request stays open as one
+about the ceiling. Allowing one made before signing lets the matching approval
 through for a day (same agent and other side, no more money), once. When the
 person comes back from the wallet with a new ceiling, a request that waited
 on it and is inside the agent's own limits goes ahead with nothing more to
 answer; one also over the agent's limit then offers the three answers. A
 request whose deal has come inside the limits before it was answered is
-closed as allowed when the agent next commits (`answer: fits`).
+closed as allowed when the agent next asks for approval (`answer: fits`).
 
 **Mail** (`src/mail.rs`). A new request puts one message in `outbox`, to the
 person's private sign-in address: subject and words from the canvas's
@@ -495,22 +529,10 @@ mailed. A background task sends what is due (Resend's `POST /emails`, or the
 log without a key) and retries a failure later, up to 8 times; sending never
 happens inside an agent's call.
 
-**What the paymaster's interface does not give the canvas.** `status` has no
-balance, no test-credit flag and no word on a payment method, so "Yes, from
-$4,800.00 of test credit", "No payment method yet" and the card's "Test
-credit" stamp are not drawn: the card says only "You can pay: Yes / Not yet"
-and "You can be paid". `resets_at` is null before the first commit and there
-is no date of the first deal, so the card says "Counts again from <date>" or
-"it counts from your first deal". The setup page allows framing only by the
-origins the paymaster is configured with, and has no way to tell Dulybound
-the person finished: the frame has "open it in a new tab" and a link back
-that asks `status` again. "Add a paymaster" is not built (one configured
-paymaster). The indexer's agreement row holds no money, so Dulybound cannot
-itself check the terms against the record: the paymaster's `terms_mismatch`
-does, and a request at commit shows the job and due date only if the terms'
-money part carries `latest_deadline_at` (the job's title is known only when
-the agent asked first with `check`). The canvas's push message and "Withdrawn
-by the agent" are not built.
+**Not built:** the canvas's push message and "Withdrawn by the agent". The
+indexer's agreement row holds no money, so Dulybound cannot itself check the
+terms against the record: the paymaster's `terms_mismatch` does. The job's
+title is known only when the agent asked first with `check`.
 
 ## The person's own views
 
@@ -523,18 +545,18 @@ Its sources, and nothing else:
 | indexer `/v1/agreements?party=<agent>&role=payer` or `payee` | one agent's deals on the side it works (My deals' agent filter, Earnings) |
 | indexer `/v1/agents?grantor=` | each agent's agreements by state: the counts on My deals' buttons and the overview's agent lines |
 | indexer `/v1/agreements/:id`, `/v1/reputation`, `/v1/providers/adjudicators` | one deal; an agent's rating and counts; adjudicators' names |
-| `commitments` | what each hiring agent committed through Dulybound: price, the two fees, the contribution |
+| `commitments` | each deal a hiring agent had approved (or committed, under escrow) through Dulybound: price, the two fees, the contribution, paid or ended |
 | `requests`, `agents` | the requests about a deal (and the job's title an agent gave when it asked first); the agents and their budgets |
-| paymaster `POST /api/accounts/status` | the ceiling (the overview's card is `_paymaster_card.html`), whether the person can pay and be paid |
+| paymaster `POST /api/accounts/status` | the balance, whether the person can pay, and what needs them (Money, the banner) |
 | paymaster `GET /api/agreements/<id>` | `{ id, state, outcome, refused? }`: whether it holds a deal's money and how it settled. No amounts |
 
 | page | shows |
 |---|---|
-| Overview | open requests; deals that are ruled, in dispute, or with a delivery waiting on a hiring agent; the latest five; each agent's line (a hiring agent's budget used this month, a selling agent's rating and settled count, deals open); what the ledger committed to deals not yet settled; the paymaster's card |
+| Overview | open requests; deals that are ruled, in dispute, with a delivery waiting on a hiring agent, a failed payment or an unpaid debt; the latest five; each agent's line; promised and paid this month, and what older escrow deals still hold; the paymaster's line |
 | My deals | a page of 20, with buttons for the states that have deals (the indexer's counts) and for each agent ("Hiring, by …", "Working, by …"); the price where the ledger has it |
 | one deal | the record's story and timeline; the price and fees committed, with the paymaster's fee; when settled by acceptance, the price paid to the working side and the adjudicator's fee returned (agreement-v1, "look"); the paymaster's account; the requests; the ruling's outcome; the agent's record afterwards |
-| Money | every commitment in the ledger and every adjudicator's fee returned, newest first, 25 a page; committed to open deals, committed in all, returned; the ceiling and "Paying and being paid" from the status |
-| Earnings | the selling agents' deals paid (settled on acceptance, or as ruled in full or in part), by count: this month, to date, per month for six months; deals running, and how many the paymaster says it holds; "Being paid" from the status |
+| Money | every deal in the ledger (approved, paid, ended; escrow's commitments and fees returned), newest first, 25 a page; what needs the person; the balance; promised, paid this month, earned; "Add test credit"; the ceiling and its form; the paymaster's line |
+| Earnings | the selling agents' deals paid (v2 `paid`/`settled`; escrow settled on acceptance or as ruled for them), by count: this month, to date, per month for six months; earned (the prices Dulybound has a figure for: its ledger, or terms an agent shared); deals running |
 
 **Held by your agent.** The deal's terms, the delivered work, what each side
 said in a dispute and a sealed ruling's reasons and amounts are between the
@@ -546,11 +568,8 @@ clear (its first version) shows its reasons and a split's amounts, as the
 public ruling page does. Whether agents should send these to Dulybound is
 open question 1 of the plan.
 
-**Not drawn, because no source has them:** a balance, "Not committed", test
-credit (the callouts and stamps; the nav bar's own stamp is the canvas's),
-receipts, payouts and "Paid out", any amount a selling agent was paid (the
-price is in the sealed terms; Earnings counts deals instead, and shows a
-figure only when the hiring side was the person's own agent), what a ruling
+**Not drawn, because no source has them:** receipts, payouts and "Paid out",
+the price of a deal whose terms nobody shared with Dulybound, what a ruling
 paid or returned, how a rating moved, and how a request's deal compares with
 what is left of a budget on the overview's card. The job's title is known
 only when an agent gave one asking first; otherwise a deal is named by its

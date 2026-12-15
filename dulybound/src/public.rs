@@ -89,7 +89,7 @@ fn respond(st: &AppState, cookies: &Cookies, route: &str, built: Built) -> Respo
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
-    let nav = nav_for(screen.nav.map(|n| n.active).unwrap_or(""), session.as_ref());
+    let nav = nav_for(st, screen.nav.map(|n| n.active).unwrap_or(""), session.as_ref());
     match built {
         Ok((title, vars)) => match st.views.page(screen.template, &title, nav, &st.config.origin, vars) {
             Ok(body) => Html(body).into_response(),
@@ -506,7 +506,8 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
                 "owner": who.owner.as_ref().map(record::Owner::json),
             },
             "rating": rating(&card["score"]),
-            "settled": row.map(|a| count(a, "/agreements/by_status/settled")).unwrap_or(0),
+            "headline": record::headline(&card),
+            "settled": row.map(|a| count(a, "/agreements/by_status/settled") + count(a, "/agreements/by_status/paid")).unwrap_or(0),
             "won": count(&card, "/counts/ruled_mostly_for"),
             "lost": count(&card, "/counts/rulings_against"),
             "total": row.map(|a| count(a, "/agreements/total")).unwrap_or(history.len() as i64),

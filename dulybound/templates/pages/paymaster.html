@@ -1,47 +1,21 @@
-{# From the design canvas screen Paymaster.dc.html: what opens from the Paymaster card in
-   Settings. view: card (the account as the paymaster reports it, and changing the ceiling) or
-   frame (the paymaster's own page for payment and payout details, just asked for).
-   updated: back from the paymaster's page. error: why a setup page could not be shown.
-   The lead-in for a new ceiling and the trip itself are pages/allow.html (/settings/allow).
-   Not built: "Add a paymaster" and its failure states. There is one paymaster, the one this
-   server is configured with (decided 2026-12-11), so there is nothing to find or add. #}
+{# From the design canvas screen Paymaster.dc.html: what opens from the Paymaster card in Settings.
+   pay: pay_pages.rs card_vars; ceiling: ceiling_vars. The paymaster's own setup page is gone
+   (agreement-v2): payment methods are the paymaster's business, reached from its needs-you items on
+   Money. There is one paymaster, the one this server is configured with. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap narrow" style="gap: 24px">
 
 <div class="stack-s">
 <h1 class="h1">Paymaster</h1>
-<p class="mut">A paymaster holds your payment method and payout details, holds committed money, and pays out. Dulybound only asks it to commit money for a deal.</p>
+<p class="mut">A paymaster keeps your payment method and pays for your deals when the work is done. Dulybound asks it to arrange payment for each deal before work starts.</p>
 </div>
 
-{% if error %}<p class="callout sm" role="alert">{{ error }}</p>{% endif %}
-
-{% if view == "frame" %}
-<section class="stack-s">
-<div class="frame raise">
-<div class="frame-h"><span class="b">{{ pay.name }} · set up your account</span><span>This page is the paymaster&rsquo;s, not Dulybound&rsquo;s</span></div>
-<iframe src="{{ setup_url }}" title="{{ pay.name }}: set up your account" style="width: 100%; height: 560px; border: 0; background: #fffdf6" referrerpolicy="no-referrer"></iframe>
-<div class="row" style="padding: 12px"><a class="btn" href="/settings/paymaster?done=1">Close and go back to the paymaster&rsquo;s card</a><a class="lnk" href="{{ setup_url }}" target="_blank" rel="noopener noreferrer">Open it in a new tab instead</a></div>
-</div>
-<p class="sm mut">{{ pay.name }}&rsquo;s own page. Dulybound cannot see or change what is in it. A bank&rsquo;s or card company&rsquo;s own window may open from it. If the frame stays empty, open it in a new tab. The page works once, for {{ minutes }} minutes.</p>
-</section>
-{% else %}
 <section class="stack-s">
 {% include "_paymaster_card.html" %}
 </section>
 
-{% if pay.state == "known" and pay.ceiling %}
-<section class="card stack" id="ceiling">
-<h2 class="h2">Change your ceiling at {{ pay.name }}</h2>
-<div>
-<div class="line"><span class="lbl">Now</span><span class="grow"><span class="id">{{ pay.ceiling }}</span> a month, <span class="id">{{ pay.used }}</span> used</span></div>
-</div>
-<p class="sm">You choose the new ceiling on the next page. Then your identity provider asks you to allow it: Dulybound may commit up to that much a month of your money, through {{ pay.name }}.</p>
-<p class="sm mut">Lowering it goes the same way. The month it counts over does not start again{% if pay.resets %}: it still counts again from {{ pay.resets }}{% endif %}. If you come back without allowing, the ceiling stays at {{ pay.ceiling }} and nothing else changes.</p>
-<div><a class="btn btn-p" href="/settings/allow?next=/settings/paymaster">Change the ceiling</a></div>
-</section>
-{% endif %}
-{% endif %}
+{% include "_ceiling.html" %}
 
 <p class="sm"><a class="lnk" href="/settings">Back to Settings</a></p>
 

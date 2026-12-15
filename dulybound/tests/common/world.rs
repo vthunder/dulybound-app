@@ -296,6 +296,24 @@ impl Wallet {
         format!("{}~{}", warrant.encoded(), self.config_cert)
     }
 
+    /// One `warrant~config_cert` in the current format, with these scopes.
+    pub fn pair(&self, fake: &Fake, grantor: &str, audience: &str, scopes: Value) -> String {
+        let mut idx = self.next_idx.lock().unwrap();
+        *idx += 1;
+        let warrant = Warrant::create_v2(
+            grantor,
+            crate::common::MANAGER,
+            Binding::Holder { matcher: HolderMatcher::new("svc.dulybound-manager").unwrap() },
+            audience,
+            serde_json::from_value(scopes).unwrap(),
+            chrono::Duration::days(90),
+            &self.config,
+            StatusRef { uri: fake.status_uri.clone(), idx: *idx },
+        )
+        .unwrap();
+        format!("{}~{}", warrant.encoded(), self.config_cert)
+    }
+
     fn sign_all(&self, fake: &Fake, code: &str, status_uri: &str, v1: bool) {
         let mut requests = fake.requests.lock().unwrap();
         let entry = requests.iter_mut().find(|r| r.0 == code).expect("a filed request");

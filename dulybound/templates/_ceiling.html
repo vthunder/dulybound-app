@@ -1,0 +1,15 @@
+{# The person's one ceiling, kept by Dulybound and counted when a deal is approved: open approved
+   deals not yet paid or ended, plus what was paid this month. ceiling: pay_pages.rs ceiling_vars
+   (null when Dulybound may not pay). Lowering takes effect at once (POST /money/ceiling); a figure
+   above what was allowed is a trip to the identity provider. #}
+{% if ceiling %}
+<section class="card stack" id="ceiling">
+<div class="row between"><h2 class="h2">Ceiling</h2><span class="sm"><span class="id">{{ ceiling.used }}</span> of <span class="id">{{ ceiling.amount }}</span> a month</span></div>
+<div class="bar" role="img" aria-label="{{ ceiling.used }} used of {{ ceiling.amount }}"><div style="width: {{ ceiling.used_pct }}%; background: #141214"></div></div>
+<p class="sm"><span class="id">{{ ceiling.left }}</span> left: <span class="id">{{ ceiling.promised }}</span> promised to open deals, <span class="id">{{ ceiling.paid }}</span> paid this month. Counts again from {{ ceiling.resets }}.</p>
+<p class="sm mut">The most all your agents together may promise and pay in a month. You allowed up to {{ ceiling.granted }}.</p>
+{% if ceiling_said is defined and ceiling_said %}<p class="sm b" role="status">{{ ceiling_said }}</p>{% endif %}
+<form class="row" method="post" action="/money/ceiling"><input type="hidden" name="csrf" value="{{ csrf }}"><label class="sm">New ceiling <input name="ceiling" inputmode="decimal" size="8" value="{{ ceiling.amount }}"></label><button class="btn" type="submit">Change</button></form>
+<p class="sm mut">Lowering it works at once. Going above {{ ceiling.granted }} takes a trip to your identity provider.</p>
+</section>
+{% endif %}

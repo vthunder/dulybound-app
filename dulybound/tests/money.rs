@@ -126,8 +126,9 @@ impl Scene {
         reply.json()
     }
 
+    /// Ask for the deal to be approved (`POST /api/approve`).
     async fn commit(&self, agreement: &str, price: &str) -> Reply {
-        self.call("/api/commit", json!({ "agreement": agreement, "terms": terms(price) })).await
+        self.call("/api/approve", json!({ "agreement": agreement, "terms": terms(price) })).await
     }
 
     async fn poll(&self, id: i64) -> Value {
@@ -147,6 +148,27 @@ impl Scene {
         reply.body
     }
 
+    /// The record says this of the deal from now on (a v2 state).
+    fn set_state(&mut self, agreement: &str, state: &str) {
+        for row in self.canned.agreements.iter_mut().filter(|r| r["id"] == agreement) {
+            row["version"] = json!(2);
+            row["state"] = json!(state);
+        }
+        self.w.app.indexer.set(self.canned.clone());
+        if state == "ended" {
+            self.app().paymaster.ended(agreement);
+        }
+    }
+
+    /// Ask before signing, with the deal changed first.
+    async fn check_with(&self, change: &dyn Fn(&mut Value)) -> Value {
+        let mut d = deal("100.00");
+        change(&mut d);
+        let reply = self.call("/api/agents/check", json!({ "deal": d })).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        reply.json()
+    }
+
     /// The paymaster is asked afresh on the next page (nothing kept).
     fn fresh(&self) {
         self.app().state.forget_statuses();
@@ -155,8 +177,16 @@ impl Scene {
 
 /// The money part of a deal's terms: the price, the paymaster's fee of
 /// $1.00, the adjudicator's fee of $5.00, and a contribution of 1%.
+/// Paid at completion (agreement-v2), on the default schedule.
 fn money(price: &str) -> Value {
-    json!({ "price": { "amount": price, "currency": "USD" }, "fees": { "paymaster": "1.00", "adjudicator": "5.00" }, "contribution": { "percentage": 1 } })
+    json!({
+        "v": 2,
+        "price": { "amount": price, "currency": "USD" },
+        "fees": { "paymaster": "1.00", "adjudicator": "5.00" },
+        "contribution": { "percentage": 1 },
+        "payment": "on_completion",
+        "schedule": { "deliver_secs": 21_600, "review_secs": 21_600, "max_revisions": 2 },
+    })
 }
 
 fn terms(price: &str) -> Value {
@@ -189,7 +219,7 @@ async fn the_paymaster_section_in_each_state() {
     let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
     // Nothing allowed yet: no account to show, and the paymaster is not asked.
     let page = get(&w.app, "/settings", Some(&browser)).await.body;
-    has(&page, &["Dulybound may not commit your money through Paymaster", "No ceiling", "/settings/allow?next=/settings/paymaster"]);
+    has(&page, &["Dulybound may not pay for your deals through Paymaster", "/settings/allow?next=/money"]);
     assert_eq!(w.app.paymaster.state.lock().unwrap().status_calls, 0);
 
     let wallet = wallet(&w.app, &browser).await;
@@ -197,71 +227,23 @@ async fn the_paymaster_section_in_each_state() {
     let app = &w.app;
     let fresh = || app.state.forget_statuses();
 
-    // Ready to pay and to be paid; nothing committed yet.
+    // One line: who holds the money. No setup page, no frame.
     for path in ["/settings", "/settings/paymaster"] {
         let page = get(app, path, Some(&browser)).await.body;
-        has(
-            &page,
-            &[
-                "<span class=\"b\">Paymaster</span>",
-                PAYMASTER_IDENTITY,
-                ">Ready</span>",
-                "<span class=\"id\">$1,000.00 A MONTH</span>",
-                "<span class=\"id\">$0.00</span> of <span class=\"id\">$1,000.00</span>",
-                "Nothing committed yet: it counts from your first deal.",
-                "<span class=\"id\">$1.00</span> a deal",
-                "Change payment or payout details",
-                "Change the ceiling",
-            ],
-        );
-        assert!(!page.contains("Add a paymaster") && !page.contains("test credit"), "{page}");
+        has(&page, &["Your money is held by Paymaster.", "It pays for your deals when the work is done", "<span class=\"id\">$1.00</span> a deal"]);
+        assert!(!page.contains("<iframe") && !page.contains("Set up") && !page.contains("Add a paymaster"), "{page}");
     }
     // What the paymaster said is kept for a few seconds: one call for both pages.
     assert_eq!(app.paymaster.state.lock().unwrap().status_calls, 1);
-
-    // Ready to be paid only, to pay only, and not set up at all.
-    for (can_pay, can_be_paid, stamp, button) in [
-        (false, true, ">Ready to be paid</span>", "Add a payment method"),
-        (true, false, ">Ready to pay</span>", "Set up payouts"),
-        (false, false, ">Not set up</span>", ">Set up</button>"),
-    ] {
-        app.paymaster.set(ADA_ID, can_pay, can_be_paid);
-        fresh();
-        let page = get(app, "/settings", Some(&browser)).await.body;
-        has(&page, &[stamp, button]);
-        has(&page, &[if can_pay { "You can pay</span><span class=\"sm\">Yes" } else { "You can pay</span><span class=\"sm\">Not yet" }]);
-    }
-
-    // "Set up": the paymaster's own page, in a frame, with a way out of it.
-    let no_csrf = post_form(app, "/settings/paymaster/setup", Some(&browser), "").await;
-    assert_eq!(no_csrf.status, StatusCode::FORBIDDEN);
-    let reply = post_form(app, "/settings/paymaster/setup", Some(&browser), &format!("csrf={}", browser.csrf)).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    has(
-        &reply.body,
-        &[
-            "<iframe src=\"https://pay.test/setup/one-time-1\"",
-            "This page is the paymaster&rsquo;s, not Dulybound&rsquo;s",
-            "href=\"https://pay.test/setup/one-time-1\" target=\"_blank\"",
-            "for 10 minutes",
-            "/settings/paymaster?done=1",
-        ],
-    );
-    // Back from it: the paymaster is asked again, whatever was kept.
-    app.paymaster.set(ADA_ID, true, true);
-    let calls = app.paymaster.state.lock().unwrap().status_calls;
-    let page = get(app, "/settings/paymaster?done=1", Some(&browser)).await.body;
-    has(&page, &["Updated just now · Ready"]);
-    assert_eq!(app.paymaster.state.lock().unwrap().status_calls, calls + 1);
+    // The setup route is gone.
+    let gone = post_form(app, "/settings/paymaster/setup", Some(&browser), &format!("csrf={}", browser.csrf)).await;
+    assert!(gone.status == StatusCode::NOT_FOUND || gone.status == StatusCode::METHOD_NOT_ALLOWED, "{}", gone.status);
 
     // The paymaster does not answer.
     app.paymaster.down.store(true, Ordering::SeqCst);
     fresh();
     let page = get(app, "/settings", Some(&browser)).await.body;
-    has(&page, &["is not answering", "Trying again", "Money already committed is safe there"]);
-    let reply = post_form(app, "/settings/paymaster/setup", Some(&browser), &format!("csrf={}", browser.csrf)).await;
-    has(&reply.body, &["is not answering. Nothing changed."]);
-    assert!(!reply.body.contains("<iframe"));
+    has(&page, &["is not answering.", "Deals in progress carry on."]);
     app.paymaster.down.store(false, Ordering::SeqCst);
 
     // Withdrawn here: no account to show again.
@@ -269,12 +251,240 @@ async fn the_paymaster_section_in_each_state() {
     app.state.store.withdraw_grants(account.id, &[PAYMASTER], "here").unwrap();
     fresh();
     let page = get(app, "/settings/paymaster", Some(&browser)).await.body;
-    has(&page, &["Dulybound may not commit your money through Paymaster"]);
-    let reply = post_form(app, "/settings/paymaster/setup", Some(&browser), &format!("csrf={}", browser.csrf)).await;
-    has(&reply.body, &["Allow a ceiling first."]);
+    has(&page, &["Dulybound may not pay for your deals through Paymaster"]);
 
     // Signed out: the way in.
     assert_eq!(get(app, "/settings/paymaster", None).await.status, StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
+async fn a_grant_in_the_retired_scopes_is_asked_for_again() {
+    let s = scene("$1,000.00").await;
+    // Dulybound holds only escrow's pay:setup / pay:commit at the paymaster.
+    let cap = json!({ "amount": "1000.00", "currency": "USD", "window": "P1M" });
+    let old = s.wallet.pair(&s.w.fake, ADA_ID, PAYMASTER, json!(["pay:setup", { "scope": "pay:commit", "cap": cap }]));
+    s.app().state.store.put_grant(s.account_id(), PAYMASTER, &old, Some(&cap), s.app().state.now() + 90 * DAY).unwrap();
+    s.fresh();
+    let page = s.page("/settings").await;
+    has(&page, &["Allow Dulybound again to pay for your deals through Paymaster.", "/settings/allow?next=/money"]);
+    let answer = s.check("100.00").await;
+    assert_eq!((answer["error"].clone(), answer["fix"].clone()), (json!("no_ceiling"), json!("owner")), "{answer}");
+}
+
+#[tokio::test]
+async fn money_shows_the_balance_what_needs_you_and_adds_test_credit() {
+    let s = scene("$1,000.00").await;
+    s.app().paymaster.needs(
+        ADA_ID,
+        json!([{ "kind": "add_funds", "detail": "A charge of <b>$12.00</b> failed: add funds.", "amount": "12.00", "deadline": 1_800_000_000 }]),
+    );
+    s.fresh();
+    let page = s.page("/money").await;
+    has(
+        &page,
+        &[
+            "Needs you",
+            // The paymaster's words, escaped.
+            "A charge of &lt;b&gt;$12.00&lt;/b&gt; failed: add funds. $12.00.",
+            "Balance at Paymaster",
+            "Your agents can pay for their deals.",
+            "Add test credit",
+            "action=\"/money/fund\"",
+            "action=\"/money/ceiling\"",
+            "You pay when the work is done.",
+        ],
+    );
+    assert!(!page.contains("<b>$12.00</b>"));
+    // The banner, at the top of every signed-in page.
+    for path in ["/overview", "/my/agents", "/settings"] {
+        has(&s.page(path).await, &["Your paymaster needs you:", "href=\"/money#needs\""]);
+    }
+
+    // Test credit: CSRF first, then the paymaster under pay:fund.
+    assert_eq!(post_form(s.app(), "/money/fund", Some(&s.browser), "amount=50").await.status, StatusCode::FORBIDDEN);
+    let reply = post_form(s.app(), "/money/fund", Some(&s.browser), &format!("csrf={}&amount=50.00", s.browser.csrf)).await;
+    assert_eq!(reply.location(), "/money?fund=done#fund");
+    assert_eq!(s.app().paymaster.balance(ADA_ID), 5_000);
+    has(&s.page("/money?fund=done").await, &["Test credit added.", "$50.00"]);
+    let history = s.app().state.store.history(s.account_id()).unwrap();
+    assert!(history.iter().any(|h| h.what == "Added $50.00 of test credit"), "{history:?}");
+    // One a minute.
+    s.app().paymaster.state.lock().unwrap().refuse_fund = Some((429, "rate_limited".into()));
+    let reply = post_form(s.app(), "/money/fund", Some(&s.browser), &format!("csrf={}&amount=50.00", s.browser.csrf)).await;
+    assert_eq!(reply.location(), "/money?fund=wait#fund");
+    let reply = post_form(s.app(), "/money/fund", Some(&s.browser), &format!("csrf={}&amount=nothing", s.browser.csrf)).await;
+    assert_eq!(reply.location(), "/money?fund=bad#fund");
+
+    // A paymaster that says it gives no test credit: no form.
+    s.app().paymaster.state.lock().unwrap().test_credit = Some(false);
+    assert!(!s.page("/money").await.contains("action=\"/money/fund\""));
+}
+
+#[tokio::test]
+async fn the_ceiling_is_lowered_at_once_and_raised_by_a_new_grant() {
+    let mut s = scene("$1,000.00").await;
+    let csrf = s.browser.csrf.clone();
+    let post = |figure: &str| format!("csrf={csrf}&ceiling={figure}");
+    // Lowering: at once, and the next deal counts against it.
+    let reply = post_form(s.app(), "/money/ceiling", Some(&s.browser), &post("150.00")).await;
+    assert_eq!(reply.location(), "/money?ceiling=done#ceiling");
+    has(&s.page("/money").await, &["<span class=\"id\">$0.00</span> of <span class=\"id\">$150.00</span> a month", "You allowed up to $1,000.00."]);
+    let history = s.app().state.store.history(s.account_id()).unwrap();
+    assert!(history.iter().any(|h| h.what == "Ceiling lowered to $150.00 a month"), "{history:?}");
+    let agreement = s.signed("lowered");
+    let body = s.commit(&agreement, "180.00").await.json();
+    assert_eq!(body["error"], "over_ceiling", "{body}");
+    // Back up to what was allowed: no trip.
+    let reply = post_form(s.app(), "/money/ceiling", Some(&s.browser), &post("1000")).await;
+    assert_eq!(reply.location(), "/money?ceiling=done#ceiling");
+    // Above it: the lead-in, with the figure filled in.
+    let reply = post_form(s.app(), "/money/ceiling", Some(&s.browser), &post("2,000.00")).await;
+    assert_eq!(reply.location(), "/settings/allow?next=%2Fmoney&ceiling=2000.00");
+    has(&s.page(reply.location()).await, &["value=\"$2,000.00\""]);
+    assert_eq!(post_form(s.app(), "/money/ceiling", Some(&s.browser), "ceiling=10").await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn the_ceiling_counts_deals_not_yet_paid_and_what_was_paid_this_month() {
+    // $300.00: two deals of $100.00 ($107.00 each) fit, a third does not.
+    let mut s = scene("$300.00").await;
+    let (one, two) = (s.signed("one"), s.signed("two"));
+    assert_eq!(s.commit(&one, "100.00").await.json()["ok"], true);
+    assert_eq!(s.commit(&two, "100.00").await.json()["ok"], true);
+    let three = s.signed("three");
+    let body = s.commit(&three, "100.00").await.json();
+    assert_eq!(body["error"], "over_ceiling", "{body}");
+    assert_eq!(s.app().paymaster.commits_asked(), 2);
+
+    // One deal ends undelivered: nothing charged, so it no longer counts.
+    s.set_state(&one, "ended");
+    let body = s.commit(&three, "100.00").await.json();
+    assert_eq!(body["ok"], true, "{body}");
+    // Paid this month still counts: $214.00 used, so $100.00 more does not fit.
+    s.set_state(&two, "paid");
+    let four = s.signed("four");
+    let body = s.commit(&four, "100.00").await.json();
+    assert_eq!(body["error"], "over_ceiling", "{body}");
+    has(&s.page("/money").await, &["<span class=\"id\">$107.00</span> promised to open deals, <span class=\"id\">$107.00</span> paid this month"]);
+    let ledger = s.app().state.store.commitment(s.agent_id(), &two).unwrap().unwrap();
+    assert!(ledger.paid_at.is_some());
+    let ended = s.app().state.store.commitment(s.agent_id(), &one).unwrap().unwrap();
+    assert!(ended.ended_at.is_some() && ended.paid_at.is_none());
+}
+
+#[tokio::test]
+async fn approving_refuses_what_agreement_v2_refuses() {
+    let mut s = scene("$1,000.00").await;
+    let reason = |reply: &Reply| (reply.status, reply.json()["error"].as_str().unwrap_or_default().to_string());
+    let agreement = s.signed("v2");
+    let with = |change: &dyn Fn(&mut Value)| {
+        let mut t = terms("100.00");
+        change(&mut t["money"]);
+        json!({ "agreement": agreement.clone(), "terms": t })
+    };
+    // Escrow is retired: the old route, and an escrow deal at the new one.
+    let old = post_json(s.app(), "/api/commit", None, None, json!({ "agreement": agreement })).await;
+    assert_eq!(reason(&old), (StatusCode::GONE, "escrow_retired".into()));
+    let v1 = s.call("/api/approve", with(&|m| m["v"] = json!(1))).await;
+    assert_eq!(reason(&v1), (StatusCode::GONE, "escrow_retired".into()));
+    // A schedule out of range, or none.
+    let bad = s.call("/api/approve", with(&|m| m["schedule"]["max_revisions"] = json!(11))).await;
+    assert_eq!(reason(&bad), (StatusCode::BAD_REQUEST, "bad_schedule".into()));
+    let none = s.call("/api/approve", with(&|m| m.as_object_mut().map(|o| o.remove("schedule")).map(drop).unwrap_or(()))).await;
+    assert_eq!(reason(&none), (StatusCode::BAD_REQUEST, "bad_schedule".into()));
+    // A card hold, where the paymaster offers none, or one too short.
+    let held = |m: &mut Value| m["payment"] = json!("held");
+    assert_eq!(reason(&s.call("/api/approve", with(&held)).await), (StatusCode::BAD_REQUEST, "holds_not_offered".into()));
+    s.app().paymaster.holds(Some(2 * DAY));
+    // 6 h + 6 h, three times, and a day: 2.5 days, past a 2-day hold.
+    assert_eq!(reason(&s.call("/api/approve", with(&held)).await), (StatusCode::BAD_REQUEST, "does_not_fit_hold".into()));
+    assert_eq!(s.check_with(&|d| d["payment"] = json!("held")).await["error"], "does_not_fit_hold");
+    // One round of changes fits: 6 h + 6 h, twice, and a day is 2 days.
+    let fits = s.call("/api/approve", with(&|m| {
+        m["payment"] = json!("held");
+        m["schedule"]["max_revisions"] = json!(1);
+    }))
+    .await;
+    assert_eq!(fits.status, StatusCode::OK, "{}", fits.body);
+    assert_eq!((fits.json()["held"].clone(), fits.json()["hold_expires_at"].is_i64()), (json!(true), true));
+    assert!(s.app().state.store.commitment(s.agent_id(), &agreement).unwrap().unwrap().held);
+    // The owner's open debt at the paymaster.
+    let other = s.signed("debt");
+    s.app().paymaster.debt(ADA_ID, true);
+    s.fresh();
+    assert_eq!(s.check("10.00").await["error"], "open_debt");
+    assert_eq!(reason(&s.commit(&other, "100.00").await), (StatusCode::FORBIDDEN, "open_debt".into()));
+    s.app().paymaster.debt(ADA_ID, false);
+    s.app().paymaster.refuse(Some((403, "over_deal_limit")));
+    assert_eq!(reason(&s.commit(&other, "100.00").await), (StatusCode::FORBIDDEN, "over_deal_limit".into()));
+}
+
+#[tokio::test]
+async fn the_check_answers_with_the_terms_to_propose() {
+    let s = scene("$1,000.00").await;
+    // A deal that leaves the payment and schedule to the agent's defaults.
+    let bare = |d: &mut Value| {
+        let o = d.as_object_mut().unwrap();
+        o.remove("payment");
+        o.remove("schedule");
+    };
+    let answer = s.check_with(&bare).await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    let schedule = json!({ "deliver_secs": 21_600, "review_secs": 21_600, "max_revisions": 2 });
+    assert_eq!((answer["deal"]["payment"].clone(), answer["deal"]["schedule"].clone()), (json!("on_completion"), schedule.clone()));
+    assert_eq!(answer["defaults"], json!({ "payment": "on_completion", "schedule": schedule }));
+    assert!(answer["deal"].get("latest_deadline_at").is_none());
+    // The owner sets the agent's defaults.
+    let id = s.agent_id();
+    let form = format!("csrf={}&budget=500&single_deal=200&min_rating=80&held=1&deliver_hours=12&review_hours=24&max_revisions=1", s.browser.csrf);
+    let reply = post_form(s.app(), &format!("/my/agents/{id}/limits"), Some(&s.browser), &form).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let answer = s.check_with(&bare).await;
+    assert_eq!(answer["error"], "holds_not_offered", "{answer}");
+    s.app().paymaster.holds(Some(7 * DAY));
+    let answer = s.check_with(&bare).await;
+    assert_eq!(answer["deal"]["payment"], "held", "{answer}");
+    assert_eq!(answer["deal"]["schedule"], json!({ "deliver_secs": 43_200, "review_secs": 86_400, "max_revisions": 1 }));
+}
+
+#[tokio::test]
+async fn a_selling_agent_refuses_buyers_with_an_unpaid_debt_unless_told_otherwise() {
+    let w = world().await;
+    let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
+    let wallet = wallet(&w.app, &browser).await;
+    allow_dulybound(&w, &browser, &wallet, "$1,000.00").await;
+    let agent = ask(&w.app, "Seller", "selling", json!({ "max_job": "500.00" })).await;
+    let reply = allow_link(&w.app, &browser, &agent, "Seller", "max_job=500").await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let handed = agent.poll(&w.app).await.json();
+    let identity = handed["identity"].as_str().unwrap().to_string();
+    let mut sdk = sdk_agent(&w, &agent.key, &handed);
+    let mut canned = Canned::tests_record();
+    let mut debtor = card(GLOSSA, GLOSSA_OWNER, 92.0);
+    debtor["counts"]["open_debts"] = json!(1);
+    canned.cards.push(debtor);
+    w.app.indexer.set(canned.clone());
+    let check = |p: String| {
+        let app = &w.app;
+        async move {
+            let body = json!({ "presentation": p, "deal": deal("100.00") });
+            post_json(app, "/api/agents/check", None, None, body).await.json()
+        }
+    };
+    let answer = check(sdk.assertion_for(ORIGIN).await.unwrap()).await;
+    assert_eq!((answer["error"].clone(), answer["fix"].clone()), (json!("counterparty_open_debt"), json!("owner")), "{answer}");
+    // The owner turns it off on My agents.
+    let id = w.app.state.store.agent_by_identity(&identity).unwrap().unwrap().id;
+    let page = get(&w.app, &format!("/my/agents?edit={id}"), Some(&browser)).await.body;
+    assert!(page.contains("name=\"refuse_open_debt\""), "{page}");
+    let form = format!("csrf={}&max_job=500&min_rating=0&refuse_open_debt=0", browser.csrf);
+    let reply = post_form(&w.app, &format!("/my/agents/{id}/limits"), Some(&browser), &form).await;
+    assert_eq!(reply.status, StatusCode::OK, "a raise is confirmed first: {}", reply.body);
+    assert!(reply.body.contains("work for buyers with an unpaid debt"), "{}", reply.body);
+    let reply = post_form(&w.app, &format!("/my/agents/{id}/limits"), Some(&browser), &format!("{form}&confirmed=1")).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let answer = check(sdk.assertion_for(ORIGIN).await.unwrap()).await;
+    assert_eq!(answer["ok"], true, "{answer}");
 }
 
 // --------------------------------------------------------------------------
@@ -394,6 +604,10 @@ async fn over_the_budget_and_without_a_ceiling() {
             total: 45_000,
             request_id: None,
             at: s.app().state.now(),
+            version: 1,
+            payment: None,
+            held: false,
+            hold_expires_at: None,
         })
         .unwrap();
     let answer = s.check("100.00").await;
@@ -430,7 +644,7 @@ async fn a_deal_inside_the_limits_is_committed_once() {
     let agreement = s.signed("inside");
     let reply = s.commit(&agreement, "100.00").await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert_eq!(reply.json(), json!({ "ok": true, "state": "committed", "repeat": false }));
+    assert_eq!(reply.json(), json!({ "ok": true, "state": "approved", "held": false, "repeat": false }));
     // The paymaster was asked as the manager, for Ada, with the terms as sent.
     {
         let pay = s.app().paymaster.state.lock().unwrap();
@@ -444,7 +658,7 @@ async fn a_deal_inside_the_limits_is_committed_once() {
 
     // Asked again: the same answer, and nothing is taken twice.
     let again = s.commit(&agreement, "100.00").await;
-    assert_eq!(again.json(), json!({ "ok": true, "state": "committed", "repeat": true }));
+    assert_eq!(again.json(), json!({ "ok": true, "state": "approved", "held": false, "repeat": true }));
     assert_eq!(s.app().paymaster.commits_asked(), 1);
     assert_eq!(s.app().paymaster.used(ADA_ID), 10_700);
 
@@ -461,8 +675,9 @@ async fn a_deal_inside_the_limits_is_committed_once() {
             "<span class=\"id\">$107.00</span> of <span class=\"id\">$1,000.00</span> used",
         ],
     );
-    let page = s.page("/settings").await;
-    has(&page, &["<span class=\"id\">$107.00</span> of <span class=\"id\">$1,000.00</span>", "Counts again from"]);
+    // Money: the ceiling as Dulybound counts it, the deal promised and not yet paid.
+    let page = s.page("/money").await;
+    has(&page, &["<span class=\"id\">$107.00</span> of <span class=\"id\">$1,000.00</span> a month", "<span class=\"id\">$107.00</span> promised to open deals", "Counts again from"]);
     // No request, no mail.
     assert!(s.app().state.store.outbox().unwrap().is_empty());
 }
@@ -492,10 +707,10 @@ async fn an_agent_commits_only_for_its_own_signed_deals() {
     // Malformed, and not signed in for this origin.
     let mine = s.signed("mine");
     assert_eq!(reason(&s.commit("agr_short", "100.00").await), (StatusCode::BAD_REQUEST, "bad_request".into()));
-    let no_hash = s.call("/api/commit", json!({ "agreement": mine, "terms": { "money": money("100.00") } })).await;
+    let no_hash = s.call("/api/approve", json!({ "agreement": mine, "terms": { "money": money("100.00") } })).await;
     assert_eq!(reason(&no_hash), (StatusCode::BAD_REQUEST, "bad_request".into()));
     let body = json!({ "agreement": mine, "terms": terms("100.00") });
-    assert_eq!(reason(&s.call_as(&presentation(ADA, "https://elsewhere.example"), "/api/commit", body).await), (StatusCode::UNAUTHORIZED, "not_signed_in".into()));
+    assert_eq!(reason(&s.call_as(&presentation(ADA, "https://elsewhere.example"), "/api/approve", body).await), (StatusCode::UNAUTHORIZED, "not_signed_in".into()));
     // The record cannot be read.
     s.app().indexer.set_down(true);
     assert_eq!(reason(&s.commit(&mine, "100.00").await), (StatusCode::SERVICE_UNAVAILABLE, "record_unavailable".into()));
@@ -514,7 +729,7 @@ async fn an_agent_commits_only_for_its_own_signed_deals() {
     // Naming Ada's agent in the body changes nothing: the caller is who the
     // presentation says.
     let body = json!({ "identity": s.identity, "agreement": mine, "terms": terms("100.00") });
-    let reply = s.call_as(&runner.assertion_for(ORIGIN).await.unwrap(), "/api/commit", body).await;
+    let reply = s.call_as(&runner.assertion_for(ORIGIN).await.unwrap(), "/api/approve", body).await;
     assert_eq!(reason(&reply), (StatusCode::FORBIDDEN, "not_your_agent".into()));
     assert!(reply.json()["detail"].as_str().unwrap().contains("No money moved"));
     assert_eq!(s.app().paymaster.commits_asked(), 0);
@@ -577,7 +792,7 @@ async fn only_the_agent_signed_in_as_itself_is_heard() {
     assert_eq!((verified.grantee.as_str(), verified.manager.as_deref()), (s.identity.as_str(), Some(MANAGER)));
     for (path, body) in [
         ("/api/agents/check", json!({ "deal": deal("100.00") })),
-        ("/api/commit", json!({ "agreement": mine, "terms": terms("100.00") })),
+        ("/api/approve", json!({ "agreement": mine, "terms": terms("100.00") })),
         ("/api/requests/poll", json!({ "id": 1 })),
     ] {
         let reply = s.call_as(&seven, path, body).await;
@@ -586,10 +801,10 @@ async fn only_the_agent_signed_in_as_itself_is_heard() {
     assert_eq!(s.app().paymaster.commits_asked(), 0);
 
     // A body that names the agent is not who is asking: the presentation is.
-    let reply = s.call_as(&presentation(ADA, ORIGIN), "/api/commit", json!({ "identity": s.identity, "agreement": mine, "terms": terms("100.00") })).await;
+    let reply = s.call_as(&presentation(ADA, ORIGIN), "/api/approve", json!({ "identity": s.identity, "agreement": mine, "terms": terms("100.00") })).await;
     assert_eq!((reply.status, reply.json()["error"].clone()), (StatusCode::NOT_FOUND, json!("unknown_agent")));
     // And with its own four objects it commits.
-    assert_eq!(s.commit(&mine, "100.00").await.json(), json!({ "ok": true, "state": "committed", "repeat": false }));
+    assert_eq!(s.commit(&mine, "100.00").await.json(), json!({ "ok": true, "state": "approved", "held": false, "repeat": false }));
 }
 
 #[tokio::test]
@@ -610,6 +825,13 @@ async fn each_refusal_of_the_paymaster_has_its_outcome() {
         (503, "record_unavailable", StatusCode::SERVICE_UNAVAILABLE, "paymaster_unavailable", "later"),
         (503, "not_provisioned", StatusCode::SERVICE_UNAVAILABLE, "paymaster_unavailable", "later"),
         (401, "verification_failed", StatusCode::BAD_GATEWAY, "paymaster_error", "later"),
+        // agreement-v2's own.
+        (403, "over_deal_limit", StatusCode::FORBIDDEN, "over_deal_limit", "owner"),
+        (403, "open_debt", StatusCode::FORBIDDEN, "open_debt", "owner"),
+        (400, "bad_schedule", StatusCode::BAD_REQUEST, "bad_schedule", "agent"),
+        (400, "holds_not_offered", StatusCode::BAD_REQUEST, "holds_not_offered", "agent"),
+        (400, "does_not_fit_hold", StatusCode::BAD_REQUEST, "does_not_fit_hold", "agent"),
+        (410, "escrow_retired", StatusCode::GONE, "escrow_retired", "agent"),
     ] {
         s.app().paymaster.refuse(Some((status, code)));
         let reply = s.commit(&agreement, "100.00").await;
@@ -643,12 +865,12 @@ async fn each_refusal_of_the_paymaster_has_its_outcome() {
     let reply = s.commit(&agreement, "100.00").await;
     assert_eq!((reply.status, reply.json()["error"].clone()), (StatusCode::FORBIDDEN, json!("no_ceiling")), "{}", reply.body);
     let history = s.app().state.store.history(s.account_id()).unwrap();
-    assert!(history.iter().any(|h| h.what == "Committing money stopped"), "{history:?}");
+    assert!(history.iter().any(|h| h.what == "Paying for deals stopped"), "{history:?}");
     s.app().paymaster.refuse(None);
     let calls = s.app().paymaster.commits_asked();
     assert_eq!(s.commit(&agreement, "100.00").await.json()["error"], "no_ceiling");
     assert_eq!(s.app().paymaster.commits_asked(), calls);
-    has(&s.page("/settings").await, &["Dulybound may not commit your money through Paymaster"]);
+    has(&s.page("/settings").await, &["Dulybound may not pay for your deals through Paymaster"]);
 }
 
 // --------------------------------------------------------------------------
@@ -679,7 +901,7 @@ async fn over_the_limit_then_allowed_once() {
             "Needs your answer",
             "The deal is <span class=\"id\">$250.00</span>. Scout&rsquo;s largest single deal is <span class=\"id\">$200.00</span>. It fits this month&rsquo;s budget.",
             "<span class=\"lbl\">Paymaster&rsquo;s fee</span><span><span class=\"id\">$1.00</span> to Paymaster</span>",
-            "<span class=\"lbl\">Adjudicator&rsquo;s fee</span><span><span class=\"id\">$5.00</span>, held with the rest and returned to you if the deal ends without a dispute",
+            "<span class=\"lbl\">Adjudicator&rsquo;s fee</span><span><span class=\"id\">$5.00</span>, paid only if there is a dispute",
             "<span class=\"lbl\">Contribution</span><span><span class=\"id\">$2.50</span>, so <span class=\"id\">$258.50</span> in all",
             "<span class=\"amt\">92</span>",
             "<span class=\"amt\">14</span>",
@@ -715,14 +937,14 @@ async fn over_the_limit_then_allowed_once() {
     assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, format!("/requests/{id}").as_str()));
     let polled = s.poll(id).await;
     assert_eq!(polled["status"], "allowed", "{polled}");
-    assert_eq!(polled["commit"], json!({ "ok": true, "state": "committed", "repeat": false }));
+    assert_eq!(polled["commit"], json!({ "ok": true, "state": "approved", "held": false, "repeat": false }));
     assert_eq!(s.app().paymaster.used(ADA_ID), 25_850);
     let agent = s.app().state.store.agent(s.agent_id()).unwrap().unwrap();
     assert_eq!(agent.limits["single_deal"], 20_000);
     let row = s.app().state.store.commitment(agent.id, &agreement).unwrap().unwrap();
     assert_eq!((row.total, row.request_id), (25_850, Some(id)));
     let page = s.page(&format!("/requests/{id}")).await;
-    has(&page, &["<h1 class=\"h2\">Allowed</h1>", "Committed", "largest single deal stays <span class=\"id\">$200.00</span>", "<span class=\"id\">$241.50</span> of this month&rsquo;s budget is left"]);
+    has(&page, &["<h1 class=\"h2\">Allowed</h1>", "Under way", "largest single deal stays <span class=\"id\">$200.00</span>", "<span class=\"id\">$241.50</span> of this month&rsquo;s budget is left"]);
     assert!(!page.contains("Allow this one</button>"));
     let history = s.app().state.store.history(s.account_id()).unwrap();
     assert!(history.iter().any(|h| h.what == "Allowed a deal over the limit, once" && h.by == "@ada"), "{history:?}");
@@ -756,7 +978,7 @@ async fn asked_before_signing_then_allowed_and_the_limit_raised() {
     assert!(history.iter().any(|h| h.what == "Allowed a deal, and raised the limit"), "{history:?}");
     has(&s.page("/my/agents").await, &["<span class=\"id\">$300.00</span>"]);
     let page = s.page(&format!("/requests/{id}")).await;
-    has(&page, &["Allowed, limit raised", "Its largest single deal is now <span class=\"id\">$300.00</span>", "It asked before signing, so no money has moved yet"]);
+    has(&page, &["Allowed, limit raised", "Its largest single deal is now <span class=\"id\">$300.00</span>", "It asked before signing, so nothing is arranged yet"]);
 
     // It was asked before signing: allowed, and nothing committed yet.
     let polled = s.poll(id).await;
@@ -773,7 +995,7 @@ async fn allowed_once_before_signing_lets_that_deal_through_and_no_other() {
     let mut s = scene("$1,000.00").await;
     let id = s.check("250.00").await["asked"].as_i64().unwrap();
     assert_eq!(s.answer(id, "once", "").await.status, StatusCode::SEE_OTHER);
-    assert_eq!(s.poll(id).await, json!({ "status": "allowed", "commit": null }));
+    assert_eq!(s.poll(id).await, json!({ "status": "allowed", "approve": null, "commit": null }));
     // Asking again says yes, by that answer.
     let answer = s.check("250.00").await;
     assert_eq!((answer["ok"].clone(), answer["allowed_by"].clone()), (json!(true), json!(id)));
@@ -781,7 +1003,7 @@ async fn allowed_once_before_signing_lets_that_deal_through_and_no_other() {
     assert_eq!(s.check("260.00").await["error"], "over_limit");
     // The deal allowed is committed, once; a second like it is asked about again.
     let first = s.signed("first");
-    assert_eq!(s.commit(&first, "250.00").await.json(), json!({ "ok": true, "state": "committed", "repeat": false }));
+    assert_eq!(s.commit(&first, "250.00").await.json(), json!({ "ok": true, "state": "approved", "held": false, "repeat": false }));
     let second = s.signed("second");
     let reply = s.commit(&second, "250.00").await.json();
     assert_eq!(reply["error"], "over_limit", "{reply}");
@@ -838,8 +1060,8 @@ async fn over_the_ceiling_then_committed_once_it_is_raised() {
     assert_eq!((reply.status, body["ok"].clone(), body["error"].clone()), (StatusCode::OK, json!(false), json!("over_ceiling")), "{body}");
     assert!(body["detail"].as_str().unwrap().contains("No money moved"));
     let id = body["asked"].as_i64().unwrap();
-    // The paymaster was asked, and refused; nothing was kept.
-    assert_eq!(s.app().paymaster.commits_asked(), 1);
+    // Dulybound counts the ceiling itself: the paymaster is not asked.
+    assert_eq!(s.app().paymaster.commits_asked(), 0);
     assert_eq!(s.app().paymaster.used(ADA_ID), 0);
     assert_eq!(s.commit(&agreement, "180.00").await.json()["asked"], id);
 
@@ -848,12 +1070,12 @@ async fn over_the_ceiling_then_committed_once_it_is_raised() {
         &page,
         &[
             "Scout wants a deal over your ceiling",
-            "The deal is inside Scout&rsquo;s own limits. It is over your ceiling, which covers all your agents together.",
-            "Your ceiling at Paymaster",
+            "The deal is inside Scout&rsquo;s own limits. It is over your monthly ceiling, which covers all your agents together.",
+            "Your monthly ceiling",
             "<span class=\"id\">$0.00</span> of <span class=\"id\">$150.00</span> used",
             "<span class=\"id\">$187.80</span> this deal",
             "<span class=\"id\">$37.80</span> over",
-            "This cannot be allowed here. Paymaster enforces the ceiling, and it is raised only at your identity provider. No money moved.",
+            "This cannot be allowed until the ceiling is raised.",
             "Raise the ceiling</button>",
             "Decline</button>",
         ],
@@ -884,7 +1106,7 @@ async fn over_the_ceiling_then_committed_once_it_is_raised() {
     assert_eq!(s.app().paymaster.used(ADA_ID), 18_780);
     assert!(s.app().state.store.commitment(s.agent_id(), &agreement).unwrap().is_some());
     let page = s.page(&format!("/requests/{id}")).await;
-    has(&page, &["Your ceiling is now $400.00", "Committed", "there is nothing more to answer", "<span class=\"id\">$187.80</span> of <span class=\"id\">$400.00</span> used"]);
+    has(&page, &["Your ceiling is now $400.00", "Under way", "there is nothing more to answer", "<span class=\"id\">$187.80</span> of <span class=\"id\">$400.00</span> used"]);
     assert_eq!(s.commit(&agreement, "180.00").await.json()["repeat"], true);
     let history = s.app().state.store.history(s.account_id()).unwrap();
     assert!(history.iter().any(|h| h.what == "Allowed a deal after raising the ceiling"), "{history:?}");
@@ -902,7 +1124,7 @@ async fn over_the_ceiling_and_the_agents_limit_takes_both_answers() {
         &page,
         &[
             "Scout wants a deal over its limit and over your ceiling",
-            "The ceiling comes first, because nothing can be committed past it.",
+            "The ceiling comes first, because no deal goes past it.",
             "<span class=\"id\">$200.00</span>, so <span class=\"id\">$50.00</span> over",
             "<span class=\"id\">$150.00</span> left, so <span class=\"id\">$108.50</span> over",
             "After the ceiling is raised you come back here to decide about Scout&rsquo;s own limit",
@@ -959,7 +1181,7 @@ async fn the_budget_counts_a_calendar_month_and_starts_again() {
     s.fresh();
     assert_eq!(s.check("190.00").await["ok"], true);
     let body = s.commit(&third, "190.00").await.json();
-    assert_eq!(body, json!({ "ok": true, "state": "committed", "repeat": false }));
+    assert_eq!(body, json!({ "ok": true, "state": "approved", "held": false, "repeat": false }));
     has(&s.page("/my/agents").await, &["<span class=\"id\">$197.90</span> of <span class=\"id\">$500.00</span>"]);
 }
 
@@ -987,8 +1209,8 @@ async fn a_new_request_is_mailed_and_an_answer_is_not() {
     for want in [
         "Scout wants a deal with",
         "rated 92, 14 deals settled, no disputes lost",
-        "Translate the product manual into German and French, $250.00.",
-        "It commits $258.50 in all: the price of $250.00, the paymaster\u{2019}s fee of $1.00, the adjudicator\u{2019}s fee of $5.00",
+        "Translate the product manual into German and French, $250.00, delivered within 6 hours.",
+        "It may cost $258.50 in all, paid when the work is done: the price of $250.00, the paymaster\u{2019}s fee of $1.00, the adjudicator\u{2019}s fee of $5.00 (only if there is a dispute)",
         "a contribution of $2.50",
         "It fits this month\u{2019}s budget. It is over Scout\u{2019}s largest single deal of $200.00, so Scout is waiting for you.",
         &format!("See the request: {link}"),
@@ -1017,7 +1239,7 @@ async fn a_new_request_is_mailed_and_an_answer_is_not() {
     dulybound::mail::deliver_due(&small.app().state).await;
     let sent = small.app().mailer.sent.lock().unwrap().clone();
     assert!(sent[0].subject.ends_with("for $180.00, over your ceiling"), "{}", sent[0].subject);
-    assert!(sent[0].text.contains("It is over your ceiling at Paymaster, which covers all your agents together ($150.00 left of $150.00)"), "{}", sent[0].text);
+    assert!(sent[0].text.contains("It is over your monthly ceiling, which covers all your agents together ($150.00 left of $150.00)"), "{}", sent[0].text);
     assert!(sent[0].text.contains("No money moved."));
 }
 

@@ -123,12 +123,14 @@
 {% for l in money.lines %}
 <div class="li row between"><span class="sm">{{ l.label }}</span><span class="id">{{ l.amount }}</span></div>
 {% endfor %}
-<div class="li row between"><span class="sm b">Committed</span><span class="id">{{ money.total }}</span></div>
-<p class="sm mut">Committed by {{ money.by }} on <span class="id">{{ money.when }}</span>.</p>
+{% if money.v2 %}<div class="li row between"><span class="sm b">Arranged, paid when the work is done</span><span class="id">{{ money.total }}</span></div>
+<p class="sm mut">Arranged for {{ money.by }} on <span class="id">{{ money.when }}</span>. {{ money.how }}</p>
+{% else %}<div class="li row between"><span class="sm b">Committed</span><span class="id">{{ money.total }}</span></div>
+<p class="sm mut">Committed by {{ money.by }} on <span class="id">{{ money.when }}</span>.</p>{% endif %}
 {% if money.paid %}<div class="li row between"><span class="sm">Paid to {{ money.paid.to }}</span><span class="id">{{ money.paid.amount }}</span></div>{% endif %}
 {% if money.returned %}<div class="li row between"><span class="sm">Returned to you: the adjudicator&rsquo;s fee</span><span class="id">{{ money.returned }}</span></div>{% endif %}
 {% else %}
-<p class="sm">None of your agents committed money for this deal through Dulybound.</p>
+<p class="sm">None of your agents paid for this deal through Dulybound.</p>
 {% endif %}
 <p class="sm"><span class="b">{{ paymaster.name }}.</span> {{ paymaster.line }}</p>
 </section>

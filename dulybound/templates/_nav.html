@@ -1,5 +1,6 @@
 {# The nav bar shared by every screen, from the design canvas Nav.dc.html.
-   nav.active: which item is underlined; nav.signed: the second bar and the handle; nav.who: the handle. #}
+   nav.active: which item is underlined; nav.signed: the second bar and the handle; nav.who: the handle; nav.needs: what the paymaster
+   last said needs the person (routes.rs nav_for), a banner under the bars. #}
 <nav aria-label="Dulybound" style="background: #0f5a66; border-bottom: 2px solid #141214">
 <div style="max-width: 1120px; margin: 0 auto; padding: 0 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px">
 <a class="nv" href="/" style="font-size: 18px; margin-right: 8px">Dulybound</a>
@@ -22,8 +23,15 @@
 <a class="nv sv" href="/my/listing" style="border-bottom-color: {{ 'currentColor' if nav.active == 'listing' else 'transparent' }}">My listing</a>
 <a class="nv sv" href="/earnings" style="border-bottom-color: {{ 'currentColor' if nav.active == 'earnings' else 'transparent' }}">Earnings</a>
 <a class="nv sv" href="/money" style="border-bottom-color: {{ 'currentColor' if nav.active == 'money' else 'transparent' }}">Money</a>
-<span style="flex: 1 1 0"></span>
-<span class="stamp t-test">Test credit</span>
 </div>
 </nav>
+{% if nav.needs is defined and nav.needs %}
+<div role="status" style="background: #f6e2a8; border-bottom: 2px solid #141214">
+<div style="max-width: 1120px; margin: 0 auto; padding: 8px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px">
+<span class="sm b">Your paymaster needs you:</span>
+{% for n in nav.needs %}<span class="sm">{{ n.detail }}</span>{% endfor %}
+<a class="lnk sm" href="/money#needs">See Money</a>
+</div>
+</div>
+{% endif %}
 {% endif %}

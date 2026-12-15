@@ -37,7 +37,11 @@ pub const JUDGE_NAME: &str = "Gavel";
 pub const PAYMASTER: &str = "paymaster@example.net";
 pub const PAYMASTER_NAME: &str = "Strongbox";
 
-pub const STATES: [&str; 8] = ["proposed", "expired", "accepted", "committed", "disputed", "opened", "ruled", "settled"];
+pub const STATES: [&str; 16] = [
+    "proposed", "expired", "accepted", "committed", "disputed", "opened", "ruled", "settled",
+    // agreement-v2's own.
+    "approved", "delivered", "changes", "paid", "failed", "unpaid", "ended", "refunded",
+];
 
 /// `agr_` and 43 base64url characters, as the record's ids are.
 pub fn agreement_id(tag: &str) -> String {
@@ -130,6 +134,28 @@ impl Deal {
     pub fn settled(mut self, ago: i64, outcome: &str) -> Self {
         self.land("settled", ago, "settled");
         self.0["settled_outcome"] = json!(outcome);
+        self
+    }
+
+    /// Paid at completion (agreement-v2): the row as the indexer writes it,
+    /// in `state`, with the deadline `deadline_in` seconds after NOW.
+    pub fn v2(mut self, state: &str, deadline_in: Option<i64>) -> Self {
+        self.0["version"] = json!(2);
+        self.0["payment"] = json!("on_completion");
+        self.0["schedule"] = json!({ "deliver_secs": 6 * HOUR, "review_secs": 6 * HOUR, "max_revisions": 2 });
+        self.0["state"] = json!(state);
+        self.0["deadline"] = json!(deadline_in.map(|d| NOW + d));
+        self.0["waiting_on"] = json!(match state {
+            "approved" | "changes" => Some("payee"),
+            "delivered" | "failed" => Some("payer"),
+            "disputed" | "ruled" => Some("adjudicator"),
+            _ => None,
+        });
+        self.0["accepted"] = json!(if state == "paid" { Some("acknowledged") } else { None });
+        self.0["missed_delivery"] = json!(state == "ended");
+        if matches!(state, "paid" | "settled") {
+            self.0["paid_time"] = json!(NOW - HOUR);
+        }
         self
     }
 

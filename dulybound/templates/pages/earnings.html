@@ -1,6 +1,8 @@
 {# From the design canvas screen Earnings.dc.html. mine.rs: earnings.
    The person's selling agents' deals as the working side, from the record (the indexer, by agent as
-   payee): paid means settled by acceptance, or settled as ruled in full or in part. running: their
+   payee): paid means settled by acceptance, or settled as ruled in full or in part (escrow), or
+   paid / paid late (paid at completion). earned: the prices of paid deals Dulybound has a figure
+   for (its ledger when the buyer was the person's own agent, else terms an agent shared). running: their
    deals committed and not yet settled, and how many of those the paymaster says it holds
    (GET /api/agreements/<id>). months: deals paid in each of the last six months, by count.
    "Being paid": the paymaster's status (can_be_paid).
@@ -19,7 +21,8 @@
 <section class="grid">
 <div class="card kv"><span class="lbl">Paid this month</span><span class="amt">{{ this_month.n }}</span><span class="sm mut">{% if this_month.n == 1 %}deal{% else %}deals{% endif %} paid in {{ this_month.name }}</span></div>
 <div class="card kv"><span class="lbl">Paid to date</span><span class="amt">{{ to_date.n }}</span><span class="sm mut">{% if to_date.n == 1 %}deal{% else %}deals{% endif %} paid{% if to_date.since %} since {{ to_date.since }}{% endif %}</span></div>
-<div class="card kv"><span class="lbl">Committed, not yet paid</span><span class="amt">{{ running.n }}</span><span class="sm mut">{% if running.n == 1 %}deal{% else %}deals{% endif %} in progress{% if running.holding is not none %}, {{ running.holding }} held by {{ pay.name }}{% endif %}</span></div>
+<div class="card kv"><span class="lbl">Earned</span><span class="amt">{{ earned }}</span><span class="sm mut">{% if earned_n %}from {{ earned_n }} paid {% if earned_n == 1 %}deal{% else %}deals{% endif %} whose price you can see{% else %}no price seen yet{% endif %}</span></div>
+<div class="card kv"><span class="lbl">Not yet paid</span><span class="amt">{{ running.n }}</span><span class="sm mut">{% if running.n == 1 %}deal{% else %}deals{% endif %} in progress{% if running.holding is not none %}, {{ running.holding }} held by {{ pay.name }}{% endif %}</span></div>
 </section>
 
 <div class="cols">
@@ -62,10 +65,9 @@
 <aside class="side stack-l">
 
 <section class="plain stack">
-<div class="row between"><h2 class="h2">Being paid</h2>{% if pay.state == "known" %}<span class="stamp{% if not pay.can_be_paid %} t-off{% endif %}">{% if pay.can_be_paid %}Payouts set up{% else %}Payouts not set up{% endif %}</span>{% endif %}</div>
-<p class="sm">{% if any %}{{ who }} {% if many %}are{% else %}is{% endif %} paid{% else %}A selling agent is paid{% endif %} through {{ pay.name }}, your paymaster. Your payout details are kept there, not by Dulybound. An agent whose owner cannot be paid at a paymaster cannot be hired through it.</p>
-<a class="btn" href="/settings">Go to Settings, Paymaster</a>
-<p class="sm mut">Changing payout details opens {{ pay.name }}&rsquo;s own page from there.</p>
+<h2 class="h2">Being paid</h2>
+<p class="sm">{% if any %}{{ who }} {% if many %}are{% else %}is{% endif %} paid{% else %}A selling agent is paid{% endif %} through {{ pay.name }}, your paymaster, when the buyer accepts the work. What it pays you goes to your balance there.</p>
+<a class="btn" href="/money">See your money</a>
 </section>
 
 </aside>

@@ -36,7 +36,7 @@ use crate::indexer::Record;
 use crate::limits;
 use crate::paymaster::PayError;
 use crate::public::{self, Fail, UNAVAILABLE};
-use crate::record::{self, count, text, time, Names, Services, Sides, Stage, STAGES};
+use crate::record::{self, count, text, time, Names, Services, Sides, Stage, STAGES, V2_STATES};
 use crate::routes::{nav_for, path_and_query, person, AppState, Shared};
 use crate::screens;
 use crate::store::{Agent, Commitment, Request, Session, AGENT_CUT_OFF, AGENT_REMOVED};
@@ -55,11 +55,12 @@ const INDEXER_MAX: u32 = 200;
 /// How many deals in progress Earnings asks the paymaster about.
 const PAYMASTER_ASKED: usize = 20;
 
-/// The states in which the paymaster holds a deal's money: committed and
-/// not yet settled.
+/// The states in which the paymaster holds an escrow deal's money:
+/// committed and not yet settled (v1).
 const HELD_STATES: &str = "committed,disputed,opened,ruled";
-/// The states of a deal a selling agent is working on or has been paid for.
-const WORKING_STATES: &str = "committed,disputed,opened,ruled,settled";
+/// The states of a deal a selling agent is working on or has been paid
+/// for: escrow's, and paid at completion's (agreement-v2).
+const WORKING_STATES: &str = "committed,disputed,opened,ruled,settled,approved,delivered,changes,paid,failed,unpaid";
 
 type Vars = Map<String, Value>;
 /// What a page built: its template, its title and its variables.
@@ -77,7 +78,7 @@ fn vars(v: Value) -> Vars {
 /// not be read. Never sample content.
 fn respond(st: &AppState, session: &Session, route: &str, built: Built) -> Response {
     let screen = screens::by_route(route);
-    let nav = nav_for(screen.nav.map(|n| n.active).unwrap_or(""), Some(session));
+    let nav = nav_for(st, screen.nav.map(|n| n.active).unwrap_or(""), Some(session));
     match built {
         Ok((template, title, vars)) => match st.views.page(template, &title, nav, &st.config.origin, vars) {
             Ok(body) => Html(body).into_response(),
@@ -240,13 +241,22 @@ impl Cx<'_> {
         let sides = Sides::of(&self.names, row);
         let shown = record::deal_number(n);
         let hiring = matches!(side_of(self.mine, &self.names, row), Some(Side::Hiring | Side::Both));
-        let (title, button) = match record::stage(row) {
+        let v2 = record::is_v2(row);
+        let (title, button) = match (v2, text(row, "state")) {
+            (true, "delivered") if hiring => (format!("A delivery waits for review on deal {shown}"), "See the deal"),
+            (true, "failed") if hiring => (format!("A payment failed on deal {shown}"), "See the deal"),
+            (true, "unpaid") if hiring => (format!("An unpaid debt on deal {shown}"), "See the deal"),
+            (true, "disputed") => (format!("A dispute is in progress on deal {shown}"), "See the dispute"),
+            (true, "ruled") => (format!("A ruling was made on deal {shown}"), "See the ruling"),
+            (true, _) => return None,
+            _ => match record::stage(row) {
             Stage::Ruled => (format!("A ruling was made on deal {shown}"), "See the ruling"),
             Stage::Disputed | Stage::Opened => (format!("A dispute is in progress on deal {shown}"), "See the dispute"),
             Stage::Committed if hiring && record::delivered(row) && record::first_evidence(row, "acknowledgement").is_none() => {
                 (format!("A delivery is waiting on deal {shown}"), "See the deal")
             }
             _ => return None,
+            },
         };
         let (stamp, cls) = record::stamp(row);
         Some(json!({
@@ -268,14 +278,17 @@ fn by_identity(rows: Vec<Value>) -> HashMap<String, Value> {
 
 fn open_deals(row: Option<&Value>) -> i64 {
     let Some(row) = row else { return 0 };
-    ["accepted", "committed", "disputed", "opened", "ruled"].iter().map(|s| count(row, &format!("/agreements/by_status/{s}"))).sum()
+    ["accepted", "committed", "disputed", "opened", "ruled", "approved", "delivered", "changes", "failed", "unpaid"]
+        .iter()
+        .map(|s| count(row, &format!("/agreements/by_status/{s}")))
+        .sum()
 }
 
-/// Committed to deals the paymaster still holds: the ledger's totals for the
-/// agreements the record shows held.
+/// Committed to escrow deals the paymaster still holds (v1): the ledger's
+/// totals for the agreements the record shows held.
 fn held(mine: &Mine, held_rows: &[Value]) -> u64 {
     let ids: HashSet<&str> = held_rows.iter().map(|r| text(r, "id")).collect();
-    mine.ledger.iter().filter(|c| ids.contains(c.agreement_id.as_str())).map(|c| c.total).sum()
+    mine.ledger.iter().filter(|c| c.version == 1 && ids.contains(c.agreement_id.as_str())).map(|c| c.total).sum()
 }
 
 // --------------------------------------------------------------------------
@@ -373,6 +386,8 @@ async fn overview_vars(st: &AppState, session: &Session) -> Built {
             "deals": deals,
             "agents": agents,
             "held": limits::dollars(held(&mine, &holding.rows)),
+            "any_held": held(&mine, &holding.rows) > 0,
+            "ceiling": crate::pay_pages::ceiling_vars(st, session.account.id).await?,
             "pay": crate::pay_pages::card_vars(st, session).await?,
             "allowed": crate::my_agents::allowed_vars(st, session).await?,
             "csrf": session.csrf,
@@ -429,7 +444,7 @@ fn written_by(row: &Value, identity: &str) -> bool {
 async fn deals_vars(st: &AppState, session: &Session, q: &DealsQuery) -> Built {
     let mine = Mine::load(st, session)?;
     let status = q.status.as_deref().unwrap_or("");
-    if !status.is_empty() && !STAGES.iter().any(|s| s.state() == status) {
+    if !status.is_empty() && !STAGES.iter().any(|s| s.state() == status) && !V2_STATES.iter().any(|(s, _)| *s == status) {
         return Err(Fail::NotFound);
     }
     let agent_name = q.agent.as_deref().unwrap_or("");
@@ -470,10 +485,13 @@ async fn deals_vars(st: &AppState, session: &Session, q: &DealsQuery) -> Built {
     let tally = |pointer: &str| counted.iter().map(|row| count(row, pointer)).sum::<i64>();
     let total = tally("/agreements/total");
     let mut statuses = vec![json!({ "label": format!("All {total}"), "href": deals_href("", agent_name), "on": status.is_empty() })];
-    for stage in STAGES {
-        let n = tally(&format!("/agreements/by_status/{}", stage.state()));
-        if n > 0 || stage.state() == status {
-            statuses.push(json!({ "label": format!("{} {n}", stage.word()), "href": deals_href(stage.state(), agent_name), "on": stage.state() == status }));
+    let escrow = STAGES.iter().map(|s| (s.state(), s.word()));
+    // A v2 state that shares an escrow state's name is one button.
+    let v2 = V2_STATES.iter().copied().filter(|(s, _)| !STAGES.iter().any(|x| x.state() == *s));
+    for (state, word) in escrow.chain(v2) {
+        let n = tally(&format!("/agreements/by_status/{state}"));
+        if n > 0 || state == status {
+            statuses.push(json!({ "label": format!("{word} {n}"), "href": deals_href(state, agent_name), "on": state == status }));
         }
     }
     let shown_total = match status {
@@ -531,6 +549,15 @@ pub async fn my_deal(State(st): State<Shared>, cookies: Cookies, uri: Uri, Path(
 fn paymaster_line(view: &Value) -> String {
     let refused = text(view, "refused");
     let line = match (text(view, "state"), text(view, "outcome")) {
+        // Paid at completion (agreement-v2).
+        ("approved" | "delivered" | "changes", _) => "It arranged payment for this deal. It charges the buyer when the work is accepted.",
+        ("paid", _) => "It charged the buyer and paid the working side.",
+        ("failed", _) => "The charge failed. It tries again, and has asked the buyer to pay.",
+        ("unpaid", _) => "The charge failed and was not paid within 7 days: it is a debt.",
+        ("ended", _) => "Nothing was charged: the work was not delivered.",
+        ("refunded", _) => "It refunded the buyer after the ruling.",
+        ("settled", _) if text(view, "outcome").is_empty() => "The debt was paid.",
+        // Escrow (v1).
         ("committed", _) => "It holds the money for this deal.",
         ("disputed", _) => "It holds the money while the dispute is decided.",
         ("settled", "acknowledged") => "It has paid out: the work was accepted.",
@@ -610,10 +637,33 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
         if c.contribution > 0 {
             lines.push(json!({ "label": "Contribution", "amount": limits::dollars(c.contribution) }));
         }
+        if c.version == 2 {
+            // Paid at completion: the price went to the working side once paid.
+            let paid = matches!(text(&row, "state"), "paid" | "settled");
+            let how = match (c.held, c.hold_expires_at) {
+                (true, Some(t)) => format!("A card hold covers it until {}.", record::day_time(Some(t))),
+                (true, None) => "A card hold covers it.".to_string(),
+                _ => "Paid when the work is done.".to_string(),
+            };
+            return json!({
+                "v2": true,
+                "lines": lines,
+                "total": limits::dollars(c.total),
+                "price": limits::dollars(c.price),
+                "fee": limits::dollars(c.paymaster_fee),
+                "when": record::full(Some(c.at)),
+                "by": by,
+                "how": how,
+                "paid": paid.then(|| json!({ "to": sides.payee.name, "amount": limits::dollars(c.price) })),
+                "returned": Value::Null,
+            });
+        }
         // Settled by acknowledgement, the paymaster pays the price to the
         // working side and returns the adjudicator's fee (agreement-v1, "look").
         let settled_ack = stage == Stage::Settled && text(&row, "settled_outcome") == "acknowledged";
         json!({
+            "v2": false,
+            "how": "",
             "lines": lines,
             "total": limits::dollars(c.total),
             "price": limits::dollars(c.price),
@@ -763,7 +813,10 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
                 None if job.is_empty() => record::line(&sides, &row),
                 None => job,
             },
-            "summary": record::summary(&sides, &row),
+            "summary": match record::v2_words(&names, &services, &sides, &row) {
+                Some(words) => format!("{} {words}", record::summary(&sides, &row)),
+                None => record::summary(&sides, &row),
+            },
             "hiring": party(&sides.payer),
             "working": party(&sides.payee),
             "paymaster": { "name": pm_name, "line": pm_line },
@@ -827,6 +880,10 @@ fn terms_vars(terms: &Value, sides: &Sides) -> Value {
 #[derive(Deserialize, Default)]
 pub struct MoneyQuery {
     pub page: Option<usize>,
+    /// Back from adding test credit: how it went.
+    pub fund: Option<String>,
+    /// Back from changing the ceiling.
+    pub ceiling: Option<String>,
 }
 
 pub async fn money(State(st): State<Shared>, cookies: Cookies, uri: Uri, Query(q): Query<MoneyQuery>) -> Response {
@@ -834,7 +891,7 @@ pub async fn money(State(st): State<Shared>, cookies: Cookies, uri: Uri, Query(q
         Ok(s) => s,
         Err(away) => return away,
     };
-    let built = money_vars(&st, &session, q.page.unwrap_or(1).max(1)).await;
+    let built = money_vars(&st, &session, q.page.unwrap_or(1).max(1), &q).await;
     respond(&st, &session, "/money", built)
 }
 
@@ -883,7 +940,11 @@ fn numbers_of(st: &AppState, ids: &[&str], rows: &HashMap<String, Value>) -> Res
     Ok(out)
 }
 
-async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
+async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQuery) -> Built {
+    // The ledger is brought up to date with the record first (paid, ended).
+    if let Err(e) = crate::money::refresh_ledger(st, session.account.id).await {
+        tracing::warn!("the ledger could not be brought up to date: {e:?}");
+    }
     let mine = Mine::load(st, session)?;
     let rows = ledger_rows(st, &mine).await?;
     let ids: Vec<&str> = mine.ledger.iter().rev().map(|c| c.agreement_id.as_str()).collect();
@@ -906,6 +967,29 @@ async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
             limits::dollars(c.adjudicator_fee),
             if c.contribution > 0 { format!(", and a contribution of {}", limits::dollars(c.contribution)) } else { String::new() },
         );
+        if c.version == 2 {
+            // Paid at completion: approved, then paid when the work is done.
+            let (what, at) = match (c.paid_at, c.ended_at) {
+                (Some(at), _) => (format!("Paid for deal {shown}"), at),
+                (None, Some(at)) => (format!("Deal {shown} ended, nothing charged"), at),
+                (None, None) => (format!("Deal {shown} under way, paid when the work is done"), c.at),
+            };
+            moves.push((
+                at,
+                json!({
+                    "when": upper_day(Some(at)),
+                    "what": what,
+                    "note": match &story { Some(s) => format!("{s} {fees}"), None => fees.clone() },
+                    "amount": match (c.paid_at, c.ended_at) {
+                        (Some(_), _) => format!("\u{2212}{}", limits::dollars(c.total)),
+                        (None, Some(_)) => limits::dollars(0),
+                        (None, None) => format!("({})", limits::dollars(c.total)),
+                    },
+                    "href": format!("/my/deals/{shown}"),
+                }),
+            ));
+            continue;
+        }
         committed += c.total;
         if row.is_some_and(|row| !matches!(record::stage(row), Stage::Settled)) {
             held += c.total;
@@ -946,6 +1030,41 @@ async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
         return Err(Fail::NotFound);
     }
 
+    // What the paymaster says of the account (pay:read): the balance and
+    // what needs the person. Its words are shown escaped, and nothing it
+    // sends is followed as a link.
+    let standing = crate::manager::Standing::load(st, session.account.id)?;
+    let status = match crate::money::pay_account(st, session.account.id, &standing).await {
+        crate::money::PayAccount::Known(status) => Some(status),
+        _ => None,
+    };
+    let needs: Vec<Value> = status
+        .iter()
+        .flat_map(|s| s.needs.iter())
+        .map(|n| {
+            let deal = n.agreement.as_deref().filter(|a| mine.committed(a).is_some()).and_then(|a| numbers.get(a)).map(|n| format!("/my/deals/{}", record::deal_number(*n)));
+            json!({ "kind": n.kind, "words": crate::pay_pages::need_words(n), "deal": deal })
+        })
+        .collect();
+    let listing = st.paymaster.listing().await.ok();
+    let may_fund = listing.as_ref().is_some_and(|l| l.may_fund()) && standing.money().is_some_and(|g| g.carries(crate::manager::PAY_FUND));
+    let fund_said = match said.fund.as_deref() {
+        Some("done") => "Test credit added.",
+        Some("wait") => "One at a time: try again in a minute.",
+        Some("most") => "That would go past the most test credit the paymaster gives.",
+        Some("bad") => "Type an amount, like 50.00.",
+        Some("not_allowed") => "Allow Dulybound again to add test credit.",
+        Some("down") => "The paymaster is not answering. Try again in a moment.",
+        Some("refused") => "The paymaster did not add test credit.",
+        _ => "",
+    };
+    let ceiling_said = match said.ceiling.as_deref() {
+        Some("done") => "Ceiling changed.",
+        Some("bad") => "Type an amount, like 100.00.",
+        _ => "",
+    };
+    let earned = earned_total(st, &mine).await.ok();
+
     Ok((
         "pages/money.html",
         screens::by_route("/money").title.into(),
@@ -954,9 +1073,18 @@ async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
             "first_page": page == 1,
             "earlier": more.then(|| format!("/money?page={}", page + 1)),
             "held": limits::dollars(held),
+            "any_held": held > 0 || committed > 0,
             "committed": limits::dollars(committed),
             "returned": limits::dollars(returned),
             "since": mine.ledger.last().map(|c| record::day_year(Some(c.at))).unwrap_or_default(),
+            "balance": status.as_ref().and_then(|s| s.balance).map(limits::dollars),
+            "can_pay": status.as_ref().map(|s| s.can_pay),
+            "needs": needs,
+            "earned": earned.map(limits::dollars),
+            "may_fund": may_fund,
+            "fund_said": fund_said,
+            "ceiling_said": ceiling_said,
+            "ceiling": crate::pay_pages::ceiling_vars(st, session.account.id).await?,
             "pay": crate::pay_pages::card_vars(st, session).await?,
             "allowed": crate::my_agents::allowed_vars(st, session).await?,
             "csrf": session.csrf,
@@ -982,14 +1110,39 @@ pub async fn earnings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
 }
 
 /// The working side was paid: accepted and paid, or paid in full or in
-/// part as ruled.
+/// part as ruled; for a deal paid at completion, `paid` or `settled` (a
+/// late payment), unless the ruling refunded the buyer.
 fn paid(row: &Value) -> bool {
+    if record::is_v2(row) {
+        return matches!(text(row, "state"), "paid" | "settled");
+    }
     record::stage(row) == Stage::Settled
         && match text(row, "settled_outcome") {
             "acknowledged" => true,
             "ruled" => matches!(record::ruling_outcome(row), "payee" | "split"),
             _ => false,
         }
+}
+
+/// When the working side was paid: the record's time of payment, else of
+/// settlement, else its latest entry.
+fn paid_time(row: &Value) -> Option<i64> {
+    time(row, "paid_time").or_else(|| time(row, "settled_time")).or_else(|| record::latest_time(row))
+}
+
+/// The price of a paid deal, when Dulybound has a figure: its own ledger
+/// (the buyer was the person's agent), else terms one of the two agents
+/// shared that match the record.
+fn price_seen(st: &AppState, mine: &Mine, row: &Value) -> Option<u64> {
+    let id = text(row, "id");
+    if let Some(c) = mine.committed(id) {
+        return Some(c.price);
+    }
+    let shares = st.store.shares(id).ok()?;
+    let parties = [text(row, "proposer"), text(row, "acceptor")];
+    let opened = crate::sharing::open(row, &parties, |agent_id| st.store.agent(agent_id).ok().flatten().map(|a| a.identity), &shares);
+    let terms = opened.terms.or_else(|| row.get("terms").filter(|t| t.is_object()).cloned())?;
+    limits::parse_money(terms.pointer("/price/amount")?.as_str()?)
 }
 
 /// The first second of the month `back` months before the one holding `now`,
@@ -1010,13 +1163,12 @@ fn month_name(t: i64, pattern: &str) -> String {
     Utc.timestamp_opt(t, 0).single().map(|d| d.format(pattern).to_string()).unwrap_or_default()
 }
 
-async fn earnings_vars(st: &AppState, session: &Session) -> Built {
-    let mine = Mine::load(st, session)?;
-    let selling: Vec<&Agent> = mine.agents.iter().filter(|a| a.kind == limits::SELLING).collect();
+/// The deals the person's selling agents work on or were paid for.
+async fn selling_rows(st: &AppState, selling: &[&Agent]) -> Result<Vec<Value>, Fail> {
     let r = rec(st);
     let mut rows: Vec<Value> = Vec::new();
     let mut seen_ids = HashSet::new();
-    for agent in &selling {
+    for agent in selling {
         let page = r.agreements(&agent.identity, Some("payee"), Some(WORKING_STATES), INDEXER_MAX, None).await?;
         for row in page.rows {
             if seen_ids.insert(text(&row, "id").to_string()) {
@@ -1024,13 +1176,33 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
             }
         }
     }
+    Ok(rows)
+}
+
+/// Earned by the person's selling agents: the prices Dulybound has a figure
+/// for, of their paid deals.
+async fn earned_total(st: &AppState, mine: &Mine) -> Result<u64, Fail> {
+    let selling: Vec<&Agent> = mine.agents.iter().filter(|a| a.kind == limits::SELLING).collect();
+    if selling.is_empty() {
+        return Ok(0);
+    }
+    let rows = selling_rows(st, &selling).await?;
+    Ok(rows.iter().filter(|r| paid(r)).filter_map(|r| price_seen(st, mine, r)).sum())
+}
+
+async fn earnings_vars(st: &AppState, session: &Session) -> Built {
+    let mine = Mine::load(st, session)?;
+    let selling: Vec<&Agent> = mine.agents.iter().filter(|a| a.kind == limits::SELLING).collect();
+    let rows = selling_rows(st, &selling).await?;
     let services = if selling.is_empty() { Services::default() } else { public::adjudicator_names(st).await? };
     let names = names(st);
     let now = st.now();
 
     let mut paid_rows: Vec<&Value> = rows.iter().filter(|r| paid(r)).collect();
-    paid_rows.sort_by_key(|r| std::cmp::Reverse(time(r, "settled_time").unwrap_or(0)));
+    paid_rows.sort_by_key(|r| std::cmp::Reverse(paid_time(r).unwrap_or(0)));
     let running: Vec<&Value> = rows.iter().filter(|r| record::stage(r) != Stage::Settled).collect();
+    let prices: Vec<u64> = paid_rows.iter().filter_map(|r| price_seen(st, &mine, r)).collect();
+    let earned: u64 = prices.iter().sum();
 
     // The paymaster's own account of the deals still running: how many it holds.
     let listing = st.paymaster.listing().await.ok();
@@ -1057,7 +1229,7 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
     for back in (0..MONTHS_SHOWN as u32).rev() {
         let (start, name) = month_back(now, back);
         let (end, _) = if back == 0 { (i64::MAX, String::new()) } else { month_back(now, back - 1) };
-        let n = paid_rows.iter().filter(|r| time(r, "settled_time").is_some_and(|t| t >= start && t < end)).count();
+        let n = paid_rows.iter().filter(|r| paid_time(r).is_some_and(|t| t >= start && t < end)).count();
         months.push((name, n, back == 0));
     }
     let most = months.iter().map(|m| m.1).max().unwrap_or(0).max(1);
@@ -1073,8 +1245,8 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
         })
         .collect();
 
-    let this_month_paid = paid_rows.iter().filter(|r| time(r, "settled_time").is_some_and(|t| t >= this_month)).count();
-    let first_paid = paid_rows.iter().filter_map(|r| time(r, "settled_time")).min();
+    let this_month_paid = paid_rows.iter().filter(|r| paid_time(r).is_some_and(|t| t >= this_month)).count();
+    let first_paid = paid_rows.iter().filter_map(|r| paid_time(r)).min();
 
     let listed_rows: Vec<Value> = paid_rows.iter().take(PAID_LISTED).map(|r| (*r).clone()).collect();
     let given = public::numbers(st, &listed_rows)?;
@@ -1092,9 +1264,9 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
                 "line": if job.is_empty() { format!("{} for {}", sides.payee.name, sides.payer.name) } else { format!("{job}, for {}", sides.payer.name) },
                 "note": record::more(&names, &services, &sides, row),
                 // A figure only when the hiring side was the person's own agent.
-                "amount": mine.committed(text(row, "id")).map(|c| limits::dollars(c.price)).unwrap_or_default(),
+                "amount": price_seen(st, &mine, row).map(limits::dollars).unwrap_or_default(),
                 "id": shown,
-                "when": upper_day(time(row, "settled_time")),
+                "when": upper_day(paid_time(row)),
                 "n": shown,
             }))
         })
@@ -1126,6 +1298,8 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
                 "since": first_paid.map(|t| month_name(t, if t >= month_back(now, 11).0 { "%B" } else { "%B %Y" })).unwrap_or_default(),
             },
             "running": { "n": running.len(), "holding": holding },
+            "earned": limits::dollars(earned),
+            "earned_n": prices.len(),
             "months": months,
             "any_paid": !paid_rows.is_empty(),
             "paid": paid_list,

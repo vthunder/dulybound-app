@@ -7,6 +7,10 @@
 //! deals, one deal's private view, Money and Earnings, from the record, the
 //! ledger of what Dulybound committed, the requests and the paymaster.
 //!
+//! agreement.v2 retires escrow: a deal is approved before work starts and
+//! paid when the work is done (`money.rs`: `POST /api/approve`); the person's
+//! one ceiling is Dulybound's to keep and count.
+//!
 //! Stage 4 adds money (`money.rs`, `requests.rs`, `paymaster.rs`,
 //! `pay_pages.rs`, `mail.rs`): an agent asks before a deal and commits one,
 //! under its limits and the person's ceiling; a deal over either becomes a
@@ -82,18 +86,20 @@ pub fn build_router(state: Shared) -> Router {
         .route("/api/connect", post(connect::api_connect))
         .route("/api/connect/poll", post(connect::api_poll))
         .route("/api/agents/credentials", post(connect::api_credentials))
-        // Money: asking before a deal, committing one, and what became of a
-        // request to the person.
+        // Money: asking before a deal, having it approved, and what became
+        // of a request to the person. Escrow's commit is retired (410).
         .route("/api/agents/check", post(money::api_check))
+        .route("/api/approve", post(money::api_approve))
         .route("/api/commit", post(money::api_commit))
         .route("/api/requests/poll", post(requests::api_poll))
         // What agents share about their deals, if their person lets them.
         .route("/api/deals/sharing", post(sharing::api_sharing))
         .route("/api/deals/share", post(sharing::api_share))
         .route("/settings/sharing", post(sharing::save_setting))
-        // The person's answer to a request, and their account at the paymaster.
+        // The person's answer to a request; their ceiling and test credit.
         .route("/requests/:id/:answer", post(requests::answer))
-        .route("/settings/paymaster/setup", post(pay_pages::setup))
+        .route("/money/ceiling", post(pay_pages::set_ceiling))
+        .route("/money/fund", post(pay_pages::fund))
         // What a person allows Dulybound: the lead-in, and the trip to the wallet.
         .route("/settings/allow", get(connect::allow_page))
         .route("/api/grants/request", post(connect::api_grants_request))

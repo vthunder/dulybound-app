@@ -63,6 +63,9 @@ pub struct AppState {
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     /// Account id → the paymaster's status for it, kept for a few seconds.
     statuses: Mutex<HashMap<i64, (Instant, AccountStatus)>>,
+    /// Account id → what the paymaster last said needs the person: the
+    /// banner on every signed-in page, as of the last time it was asked.
+    needs: Mutex<HashMap<i64, Vec<crate::paymaster::Need>>>,
     /// For the calls to the broker (the request for a person's grants).
     pub http: reqwest::Client,
     /// Session id → (start of the current minute, checks made in it).
@@ -120,6 +123,7 @@ impl AppState {
             mail_wake: tokio::sync::Notify::new(),
             clock: Arc::new(|| chrono::Utc::now().timestamp()),
             statuses: Mutex::new(HashMap::new()),
+            needs: Mutex::new(HashMap::new()),
             http: http_client()?,
             handle_checks: Mutex::new(HashMap::new()),
             api_calls: Mutex::new(HashMap::new()),
@@ -155,6 +159,17 @@ impl AppState {
             kept.retain(|_, (at, _)| at.elapsed() < STATUS_KEPT);
         }
         kept.insert(account_id, (Instant::now(), status.clone()));
+        drop(kept);
+        let mut needs = self.needs.lock().unwrap();
+        if needs.len() > 10_000 {
+            needs.clear();
+        }
+        needs.insert(account_id, status.needs.clone());
+    }
+
+    /// What the paymaster last said needs this person.
+    pub(crate) fn needs_seen(&self, account_id: i64) -> Vec<crate::paymaster::Need> {
+        self.needs.lock().unwrap().get(&account_id).cloned().unwrap_or_default()
     }
 
     /// Forget the status kept for an account: something that changes it has
@@ -303,19 +318,28 @@ pub(crate) fn person(st: &AppState, cookies: &Cookies, back: &str) -> Result<Ses
 // Pages
 // --------------------------------------------------------------------------
 
-/// The nav bar of a real page: the person's handle when signed in.
-pub(crate) fn nav_for(active: &str, session: Option<&Session>) -> Value {
-    match session.and_then(|s| s.account.handle.as_deref()) {
-        Some(handle) => json!({ "active": active, "signed": true, "who": format!("@{handle}") }),
-        None => json!({ "active": active, "signed": false, "who": "" }),
+/// The nav bar of a real page: the person's handle when signed in, and
+/// what the paymaster last said needs them (`needs`: the banner).
+pub(crate) fn nav_for(st: &AppState, active: &str, session: Option<&Session>) -> Value {
+    match session.filter(|s| s.account.handle.is_some()) {
+        Some(s) => {
+            let needs: Vec<Value> = st
+                .needs_seen(s.account.id)
+                .iter()
+                .take(3)
+                .map(|n| json!({ "kind": n.kind, "detail": crate::pay_pages::need_words(n) }))
+                .collect();
+            json!({ "active": active, "signed": true, "who": format!("@{}", s.account.handle.as_deref().unwrap_or_default()), "needs": needs })
+        }
+        None => json!({ "active": active, "signed": false, "who": "", "needs": [] }),
     }
 }
 
-fn screen_nav(screen: &Screen, session: Option<&Session>) -> Value {
+fn screen_nav(st: &AppState, screen: &Screen, session: Option<&Session>) -> Value {
     match screen.nav {
         // A design board keeps the nav bar the canvas drew on it.
         Some(nav) if screen.is_design() => json!(nav),
-        Some(nav) => nav_for(nav.active, session),
+        Some(nav) => nav_for(st, nav.active, session),
         None => Value::Null,
     }
 }
@@ -328,7 +352,7 @@ pub(crate) fn html(result: Result<String, AppError>) -> Response {
 }
 
 fn render_screen(st: &AppState, screen: &Screen, session: Option<&Session>, vars: Map<String, Value>) -> Response {
-    html(st.views.screen(screen, screen_nav(screen, session), &st.config.origin, vars))
+    html(st.views.screen(screen, screen_nav(st, screen, session), &st.config.origin, vars))
 }
 
 /// A canvas screen that has no data of its own yet, with the canvas's sample
@@ -508,7 +532,7 @@ fn handle_page(st: &AppState, session: &Session, page: HandlePage<'_>, status: S
     let body = st.views.page(
         "pages/welcome-handle.html",
         "Choose your handle",
-        nav_for("signin", None),
+        nav_for(st, "signin", None),
         &st.config.origin,
         vars,
     );

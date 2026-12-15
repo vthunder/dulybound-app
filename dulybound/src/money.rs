@@ -1,29 +1,38 @@
-//! Money: what an agent asks before it signs, and committing a deal.
+//! Money: what an agent asks before it signs, and approving a deal.
 //!
-//! Two levels, kept apart (design note of 2026-12-11):
+//! agreement.v2 (browserid-pay `docs/specs/agreement-v2.md`): nothing is held
+//! when a deal is made. The paymaster approves it before work starts (it may
+//! place a card hold) and charges the buyer when the work is accepted.
 //!
-//!   * the CEILING is the person's grant to the paymaster. The paymaster
-//!     enforces it, across all the person's agents, and it changes only by a
-//!     trip to the person's wallet. Dulybound reads it (`status`) and is told
-//!     when a deal is over it (`over_ceiling`);
+//! Two levels, kept apart:
+//!
+//!   * the CEILING is the person's one figure for all their agents: the most
+//!     Dulybound may have promised and paid in a calendar month (UTC).
+//!     Dulybound keeps it and counts it at approval: every approved deal not
+//!     yet paid or ended, plus what was paid this month ([`ceiling_now`]).
+//!     The grant's cap at the paymaster is a backstop equal to it. Lowering
+//!     it takes effect at once; raising it past the cap is a trip to the
+//!     wallet;
 //!   * each agent's BUDGET (a calendar month, UTC), its largest single deal
 //!     and the lowest rating it may deal with are Dulybound's own, kept in
-//!     `agents.limits` and enforced here, against Dulybound's own ledger of
-//!     committed deals (`commitments`).
+//!     `agents.limits` and enforced here, against the ledger of approved
+//!     deals (`commitments`).
 //!
-//! For agents: browserid-pay agreement-v1, "The manager's route". JSON, no
-//! session; each body carries `presentation`, the agent signed in as itself
-//! for this origin ([`agent_call`]), and the agent is the one it names:
+//! For agents: agreement-v2, "Manager route". JSON, no session; each body
+//! carries `presentation`, the agent signed in as itself for this origin
+//! ([`agent_call`]), and the agent is the one it names:
 //!
 //!   * `POST /api/agents/check { presentation, deal }`: may I make this deal?
-//!   * `POST /api/commit { presentation, agreement, terms: { money, rest_hash } }`:
-//!     commit the money for a deal both sides have signed.
+//!     The answer carries the terms to propose (`payment`, `schedule`).
+//!   * `POST /api/approve { presentation, agreement, terms: { money, rest_hash } }`:
+//!     ask the paymaster to approve a deal both sides have signed.
+//!   * `POST /api/commit`: retired; `410 escrow_retired`.
 //!   * `POST /api/requests/poll { presentation, id }` (`requests.rs`).
 //!
 //! A deal over a limit, the budget or the ceiling is not refused: a request
 //! is opened to the person (`requests.rs`) and the agent is told `asked`.
-//! Everything the hiring side commits counts: the price, the paymaster's fee,
-//! the adjudicator's fee and the contribution. The largest single deal is
+//! Everything the buyer may pay counts: the price, the paymaster's fee, the
+//! adjudicator's fee and the contribution. The largest single deal is
 //! compared with the price alone, as the canvas does.
 
 use axum::extract::State;
@@ -36,15 +45,15 @@ use crate::error::AppError;
 use crate::indexer::{IndexError, Record};
 use crate::limits;
 use crate::manager::{self, Standing};
-use crate::paymaster::{month_of, AccountStatus, Money, PayError};
+use crate::paymaster::{month_of, AccountStatus, Approved, Ceiling, Money, PayError, PaymasterListing, HELD, ON_COMPLETION};
 use crate::requests;
 use crate::routes::{AppState, Shared};
 use crate::store::{Account, Agent, NewCommitment, Request, AGENT_CONNECTED, AGENT_CUT_OFF, REQUEST_ALLOWED, REQUEST_OPEN};
 
 const CHECKS_PER_MINUTE: u32 = 120;
-const COMMITS_PER_MINUTE: u32 = 60;
+const APPROVALS_PER_MINUTE: u32 = 60;
 
-/// How long after the person allowed a deal the agent may still commit it.
+/// How long after the person allowed a deal the agent may still have it approved.
 pub const ALLOWED_FOR_SECS: i64 = 24 * 60 * 60;
 
 pub const OVER_LIMIT: &str = "over_limit";
@@ -80,11 +89,11 @@ impl Refusal {
     }
 }
 
-/// What became of a commit.
+/// What became of an approval.
 #[derive(Debug, Clone)]
 pub enum Outcome {
-    /// The paymaster holds the money. `repeat`: it already did, from an earlier call.
-    Committed { repeat: bool },
+    /// The paymaster approved the deal. `repeat`: it already had, from an earlier call.
+    Approved { repeat: bool, held: bool, hold_expires_at: Option<i64> },
     /// The person was asked: request `id`, of `kind`.
     Asked { id: i64, kind: String, expires_at: i64 },
     Refused(Refusal),
@@ -96,7 +105,7 @@ pub fn poll_url(st: &AppState) -> String {
 
 fn asked_message(kind: &str) -> &'static str {
     match kind {
-        OVER_CEILING => "This deal would go over the owner's ceiling at the paymaster. The owner has been asked. No money moved.",
+        OVER_CEILING => "This deal would go over the owner's monthly ceiling. The owner has been asked. No money moved.",
         OVER_BUDGET => "This deal is over what is left of this agent's budget for the month. The owner has been asked. No money moved.",
         _ => "This deal is over this agent's largest single deal. The owner has been asked. No money moved.",
     }
@@ -113,7 +122,13 @@ pub fn asked_json(st: &AppState, id: i64, kind: &str, expires_at: i64) -> Value 
 impl Outcome {
     pub fn json(&self, st: &AppState) -> Value {
         match self {
-            Outcome::Committed { repeat } => json!({ "ok": true, "state": "committed", "repeat": repeat }),
+            Outcome::Approved { repeat, held, hold_expires_at } => {
+                let mut v = json!({ "ok": true, "state": "approved", "held": held, "repeat": repeat });
+                if let Some(at) = hold_expires_at {
+                    v["hold_expires_at"] = json!(at);
+                }
+                v
+            }
             Outcome::Asked { id, kind, expires_at } => asked_json(st, *id, kind, *expires_at),
             Outcome::Refused(refusal) => refusal.json(),
         }
@@ -170,7 +185,7 @@ pub(crate) async fn agent_call(st: &AppState, body: &str) -> Result<(Agent, Acco
 pub(crate) fn gate(agent: &Agent) -> Option<Refusal> {
     let no = |reason, fix, message: &str| Some(Refusal::new(StatusCode::FORBIDDEN, reason, fix, message));
     match agent.state.as_str() {
-        AGENT_CONNECTED if agent.paused => no("paused", "owner", "This agent is paused by its owner. It cannot make or commit to a deal."),
+        AGENT_CONNECTED if agent.paused => no("paused", "owner", "This agent is paused by its owner. It cannot make a deal."),
         AGENT_CONNECTED => None,
         AGENT_CUT_OFF => no("cut_off", "nobody", "This agent has been cut off. It cannot be resumed."),
         _ => no("removed", "nobody", "This agent has been removed by its owner."),
@@ -224,19 +239,104 @@ pub async fn pay_account(st: &AppState, account_id: i64, standing: &Standing) ->
 }
 
 // --------------------------------------------------------------------------
+// The person's one ceiling
+// --------------------------------------------------------------------------
+
+/// The person's ceiling as it stands: the figure, and what counts against it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CeilingNow {
+    /// Cents: the lower of the grant's cap and any lower figure set here.
+    pub amount: u64,
+    /// The grant's cap: the most the ceiling may be without a new trip to the wallet.
+    pub granted: u64,
+    /// Approved deals not yet paid or ended.
+    pub promised: u64,
+    /// Paid this calendar month.
+    pub paid: u64,
+    /// When this month's count starts again.
+    pub resets_at: i64,
+}
+
+impl CeilingNow {
+    pub fn used(&self) -> u64 {
+        self.promised + self.paid
+    }
+
+    pub fn left(&self) -> u64 {
+        self.amount.saturating_sub(self.used())
+    }
+
+    /// As the request pages and the mail draw a ceiling.
+    pub fn view(&self) -> Ceiling {
+        Ceiling { amount: self.amount, currency: manager::CURRENCY.into(), window: Some(manager::CEILING_WINDOW.into()), used: self.used(), resets_at: Some(self.resets_at) }
+    }
+}
+
+/// The states of a v2 deal in which nothing more will be charged: the
+/// charge succeeded (`paid`, a debt `settled`), or there was none to make.
+fn paid_state(state: &str) -> bool {
+    matches!(state, "paid" | "settled")
+}
+
+fn ended_state(state: &str) -> bool {
+    matches!(state, "ended" | "refunded")
+}
+
+/// Bring the ledger up to date with the record: each approved deal not yet
+/// seen paid or ended is read from the indexer (cached a few seconds). A
+/// deal the indexer does not know yet is still open.
+pub async fn refresh_ledger(st: &AppState, account_id: i64) -> Result<(), IndexError> {
+    let r = Record(&*st.indexer);
+    for c in st.store.open_approvals(account_id).map_err(|e| IndexError::Unavailable(e.to_string()))? {
+        let row = match r.agreement(&c.agreement_id).await {
+            Ok(row) => row,
+            Err(IndexError::NotFound) => continue,
+            Err(e) => return Err(e),
+        };
+        let state = row["state"].as_str().unwrap_or_default();
+        let kept = if paid_state(state) {
+            // The record's time of the charge when the indexer gives it.
+            let at = row["paid_time"].as_i64().unwrap_or_else(|| st.now());
+            st.store.mark_paid(c.id, at)
+        } else if ended_state(state) {
+            st.store.mark_ended(c.id, st.now())
+        } else {
+            Ok(())
+        };
+        kept.map_err(|e| IndexError::Unavailable(e.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The person's ceiling now, counted from the ledger and the record. `None`
+/// when Dulybound may not pay for their deals (no usable grant).
+pub async fn ceiling_now(st: &AppState, account_id: i64, standing: &Standing) -> Result<Option<CeilingNow>, IndexError> {
+    let Some(granted) = standing.ceiling() else {
+        return Ok(None);
+    };
+    refresh_ledger(st, account_id).await?;
+    let db = |e: rusqlite::Error| IndexError::Unavailable(e.to_string());
+    let amount = st.store.ceiling(account_id).map_err(db)?.map_or(granted, |set| set.min(granted));
+    let promised = st.store.open_approvals(account_id).map_err(db)?.iter().map(|c| c.total).sum();
+    let (from, until) = month_of(st.now());
+    let paid = st.store.paid_between(account_id, from, until).map_err(db)?;
+    Ok(Some(CeilingNow { amount, granted, promised, paid, resets_at: until }))
+}
+
+// --------------------------------------------------------------------------
 // An agent's own limits
 // --------------------------------------------------------------------------
 
-/// What an agent has committed in the calendar month that holds `now`, and
-/// when the next month starts.
+/// What an agent has had approved in the calendar month that holds `now`,
+/// and when the next month starts.
 pub fn budget_used(st: &AppState, agent: &Agent, now: i64) -> Result<(u64, i64), AppError> {
     let (from, until) = month_of(now);
     Ok((st.store.committed_between(agent.id, from, until)?, until))
 }
 
 /// Which of a hiring agent's own limits a deal is over: `over_limit` (the
-/// price against its largest single deal) and `over_budget` (everything
-/// committed for the deal against what is left of the month's budget).
+/// price against its largest single deal) and `over_budget` (everything the
+/// deal may cost against what is left of the month's budget).
 pub fn over_own_limits(st: &AppState, agent: &Agent, money: &Money, now: i64) -> Result<Vec<&'static str>, AppError> {
     let mut over = Vec::new();
     if money.price > limits::get(&agent.limits, "single_deal") {
@@ -284,14 +384,97 @@ async fn rating_refusal(st: &AppState, agent: &Agent, counterparty: &str) -> Opt
     }
 }
 
+/// A selling agent whose owner refuses buyers with an unpaid debt (the
+/// default), and a buyer whose reputation card counts an open debt.
+async fn open_debt_refusal(st: &AppState, agent: &Agent, buyer: &str) -> Option<Refusal> {
+    if agent.kind != limits::SELLING || limits::get(&agent.limits, "refuse_open_debt") == 0 {
+        return None;
+    }
+    match Record(&*st.indexer).reputation(buyer).await {
+        Ok(card) if card.pointer("/counts/open_debts").and_then(Value::as_i64).unwrap_or(0) > 0 => Some(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "counterparty_open_debt",
+            "owner",
+            format!("{buyer} has an unpaid debt on the record. This agent's owner does not take work from buyers with an unpaid debt."),
+        )),
+        Ok(_) => None,
+        Err(e) => {
+            tracing::warn!("the record of {buyer} could not be read: {e:?}");
+            Some(record_unavailable("whether the other side has an unpaid debt is not known"))
+        }
+    }
+}
+
+fn record_unavailable(what: &str) -> Refusal {
+    Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "record_unavailable", "later", format!("The record could not be read just now, so {what}. No money moved. Try again in a moment."))
+}
+
+/// The payment and schedule a deal is made with: the deal's own, or the
+/// agent's defaults for what it leaves out.
+fn with_terms(agent: &Agent, mut money: Money) -> Money {
+    let defaults = limits::default_terms(&agent.limits);
+    if money.payment.is_none() {
+        money.payment = defaults["payment"].as_str().map(str::to_string);
+    }
+    if money.schedule.is_none() {
+        money.schedule = crate::paymaster::Schedule::from_json(&defaults["schedule"]).ok().flatten();
+    }
+    money
+}
+
+/// A held deal must fit the paymaster's hold (agreement-v2): refused when
+/// the paymaster offers no holds, or the schedule runs past one.
+fn hold_refusal(listing: &PaymasterListing, money: &Money) -> Option<Refusal> {
+    if !money.held() {
+        return None;
+    }
+    let Some(hold_secs) = listing.hold_secs else {
+        return Some(Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "holds_not_offered",
+            "agent",
+            format!("{} offers no card holds. Propose the deal paid at completion (payment \"{ON_COMPLETION}\").", listing.name()),
+        ));
+    };
+    let schedule = money.schedule?;
+    (!schedule.fits_hold(hold_secs)).then(|| {
+        Refusal::new(
+            StatusCode::BAD_REQUEST,
+            "does_not_fit_hold",
+            "agent",
+            format!(
+                "A hold at {} lasts {}. This deal can run {}, and must end a day before the hold does. Shorten the schedule, allow fewer rounds of changes, or pay at completion.",
+                listing.name(),
+                crate::record::span(hold_secs),
+                crate::record::span(schedule.longest()),
+            ),
+        )
+    })
+}
+
+fn bad_schedule(detail: impl Into<String>) -> Refusal {
+    Refusal::new(StatusCode::BAD_REQUEST, "bad_schedule", "agent", detail)
+}
+
+/// `Money::from_terms`, with a schedule or payment out of range named `bad_schedule`.
+fn money_of(v: &Value, what: &str) -> Result<Money, Refusal> {
+    Money::from_terms(v).map_err(|reason| match reason.contains("schedule") || reason.starts_with("payment") {
+        true => bad_schedule(format!("{what}: {reason}")),
+        false => Refusal::new(StatusCode::BAD_REQUEST, "bad_request", "agent", format!("{what}: {reason}")),
+    })
+}
+
 // --------------------------------------------------------------------------
 // POST /api/agents/check  { presentation, deal }
 //   -> { ok: true, deal }
 //    | { ok: false, error, detail, fix }
 //    | { ok: false, asked: <request id>, error, detail, poll, interval, expires_at }
 // `deal`: { counterparty, paymaster, adjudicator?, title?, price: { amount,
-// currency }, fees: { paymaster, adjudicator }, contribution?: { percentage } }
-// (the money members as the terms carry them). Asked before the agent signs.
+// currency }, fees: { paymaster, adjudicator }, contribution?: { percentage },
+// payment?, schedule? } (the money members as the terms carry them). Asked
+// before the agent signs. The answer's `deal` carries the payment and
+// schedule to propose: the deal's own, or the agent's defaults; `defaults`
+// is the agent's defaults alone.
 // --------------------------------------------------------------------------
 pub async fn api_check(State(st): State<Shared>, headers: HeaderMap, body: String) -> Response {
     if let Err(e) = crate::connect::limited(&st, &headers, "check", CHECKS_PER_MINUTE) {
@@ -321,9 +504,16 @@ async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) ->
         return Ok(bad_deal("deal.counterparty is the other agent's identity"));
     };
     let counterparty = counterparty.to_lowercase();
-    let money = match Money::from_terms(deal) {
-        Ok(money) => money,
-        Err(reason) => return Ok(bad_deal(format!("deal: {reason}"))),
+    let money = match money_of(deal, "deal") {
+        Ok(money) => with_terms(agent, money),
+        Err(refusal) => return Ok(refusal.json()),
+    };
+    let ok = |extra: Option<(&str, Value)>| {
+        let mut v = json!({ "ok": true, "deal": money.wire(), "defaults": limits::default_terms(&agent.limits) });
+        if let Some((k, x)) = extra {
+            v[k] = x;
+        }
+        v
     };
     let title: String = deal["title"].as_str().unwrap_or_default().trim().chars().filter(|c| !c.is_control()).take(200).collect();
     let standing = Standing::load(st, account.id)?;
@@ -350,7 +540,7 @@ async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) ->
             StatusCode::BAD_REQUEST,
             "unsupported_paymaster",
             "agent",
-            format!("Dulybound commits money only through {} ({}). Name it as the deal's paymaster.", listing.name(), listing.identity),
+            format!("Dulybound pays for deals only through {} ({}). Name it as the deal's paymaster.", listing.name(), listing.identity),
         )
         .json());
     }
@@ -372,27 +562,25 @@ async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) ->
         )
         .json());
     }
+    if let Some(refusal) = hold_refusal(&listing, &money) {
+        return Ok(refusal.json());
+    }
     let selling = agent.kind == limits::SELLING;
     let status = match pay_account(st, account.id, &standing).await {
         PayAccount::Known(status) => status,
         PayAccount::NoCeiling | PayAccount::NotAccepted(_) => return Ok(no_ceiling_refusal(listing.name()).json()),
         PayAccount::Unreachable(_) => return Ok(unreachable_refusal().json()),
     };
-    if (selling && !status.can_be_paid) || (!selling && !status.can_pay) {
-        let what = if selling { "be paid" } else { "pay" };
-        return Ok(Refusal::new(
-            StatusCode::FORBIDDEN,
-            "paymaster_not_set_up",
-            "owner",
-            format!("The owner's account at {} is not set up to {what} yet.", listing.name()),
-        )
-        .json());
-    }
     if let Some(refusal) = rating_refusal(st, agent, &counterparty).await {
         return Ok(refusal.json());
     }
     if selling {
-        // A selling agent commits no money: its one amount is the largest job.
+        // Every account can be paid. The selling side's own rules: no
+        // buyers with an unpaid debt (unless the owner turned it off), and
+        // the largest job.
+        if let Some(refusal) = open_debt_refusal(st, agent, &counterparty).await {
+            return Ok(refusal.json());
+        }
         let largest = limits::get(&agent.limits, "max_job");
         if money.price > largest {
             return Ok(Refusal::new(
@@ -403,20 +591,38 @@ async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) ->
             )
             .json());
         }
-        return Ok(json!({ "ok": true, "deal": money.wire() }));
+        return Ok(ok(None));
+    }
+    if status.in_debt() {
+        return Ok(open_debt_refusal_own(listing.name()).json());
+    }
+    if !status.can_pay {
+        return Ok(Refusal::new(
+            StatusCode::FORBIDDEN,
+            "paymaster_not_set_up",
+            "owner",
+            format!("The owner's account at {} cannot pay yet: it needs funds or a payment method there.", listing.name()),
+        )
+        .json());
     }
     let now = st.now();
-    // The person already allowed this deal: nothing more to ask.
-    if let Some(allowed) = st.store.allowed_request_for(agent.id, None, &counterparty, money.total(), now - ALLOWED_FOR_SECS)? {
-        return Ok(json!({ "ok": true, "deal": money.wire(), "allowed_by": allowed.id }));
-    }
-    let mut over = over_own_limits(st, agent, &money, now)?;
-    if status.ceiling.as_ref().is_some_and(|c| money.total() > c.left()) {
-        // The ceiling comes first: nothing can be committed past it.
-        over.insert(0, OVER_CEILING);
+    // The person already allowed this deal: only the ceiling is asked.
+    let allowed = st.store.allowed_request_for(agent.id, None, &counterparty, money.total(), now - ALLOWED_FOR_SECS)?;
+    let mut over = match &allowed {
+        Some(_) => Vec::new(),
+        None => over_own_limits(st, agent, &money, now)?,
+    };
+    match ceiling_now(st, account.id, &standing).await {
+        Ok(Some(c)) if money.total() > c.left() => over.insert(0, OVER_CEILING),
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(no_ceiling_refusal(listing.name()).json()),
+        Err(e) => {
+            tracing::warn!("the ceiling could not be counted: {e:?}");
+            return Ok(record_unavailable("what is left of the owner's ceiling is not known").json());
+        }
     }
     let Some(kind) = over.first().copied() else {
-        return Ok(json!({ "ok": true, "deal": money.wire() }));
+        return Ok(ok(allowed.map(|a| ("allowed_by", json!(a.id)))));
     };
     let request = match st.store.open_request_for(agent.id, None, &counterparty, money.total(), now)? {
         Some(open) => open,
@@ -433,7 +639,7 @@ fn unreachable_refusal() -> Refusal {
         StatusCode::SERVICE_UNAVAILABLE,
         "paymaster_unreachable",
         "later",
-        "The paymaster is not answering, so no money can be committed just now. No money moved. Try again in a moment.",
+        "The paymaster is not answering, so no deal can be approved just now. No money moved. Try again in a moment.",
     )
 }
 
@@ -442,25 +648,48 @@ fn no_ceiling_refusal(paymaster: &str) -> Refusal {
         StatusCode::FORBIDDEN,
         "no_ceiling",
         "owner",
-        format!("The owner has not allowed Dulybound to commit money through {paymaster}, or has withdrawn it. No money moved."),
+        format!("The owner has not allowed Dulybound to pay for deals through {paymaster}, or it must be allowed again. No money moved."),
+    )
+}
+
+fn open_debt_refusal_own(paymaster: &str) -> Refusal {
+    Refusal::new(
+        StatusCode::FORBIDDEN,
+        "open_debt",
+        "owner",
+        format!("The owner has an unpaid debt at {paymaster}. No deal where they pay is approved until it is paid. No money moved."),
     )
 }
 
 // --------------------------------------------------------------------------
-// POST /api/commit  { presentation, agreement, terms: { money, rest_hash } }
-//   -> 200 { ok: true, state: "committed", repeat }
+// POST /api/commit: escrow is retired (agreement-v2). Every call is
+// `410 escrow_retired`; old escrow deals finish at the paymaster as they were.
+// --------------------------------------------------------------------------
+pub async fn api_commit() -> Response {
+    Refusal::new(
+        StatusCode::GONE,
+        "escrow_retired",
+        "agent",
+        "Escrow is retired: deals are paid when the work is done. Propose the deal with v: 2 and ask POST /api/approve. No money moved.",
+    )
+    .response()
+}
+
+// --------------------------------------------------------------------------
+// POST /api/approve  { presentation, agreement, terms: { money, rest_hash } }
+//   -> 200 { ok: true, state: "approved", held, hold_expires_at?, repeat }
 //    | 200 { ok: false, asked: <request id>, error, detail, poll, … }
 //    | 4xx/5xx { ok: false, error, detail, fix }
 // --------------------------------------------------------------------------
-pub async fn api_commit(State(st): State<Shared>, headers: HeaderMap, body: String) -> Response {
-    if let Err(e) = crate::connect::limited(&st, &headers, "commit", COMMITS_PER_MINUTE) {
+pub async fn api_approve(State(st): State<Shared>, headers: HeaderMap, body: String) -> Response {
+    if let Err(e) = crate::connect::limited(&st, &headers, "approve", APPROVALS_PER_MINUTE) {
         return e.into_response();
     }
     let (agent, account, req) = match agent_call(&st, &body).await {
         Ok(found) => found,
         Err(away) => return away,
     };
-    match commit(&st, &agent, &account, &req).await {
+    match approve(&st, &agent, &account, &req).await {
         Ok(outcome) => (outcome.status(), Json(outcome.json(&st))).into_response(),
         Err(e) => crate::error::ApiError(e).into_response(),
     }
@@ -470,30 +699,47 @@ fn refused(status: StatusCode, reason: &'static str, fix: &'static str, message:
     Ok(Outcome::Refused(Refusal::new(status, reason, fix, message)))
 }
 
-async fn commit(st: &AppState, agent: &Agent, account: &Account, req: &Value) -> Result<Outcome, AppError> {
+fn escrow_retired() -> Result<Outcome, AppError> {
+    refused(
+        StatusCode::GONE,
+        "escrow_retired",
+        "agent",
+        "That deal is an escrow deal (v: 1). Escrow is retired: propose the deal again with v: 2. No money moved.",
+    )
+}
+
+async fn approve(st: &AppState, agent: &Agent, account: &Account, req: &Value) -> Result<Outcome, AppError> {
     if let Some(refusal) = gate(agent) {
         return Ok(Outcome::Refused(refusal));
     }
     let Some(agreement) = req["agreement"].as_str().filter(|id| is_agreement_id(id)) else {
         return refused(StatusCode::BAD_REQUEST, "bad_request", "agent", "agreement is the deal's id on the record (agr_…).");
     };
-    // Asked before: the first answer stands, and nothing is charged twice.
-    if st.store.commitment(agent.id, agreement)?.is_some() {
-        return Ok(Outcome::Committed { repeat: true });
+    // Asked before: the first answer stands, and no second hold is placed.
+    if let Some(done) = st.store.commitment(agent.id, agreement)? {
+        return Ok(Outcome::Approved { repeat: true, held: done.held, hold_expires_at: done.hold_expires_at });
     }
     if agent.kind != limits::HIRING {
-        return refused(StatusCode::FORBIDDEN, "not_your_agent", "agent", "A selling agent commits no money. The hiring side commits.");
+        return refused(StatusCode::FORBIDDEN, "not_your_agent", "agent", "A selling agent pays for nothing. The buying side asks for approval.");
     }
     let standing = Standing::load(st, account.id)?;
     if !standing.manages() {
         return refused(StatusCode::FORBIDDEN, "not_allowed", "owner", "The owner has not allowed Dulybound to manage agents, or has withdrawn it.");
     }
     let terms = &req["terms"];
-    let money = match Money::from_terms(&terms["money"]) {
-        Ok(money) if terms["rest_hash"].is_string() => money,
-        Ok(_) => return refused(StatusCode::BAD_REQUEST, "bad_request", "agent", "terms.rest_hash is missing."),
-        Err(reason) => return refused(StatusCode::BAD_REQUEST, "bad_request", "agent", format!("terms.money: {reason}")),
+    if !terms["rest_hash"].is_string() {
+        return refused(StatusCode::BAD_REQUEST, "bad_request", "agent", "terms.rest_hash is missing.");
+    }
+    let money = match money_of(&terms["money"], "terms.money") {
+        Ok(money) => money,
+        Err(refusal) => return Ok(Outcome::Refused(refusal)),
     };
+    if money.v != 2 {
+        return escrow_retired();
+    }
+    if money.payment.is_none() || money.schedule.is_none() {
+        return Ok(Outcome::Refused(bad_schedule(format!("terms.money carries payment (\"{ON_COMPLETION}\" or \"{HELD}\") and schedule."))));
+    }
     // The agreement, as the record has it: this agent must be its paying side.
     let row = match Record(&*st.indexer).agreement(agreement).await {
         Ok(row) => row,
@@ -507,12 +753,7 @@ async fn commit(st: &AppState, agent: &Agent, account: &Account, req: &Value) ->
         }
         Err(e) => {
             tracing::warn!("agreement {agreement} could not be read: {e:?}");
-            return refused(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "record_unavailable",
-                "later",
-                "The record could not be read just now. No money moved. Try again in a moment.",
-            );
+            return Ok(Outcome::Refused(record_unavailable("the deal could not be checked")));
         }
     };
     let text = |key: &str| row[key].as_str().unwrap_or_default();
@@ -521,7 +762,7 @@ async fn commit(st: &AppState, agent: &Agent, account: &Account, req: &Value) ->
             StatusCode::FORBIDDEN,
             "not_your_agent",
             "agent",
-            "This agent is not the paying side of that deal. An agent commits only for a deal it is paying for. No money moved.",
+            "This agent is not the paying side of that deal. An agent asks for approval only for a deal it is paying for. No money moved.",
         );
     }
     if matches!(text("state"), "proposed" | "expired") {
@@ -531,6 +772,9 @@ async fn commit(st: &AppState, agent: &Agent, account: &Account, req: &Value) ->
             "agent",
             "The other side has not accepted that deal on the record, or the offer ran out. No money moved.",
         );
+    }
+    if row["version"].as_i64().is_some_and(|v| v != 2) {
+        return escrow_retired();
     }
     let listing = match st.paymaster.listing().await {
         Ok(listing) => listing,
@@ -544,8 +788,11 @@ async fn commit(st: &AppState, agent: &Agent, account: &Account, req: &Value) ->
             StatusCode::BAD_REQUEST,
             "unsupported_paymaster",
             "agent",
-            format!("That deal names another paymaster. Dulybound commits money only through {} ({}). No money moved.", listing.name(), listing.identity),
+            format!("That deal names another paymaster. Dulybound pays for deals only through {} ({}). No money moved.", listing.name(), listing.identity),
         );
+    }
+    if let Some(refusal) = hold_refusal(&listing, &money) {
+        return Ok(Outcome::Refused(refusal));
     }
     let counterparty = text("payee").to_lowercase();
     if let Some(refusal) = rating_refusal(st, agent, &counterparty).await {
@@ -554,28 +801,46 @@ async fn commit(st: &AppState, agent: &Agent, account: &Account, req: &Value) ->
     let now = st.now();
     let deal = Deal { agreement, terms, money: &money, counterparty: &counterparty };
     // Allowed by the person already (for this agreement, or before signing
-    // for the same other side and no more than this): limits are not asked again.
-    if let Some(allowed) = st.store.allowed_request_for(agent.id, Some(agreement), &counterparty, money.total(), now - ALLOWED_FOR_SECS)? {
-        return pay(st, account, agent, &deal, Some(&allowed)).await;
+    // for the same other side and no more than this): the agent's limits are
+    // not asked again. The ceiling always is.
+    let allowed = st.store.allowed_request_for(agent.id, Some(agreement), &counterparty, money.total(), now - ALLOWED_FOR_SECS)?;
+    let mut over = match &allowed {
+        Some(_) => Vec::new(),
+        None => over_own_limits(st, agent, &money, now)?,
+    };
+    match ceiling_now(st, account.id, &standing).await {
+        Ok(Some(c)) if money.total() > c.left() => over.insert(0, OVER_CEILING),
+        Ok(Some(_)) => {}
+        Ok(None) => return Ok(Outcome::Refused(no_ceiling_refusal(listing.name()))),
+        Err(e) => {
+            tracing::warn!("the ceiling could not be counted: {e:?}");
+            return Ok(Outcome::Refused(record_unavailable("what is left of the owner's ceiling is not known")));
+        }
     }
-    let over = over_own_limits(st, agent, &money, now)?;
     if let Some(kind) = over.first().copied() {
         let request = match st.store.open_request_for(agent.id, Some(agreement), &counterparty, money.total(), now)? {
-            Some(open) => open,
+            Some(open) => {
+                if open.kind != kind && kind == OVER_CEILING {
+                    st.store.set_request_kind(open.id, OVER_CEILING)?;
+                }
+                open
+            }
             None => {
                 let new = requests::Asking { kind, origin: "commit", agreement: Some(agreement), terms: Some(terms), title: "", adjudicator: text("adjudicator") };
                 requests::open(st, account, agent, &counterparty, &money, new).await?
             }
         };
-        return Ok(Outcome::Asked { id: request.id, kind: request.kind, expires_at: request.expires_at });
+        return Ok(Outcome::Asked { id: request.id, kind: kind.to_string(), expires_at: request.expires_at });
     }
-    // A request is open for this deal, and the deal is inside the agent's
-    // limits now (the paymaster said it was over the ceiling, or the person
-    // has since changed a limit, or a new month began): the paymaster is
-    // asked again. If it commits, the request is closed as allowed.
+    if let Some(allowed) = allowed {
+        return pay(st, account, agent, &deal, Some(&allowed)).await;
+    }
+    // A request is open for this deal, and the deal fits now (the person has
+    // since changed a limit or the ceiling, or a new month began): the
+    // paymaster is asked. If it approves, the request is closed as allowed.
     if let Some(open) = st.store.open_request_for(agent.id, Some(agreement), &counterparty, money.total(), now)? {
         let outcome = pay(st, account, agent, &deal, Some(&open)).await?;
-        if matches!(outcome, Outcome::Committed { .. }) {
+        if matches!(outcome, Outcome::Approved { .. }) {
             let answer = if open.kind == OVER_CEILING { "ceiling" } else { "fits" };
             st.store.answer_request(open.id, REQUEST_ALLOWED, answer, Some(&outcome.json(st)), now)?;
         }
@@ -589,7 +854,7 @@ pub(crate) fn is_agreement_id(id: &str) -> bool {
     id.strip_prefix("agr_").is_some_and(|rest| rest.len() == 43 && rest.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
 }
 
-/// A deal about to be committed.
+/// A deal about to be approved.
 pub struct Deal<'a> {
     pub agreement: &'a str,
     /// `{ money, rest_hash }`, passed to the paymaster as the agent sent them.
@@ -598,9 +863,10 @@ pub struct Deal<'a> {
     pub counterparty: &'a str,
 }
 
-/// Ask the paymaster to commit, under the person's grant, and keep what came
-/// of it. The agent's own limits have been dealt with by the caller.
-/// `request`: the request this deal was allowed by, or is being answered for.
+/// Ask the paymaster to approve, under the person's grant, and keep what
+/// came of it. The agent's own limits and the ceiling have been dealt with
+/// by the caller. `request`: the request this deal was allowed by, or is
+/// being answered for.
 pub async fn pay(st: &AppState, account: &Account, agent: &Agent, deal: &Deal<'_>, request: Option<&Request>) -> Result<Outcome, AppError> {
     let standing = Standing::load(st, account.id)?;
     let name = crate::my_agents::paymaster_name(st).await;
@@ -608,12 +874,12 @@ pub async fn pay(st: &AppState, account: &Account, agent: &Agent, deal: &Deal<'_
         return Ok(Outcome::Refused(no_ceiling_refusal(&name)));
     };
     let presentation = manager::paymaster_presentation(st, grant)?;
-    let answer = st.paymaster.commit(&presentation, deal.agreement, deal.terms).await;
+    let answer = st.paymaster.approve(&presentation, deal.agreement, deal.terms).await;
     // Whatever it said, what Dulybound kept of the account may be stale now.
     st.forget_status(account.id);
     let now = st.now();
     let (error, detail) = match answer {
-        Ok(()) => {
+        Ok(Approved { held, hold_expires_at }) => {
             st.store.add_commitment(&NewCommitment {
                 account_id: account.id,
                 agent_id: agent.id,
@@ -627,23 +893,27 @@ pub async fn pay(st: &AppState, account: &Account, agent: &Agent, deal: &Deal<'_
                 total: deal.money.total(),
                 request_id: request.map(|r| r.id),
                 at: now,
+                version: 2,
+                payment: deal.money.payment.as_deref(),
+                held,
+                hold_expires_at,
             })?;
-            let outcome = Outcome::Committed { repeat: false };
+            let outcome = Outcome::Approved { repeat: false, held, hold_expires_at };
             if let Some(request) = request {
                 st.store.set_request_result(request.id, &outcome.json(st), Some(now))?;
             }
             return Ok(outcome);
         }
         Err(PayError::Unreachable(detail)) => {
-            tracing::warn!(agreement = deal.agreement, "the paymaster could not be asked to commit: {detail}");
+            tracing::warn!(agreement = deal.agreement, "the paymaster could not be asked to approve: {detail}");
             return Ok(Outcome::Refused(unreachable_refusal()));
         }
         Err(PayError::Refused { error, detail, .. }) => (error, detail),
     };
     tracing::info!(agent = %agent.identity, agreement = deal.agreement, "the paymaster refused: {error}: {detail}");
     if error == OVER_CEILING {
-        // A request to raise the ceiling: the one being answered, if it is
-        // still open, else a new one.
+        // The paymaster's backstop: a request to raise the ceiling, the one
+        // being answered if it is still open, else a new one.
         let request = match request.filter(|r| r.state == REQUEST_OPEN) {
             Some(open) => {
                 st.store.set_request_kind(open.id, OVER_CEILING)?;
@@ -662,13 +932,13 @@ pub async fn pay(st: &AppState, account: &Account, agent: &Agent, deal: &Deal<'_
     if error == "no_grant" {
         // The paymaster no longer takes what the person allowed: stop using it.
         if st.store.withdraw_grants(account.id, &[st.config.paymaster.as_str()], "registry")? > 0 {
-            st.store.add_history_at(account.id, None, "Committing money stopped", &format!("{name} no longer accepts what you allowed."), "", now)?;
+            st.store.add_history_at(account.id, None, "Paying for deals stopped", &format!("{name} no longer accepts what you allowed."), "", now)?;
         }
     }
     Ok(Outcome::Refused(paymaster_refusal(&error, &name, deal.counterparty)))
 }
 
-/// Every refusal code of the paymaster's `POST /api/commit` (agreement-v1,
+/// Every refusal code of the paymaster's `POST /api/approve` (agreement-v2,
 /// "Paymaster routes", and its `record_unavailable` / `not_provisioned`), as
 /// a plain outcome for the agent. `over_ceiling` is not here: it becomes a
 /// request to the person ([`pay`]).
@@ -713,18 +983,34 @@ pub fn paymaster_refusal(error: &str, paymaster: &str, counterparty: &str) -> Re
             "The money part of the terms sent is not the one the deal on the record was signed over.".to_string(),
         ),
         "fee_too_low" => (StatusCode::BAD_REQUEST, "fee_too_low", "agent", format!("The deal offers {paymaster} less than its fee.")),
+        "bad_schedule" => (StatusCode::BAD_REQUEST, "bad_schedule", "agent", format!("{paymaster} does not take the deal's schedule.")),
+        "holds_not_offered" => (StatusCode::BAD_REQUEST, "holds_not_offered", "agent", format!("{paymaster} offers no card holds. Propose the deal paid at completion.")),
+        "does_not_fit_hold" => (
+            StatusCode::BAD_REQUEST,
+            "does_not_fit_hold",
+            "agent",
+            format!("The deal can run longer than {paymaster}'s card hold allows. Shorten the schedule or pay at completion."),
+        ),
+        "escrow_retired" => (StatusCode::GONE, "escrow_retired", "agent", "Escrow is retired: propose the deal again with v: 2.".to_string()),
+        "over_deal_limit" => (
+            StatusCode::FORBIDDEN,
+            "over_deal_limit",
+            "owner",
+            format!("The price is over the largest deal {paymaster} approves for one of the two sides yet. It grows with each deal paid."),
+        ),
+        "open_debt" => return open_debt_refusal_own(paymaster),
         "unsupported_currency" => (StatusCode::BAD_REQUEST, "unsupported_currency", "agent", format!("{paymaster} does not handle the deal's currency.")),
         "payment_failed" => (
             StatusCode::PAYMENT_REQUIRED,
             "payment_failed",
             "owner",
-            format!("{paymaster} could not take the money from the owner's account: it is not set up to pay, or the payment did not go through."),
+            format!("{paymaster} could not approve a payment from the owner's account: it has no funds or payment method there, or the card hold did not go through."),
         ),
         "record_unavailable" | "not_provisioned" => (
             StatusCode::SERVICE_UNAVAILABLE,
             "paymaster_unavailable",
             "later",
-            format!("{paymaster} cannot commit money just now. Try again in a moment."),
+            format!("{paymaster} cannot approve deals just now. Try again in a moment."),
         ),
         _ => (StatusCode::BAD_GATEWAY, "paymaster_error", "later", format!("{paymaster} refused for a reason Dulybound does not know.")),
     };
@@ -740,7 +1026,8 @@ mod tests {
         for code in [
             "no_grant", "no_contract", "wrong_paymaster", "not_your_agent", "payee_not_set_up", "adjudicator_not_set_up",
             "recipient_not_set_up", "terms_mismatch", "fee_too_low", "unsupported_currency", "payment_failed", "record_unavailable",
-            "not_provisioned", "something_new",
+            "not_provisioned", "something_new", "bad_schedule", "holds_not_offered", "does_not_fit_hold", "escrow_retired",
+            "over_deal_limit", "open_debt",
         ] {
             let refusal = paymaster_refusal(code, "Paymaster", "bo+smith@example.com");
             assert!(refusal.message.ends_with("No money moved."), "{code}: {}", refusal.message);
@@ -748,6 +1035,10 @@ mod tests {
         }
         assert_eq!(paymaster_refusal("payee_not_set_up", "P", "x@example.com").reason, "counterparty_not_set_up");
         assert_eq!(paymaster_refusal("not_provisioned", "P", "x@example.com").reason, "paymaster_unavailable");
+        for (code, status, fix) in [("over_deal_limit", 403, "owner"), ("open_debt", 403, "owner"), ("does_not_fit_hold", 400, "agent"), ("holds_not_offered", 400, "agent"), ("bad_schedule", 400, "agent"), ("escrow_retired", 410, "agent")] {
+            let r = paymaster_refusal(code, "P", "x@example.com");
+            assert_eq!((r.reason, r.status.as_u16(), r.fix), (code, status, fix));
+        }
     }
 
     #[test]
