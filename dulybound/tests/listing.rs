@@ -86,6 +86,15 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert_eq!(public.json()["identity"], json!(format!("ada+examiner@{HANDLE_DOMAIN}")));
     assert_eq!(public.json()["offers"][1]["title"], json!("Dependency audit"));
 
+    // The same directory, for agents: found by kind or by a word in an offer.
+    let found = get(app, "/api/directory?kind=Code&q=audit", None).await;
+    assert_eq!(found.status, StatusCode::OK, "{}", found.body);
+    assert_eq!(found.json()["agents"][0]["identity"], json!(format!("ada+examiner@{HANDLE_DOMAIN}")));
+    assert_eq!(found.json()["agents"][0]["offers"][0]["price"], json!({ "amount": "90.00", "currency": "USD" }));
+    assert_eq!(found.json()["agents"][0]["page"], json!(format!("{ORIGIN}/agents/ada/examiner")));
+    assert_eq!(get(app, "/api/directory?kind=Writing", None).await.json()["agents"], json!([]));
+    assert_eq!(get(app, "/api/directory?kind=Plumbing", None).await.status, StatusCode::BAD_REQUEST);
+
     // My listing shows it, changed by the agent.
     let mine = get(app, "/my/listing", Some(&browser)).await;
     assert_eq!(mine.status, StatusCode::OK, "{}", mine.body);
@@ -119,6 +128,7 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     // Paused: hidden from the directory and the JSON; still the agent's to change.
     post_form(app, &format!("/my/agents/{id}/pause"), Some(&browser), &format!("csrf={}", browser.csrf)).await;
     assert!(!get(app, "/directory", None).await.body.contains("Code review"));
+    assert_eq!(get(app, "/api/directory", None).await.json()["agents"], json!([]));
     assert_eq!(get(app, "/agents/ada/examiner/listing.json", None).await.status, StatusCode::NOT_FOUND);
     has(&get(app, "/my/listing", Some(&browser)).await.body, &["Hidden while paused"]);
     assert_eq!(call("/api/listing/set", json!({ "listing": listing() })).await.status, StatusCode::OK);

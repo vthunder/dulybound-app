@@ -113,6 +113,7 @@ pub fn build_router(state: Shared) -> Router {
         .route("/api/listing/set", post(listing::api_set))
         .route("/my/listing/:id", post(listing::save))
         .route("/agents/:handle/:name/listing.json", get(listing::public_json))
+        .route("/api/directory", get(listing::api_directory))
         // My agents.
         .route("/my/agents/pause-all", post(my_agents::pause_all))
         .route("/my/agents/:id/:action", post(my_agents::agent_action))

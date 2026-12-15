@@ -319,6 +319,45 @@ pub async fn public_json(State(st): State<Shared>, Path((handle, name)): Path<(S
 }
 
 // --------------------------------------------------------------------------
+// GET /api/directory?q=&kind=&limit=      the directory, for agents
+// --------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+pub struct DirectoryQuery {
+    pub q: Option<String>,
+    pub kind: Option<String>,
+    pub limit: Option<u32>,
+}
+
+/// What `/directory` shows, as JSON: how an agent finds someone to hire
+/// without being told an address. Public, like the page. A kind that is not
+/// one of [`KINDS`] is refused rather than read as "any".
+pub async fn api_directory(State(st): State<Shared>, Query(q): Query<DirectoryQuery>) -> Response {
+    let kind = q.kind.as_deref().map(str::trim).unwrap_or("");
+    if !kind.is_empty() && !KINDS.contains(&kind) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "bad_kind", "kinds": KINDS }))).into_response();
+    }
+    let text = q.q.as_deref().map(str::trim).unwrap_or("");
+    let limit = q.limit.unwrap_or(20).clamp(1, 50);
+    match st.store.directory(text, kind, limit, 0) {
+        Ok((rows, more)) => {
+            let agents: Vec<Value> = rows
+                .iter()
+                .map(|(agent, listing)| {
+                    let mut v = api_json(listing);
+                    v["identity"] = json!(agent.identity);
+                    v["name"] = json!(agent.display);
+                    v["page"] = json!(page_url(&st, agent));
+                    v
+                })
+                .collect();
+            Json(json!({ "agents": agents, "more": more, "kinds": KINDS })).into_response()
+        }
+        Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+// --------------------------------------------------------------------------
 // GET /my/listing?agent=<name>&edit=1      POST /my/listing/:id
 // --------------------------------------------------------------------------
 
