@@ -114,7 +114,8 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     let page = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&browser)).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.body.contains("Connect Claude Code to Dulybound"));
-    assert!(page.body.contains("Sam&#x27;s Claude") || page.body.contains("Sam's Claude"), "{}", page.body);
+    let named = page.body.replace("&#x27;", "'");
+    assert!(named.contains("Sam's Claude Code") && named.contains("sam+claude-code@users.dulybound.test"), "{}", page.body);
 
     // Allow: a code, traded once for tokens.
     let code = allow(app, &browser, &client, "new").await;
@@ -131,8 +132,8 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     let reply = internal(app, MCP_SECRET, &access).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let found = reply.json();
-    assert_eq!(found["identity"], "sam+claude@users.dulybound.test");
-    assert_eq!(found["display"], "Sam's Claude");
+    assert_eq!(found["identity"], "sam+claude-code@users.dulybound.test");
+    assert_eq!(found["display"], "Sam's Claude Code");
     let handed = &found["credentials"];
     assert_eq!(handed["owner"], SAM_ID);
     assert_eq!(handed["kind"], "hiring");
@@ -146,7 +147,7 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     let agent = TestAgent { key, code: String::new(), link: String::new() };
     presents(&w, &agent, handed, SAM_ID, RECORD_AUDIENCE).await;
     // The key is sealed at rest.
-    let row = app.state.store.agent_by_identity("sam+claude@users.dulybound.test").unwrap().unwrap();
+    let row = app.state.store.agent_by_identity("sam+claude-code@users.dulybound.test").unwrap().unwrap();
     assert!(row.sealed_key.as_deref().unwrap().starts_with("xc1:"));
     assert!(!row.sealed_key.as_deref().unwrap().contains(&B64.encode(&seed)));
 
@@ -160,13 +161,26 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     // Connecting again offers the same agent, and picking it keeps it.
     let page = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&browser)).await;
     assert!(page.body.contains(&format!("value=\"{}\"", row.id)), "{}", page.body);
+    assert!(page.body.contains(&format!("value=\"{}\" checked", row.id)) && page.body.contains("already used from Claude Code"), "{}", page.body);
+    // Another app: a new agent is picked, named after that app, and the
+    // one of a like name gets the next number.
+    for (app_name, display, identity) in [
+        ("Claude", "Sam's Claude<", "sam+claude@users.dulybound.test"),
+        ("Claude Code (other)", "Sam's Claude Code 2<", "sam+claude-code-2@users.dulybound.test"),
+    ] {
+        let reply = api(app, "/oauth/register", json!({ "client_name": app_name, "redirect_uris": ["http://localhost/callback"] })).await;
+        let other = reply.json()["client_id"].as_str().unwrap().to_string();
+        let page = get(app, &format!("/oauth/authorize?{}", query(&other)), Some(&browser)).await;
+        let named = page.body.replace("&#x27;", "'");
+        assert!(named.contains("value=\"new\" checked") && named.contains(display) && named.contains(identity), "{}", page.body);
+    }
     let code = allow(app, &browser, &client, &row.id.to_string()).await;
     let access3 = trade(app, &client, &code).await["access_token"].as_str().unwrap().to_string();
     assert_eq!(internal(app, MCP_SECRET, &access3).await.json()["agent_id"], row.id);
 
     // Disconnecting on My agents withdraws every token.
     let mine = get(app, "/my/agents", Some(&browser)).await.body;
-    assert!(mine.contains("Dulybound runs it for you, from 1 connected app") && mine.contains("Disconnect apps"), "{mine}");
+    assert!(mine.contains("Runs in Claude Code, 1 app connected now. Dulybound keeps its key.") && mine.contains("Disconnect apps"), "{mine}");
     let off = post_form(app, &format!("/my/agents/{}/disconnect", row.id), Some(&browser), &format!("csrf={}", browser.csrf)).await;
     assert_eq!(off.status, StatusCode::SEE_OTHER);
     for t in [&access, &access2, &access3] {
@@ -188,7 +202,7 @@ async fn not_now_and_bad_requests_send_nothing() {
     let body = format!("csrf={}&{}&agent=new&answer=deny", browser.csrf, query(&client));
     let reply = post_form(app, "/oauth/authorize", Some(&browser), &body).await;
     assert!(reply.location().starts_with(&format!("{CALLBACK}?error=access_denied")), "{}", reply.location());
-    assert!(app.state.store.agent_by_identity("sam+claude@users.dulybound.test").unwrap().is_none());
+    assert!(app.state.store.agent_by_identity("sam+claude-code@users.dulybound.test").unwrap().is_none());
 
     // A redirect the client did not register is never followed.
     let q = query(&client).replace(&urlencode(CALLBACK), &urlencode("https://evil.example/cb"));
@@ -232,12 +246,12 @@ async fn a_new_person_gets_a_handle_from_their_address_and_starter_credit() {
     let before = app.paymaster.balance("sam2@users.dulybound.test");
     let code = allow(app, &browser, &client, "new").await;
     assert!(!code.is_empty());
-    assert!(app.state.store.agent_by_identity("sam2+claude@users.dulybound.test").unwrap().unwrap().hosted());
+    assert!(app.state.store.agent_by_identity("sam2+claude-code@users.dulybound.test").unwrap().unwrap().hosted());
     assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 1000, "$10 of test credit");
 
     // A second agent gets none.
     allow(app, &browser, &client, "new").await;
-    assert!(app.state.store.agent_by_identity("sam2+claude-2@users.dulybound.test").unwrap().is_some());
+    assert!(app.state.store.agent_by_identity("sam2+claude-code-2@users.dulybound.test").unwrap().is_some());
     assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 1000);
 }
 

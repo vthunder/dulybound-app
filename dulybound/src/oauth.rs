@@ -263,18 +263,42 @@ pub async fn authorize(State(st): State<Shared>, cookies: Cookies, Query(q): Que
 }
 
 fn choose_page(st: &AppState, session: &Session, asked: &Asked, error: &str, status: StatusCode) -> Response {
-    let agents: Vec<Value> = match hosted::hosted_agents(st, session.account.id) {
-        Ok(agents) => agents.iter().map(|a| json!({ "id": a.id, "display": a.display, "identity": a.identity })).collect(),
+    let handle = session.account.handle.clone().unwrap_or_default();
+    // Each agent says which apps it is already used from, so two of a like
+    // name can be told apart. The one used from this same app comes first
+    // and is picked; otherwise a new agent is.
+    let listed = hosted::hosted_agents(st, session.account.id).and_then(|agents| {
+        let mut listed = Vec::new();
+        for a in &agents {
+            let mut apps = st.store.agent_client_names(a.id)?;
+            if apps.is_empty() {
+                apps.push(a.label.clone());
+            }
+            let same = apps.iter().any(|n| *n == asked.client_name);
+            listed.push((same, json!({ "id": a.id, "display": a.display, "identity": a.identity, "apps": apps.join(", ") })));
+        }
+        Ok(listed)
+    });
+    let mut listed = match listed {
+        Ok(l) => l,
         Err(e) => return e.into_response(),
     };
-    let handle = session.account.handle.clone().unwrap_or_default();
+    listed.sort_by_key(|(same, _)| !*same);
+    let picked = listed.first().filter(|(same, _)| *same).map(|(_, a)| a["id"].clone()).unwrap_or(json!("new"));
+    let agents: Vec<Value> = listed.into_iter().map(|(_, a)| a).collect();
+    let (_, new_display, new_identity) = match hosted::next_name(st, &handle, &asked.client_name) {
+        Ok(n) => n,
+        Err(e) => return e.into_response(),
+    };
     let mut vars = Map::new();
     vars.insert("view".into(), json!("choose"));
     vars.insert("csrf".into(), json!(session.csrf));
     vars.insert("params".into(), json!(asked.params));
     vars.insert("client".into(), json!(asked.client_name));
     vars.insert("agents".into(), json!(agents));
-    vars.insert("new_display".into(), json!(hosted::display_name(&handle, &asked.client_name)));
+    vars.insert("picked".into(), picked);
+    vars.insert("new_display".into(), json!(new_display));
+    vars.insert("new_identity".into(), json!(new_identity));
     vars.insert("error".into(), json!(error));
     let title = format!("Connect {}", asked.client_name);
     match st.views.page("pages/authorize.html", &title, nav_for(st, "agents", Some(session)), &st.config.origin, vars) {

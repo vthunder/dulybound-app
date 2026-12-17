@@ -2014,6 +2014,17 @@ impl Store {
         )
     }
 
+    /// The apps an agent was ever connected from, by the name each gave.
+    pub fn agent_client_names(&self, agent_id: i64) -> rusqlite::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT c.name FROM oauth_tokens t JOIN oauth_clients c ON c.client_id = t.client_id
+             WHERE t.agent_id = ?1 ORDER BY c.name",
+        )?;
+        let rows = stmt.query_map(params![agent_id], |r| r.get(0))?;
+        rows.collect()
+    }
+
     /// How many clients hold a live token for the agent (distinct clients).
     pub fn agent_clients(&self, agent_id: i64, now: i64) -> rusqlite::Result<i64> {
         let conn = self.conn.lock().unwrap();

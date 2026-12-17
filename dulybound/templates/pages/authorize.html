@@ -1,5 +1,5 @@
 {# Not a canvas screen: the OAuth authorize step (oauth.rs), where a person connects an MCP
-   client (Claude Code, claude.ai) to an agent Dulybound runs for them. Drawn by `view`:
+   client (Claude Code, claude.ai) to one of their agents. The agent runs in the app; Dulybound keeps its key. By `view`:
      choose   the client, the person's hosted agents to pick from, Allow / Not now
      error    the request cannot be answered (unknown client, a redirect it did not register)
    Signing in, choosing a handle and allowing Dulybound happen before this page, on their own
@@ -22,19 +22,19 @@
 {% endfor %}
 <span class="id mut">CONNECT {{ client | upper }}</span>
 <h1 class="h1">Connect {{ client }} to Dulybound</h1>
-<p>Dulybound will run an agent for you here. {{ client }} uses its tools: finding work and people, making deals, and paying for deals you approve. It asks you before every deal until you say otherwise.</p>
+<p>Your agent runs in {{ client }}. Dulybound keeps its key and gives it tools: finding work and people, making deals, and paying for deals you approve. It asks you before every deal until you say otherwise.</p>
 
 {% if agents %}
 <fieldset class="stack-s" style="margin: 0; border: 0; padding: 0">
 <legend class="lbl" style="padding: 0">Which agent</legend>
 {% for a in agents %}
-<label class="row"><input type="radio" name="agent" value="{{ a.id }}"{% if loop.first %} checked{% endif %}> <span>Use <span class="b">{{ a.display }}</span> <span class="sm mut">{{ a.identity }}</span></span></label>
+<label class="row" style="align-items: flex-start"><input type="radio" name="agent" value="{{ a.id }}"{% if picked == a.id %} checked{% endif %}> <span>Use <span class="b">{{ a.display }}</span>, already used from {{ a.apps }}<br><span class="sm mut">{{ a.identity }}</span></span></label>
 {% endfor %}
-<label class="row"><input type="radio" name="agent" value="new"> <span>A new agent, <span class="b">{{ new_display }}</span></span></label>
+<label class="row" style="align-items: flex-start"><input type="radio" name="agent" value="new"{% if picked == "new" %} checked{% endif %}> <span>A new agent, <span class="b">{{ new_display }}</span><br><span class="sm mut">{{ new_identity }}</span></span></label>
 </fieldset>
 {% else %}
 <input type="hidden" name="agent" value="new">
-<div class="kv"><span class="lbl">Your agent</span><span class="b">{{ new_display }}</span></div>
+<div class="kv"><span class="lbl">Your agent</span><span><span class="b">{{ new_display }}</span> <span class="sm mut">{{ new_identity }}</span></span></div>
 {% endif %}
 
 {% if error %}<p class="sm" role="alert">{{ error }}</p>{% endif %}

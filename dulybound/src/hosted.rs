@@ -48,7 +48,7 @@ const AGENT_CALLS_PER_MINUTE: u32 = 600;
 // --------------------------------------------------------------------------
 
 fn cipher(st: &AppState) -> Result<XChaCha20Poly1305, AppError> {
-    let key = st.config.agent_keys_key.ok_or_else(|| AppError::Unavailable("Hosted agents are not set up on this server.".into()))?;
+    let key = st.config.agent_keys_key.ok_or_else(|| AppError::Unavailable("Agent keys are not set up on this server.".into()))?;
     Ok(XChaCha20Poly1305::new((&key).into()))
 }
 
@@ -92,15 +92,41 @@ pub fn ask_every_deal() -> Value {
     json!({ "budget": 0, "single_deal": 0, "min_rating": 0 })
 }
 
-/// The first word of a client's name, as written ("Claude" of "Claude Code"),
-/// or "Agent".
+/// The app's name without the name the person gave the connection
+/// ("Claude Code" of "Claude Code (dulybound)"), at most three words, or
+/// "Agent". Two apps then make agents that can be told apart.
 fn client_word(client: &str) -> String {
-    let word: String = client.split_whitespace().next().unwrap_or_default().chars().filter(|c| c.is_alphanumeric()).take(20).collect();
-    if word.is_empty() {
-        "Agent".into()
-    } else {
-        word
+    let bare = client.split('(').next().unwrap_or_default();
+    let words: Vec<String> = bare
+        .split_whitespace()
+        .take(3)
+        .map(|w| w.chars().filter(|c| c.is_alphanumeric() || *c == '.').collect::<String>())
+        .filter(|w| !w.is_empty())
+        .collect();
+    let word: String = words.join(" ").chars().take(20).collect();
+    match word.trim() {
+        "" => "Agent".into(),
+        w => w.to_string(),
     }
+}
+
+/// The name, display name and address a new agent for this app would get:
+/// `sam+claude-code`, "Sam's Claude Code"; then `-2`, " 2"… A name is never
+/// used twice, even one cut off or removed.
+pub fn next_name(st: &AppState, handle: &str, client: &str) -> Result<(String, String, String), AppError> {
+    let base = crate::connect::agent_name(&client_word(client).replace('.', "")).unwrap_or_else(|_| "agent".into());
+    let base_display = display_name(handle, client);
+    for n in 1..=50 {
+        let (name, display) = match n {
+            1 => (base.clone(), base_display.clone()),
+            n => (format!("{base}-{n}"), format!("{base_display} {n}")),
+        };
+        let identity = format!("{handle}+{name}@{}", st.config.handle_domain);
+        if st.store.agent_by_identity(&identity)?.is_none() {
+            return Ok((name, display, identity));
+        }
+    }
+    Err(AppError::Internal("no free agent name".into()))
 }
 
 /// "Sam's Claude": the person's handle, capitalised, and the client's word.
@@ -141,22 +167,7 @@ impl From<rusqlite::Error> for NotMade {
 pub async fn make(st: &AppState, account: &Account, standing: &Standing, client: &str) -> Result<Agent, NotMade> {
     let handle = account.handle.clone().ok_or_else(|| AppError::Internal("an account without a handle".into()))?;
     let owner = format!("{handle}@{}", st.config.handle_domain);
-    let base = crate::connect::agent_name(&client_word(client)).unwrap_or_else(|_| "agent".into());
-    let base_display = display_name(&handle, client);
-    // A name is never used twice, even one cut off or removed: the next free.
-    let mut found = None;
-    for n in 1..=50 {
-        let (name, display) = match n {
-            1 => (base.clone(), base_display.clone()),
-            n => (format!("{base}-{n}"), format!("{base_display} {n}")),
-        };
-        let identity = format!("{handle}+{name}@{}", st.config.handle_domain);
-        if st.store.agent_by_identity(&identity)?.is_none() {
-            found = Some((name, display, identity));
-            break;
-        }
-    }
-    let (name, display, identity) = found.ok_or_else(|| AppError::Internal("no free agent name".into()))?;
+    let (name, display, identity) = next_name(st, &handle, client)?;
     let key = KeyPair::generate();
     let sealed = seal(st, &identity, key.secret_bytes())?;
     let (_, holder) = agent_device_cert(st, &identity, &key.public_key())?;
@@ -186,7 +197,7 @@ pub async fn make(st: &AppState, account: &Account, standing: &Standing, client:
         public_key: &public_key,
         holder: &holder,
     };
-    let detail = format!("Run by Dulybound for {client}. {}", limits::describe(limits::HIRING, &limits));
+    let detail = format!("Connected from {client}. Dulybound keeps its key. {}", limits::describe(limits::HIRING, &limits));
     let id = st
         .store
         .add_hosted_agent(&new, &sealed, &format!("@{handle}"), &detail)?
@@ -317,7 +328,9 @@ mod tests {
 
     #[test]
     fn names_come_from_the_handle_and_the_client() {
-        assert_eq!(display_name("sam", "Claude Code"), "Sam's Claude");
+        assert_eq!(display_name("sam", "Claude Code"), "Sam's Claude Code");
+        assert_eq!(display_name("sam", "Claude Code (dulybound)"), "Sam's Claude Code");
+        assert_eq!(display_name("sam", "Claude"), "Sam's Claude");
         assert_eq!(display_name("riya", ""), "Riya's Agent");
         assert_eq!(display_name("x", "  !!  "), "X's Agent");
     }
