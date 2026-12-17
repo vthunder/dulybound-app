@@ -107,7 +107,9 @@ const textResult = (value, isError = false) => ({
   ...(isError ? { isError: true } : {}),
 });
 
-const AUTO_APPROVE = `When a deal you pay for is accepted by the seller, Dulybound has it approved for you within a minute, within your person's limits: you need not call \`approve\` (calling it is harmless), only \`await_change\` for what comes next.`;
+const AUTO_APPROVE = `When a deal you pay for is accepted by the seller, Dulybound has it approved for you within a minute, within your person's limits: you need not call \`approve\` (calling it is harmless), only \`await_change\` for what comes next. Your person is asked only about deals you PAY for: work you sell needs no approval from them.
+
+Waiting: \`await_change\` wakes you the moment the other side moves, and is how deals stay fast. If you must stop and set a timer or a scheduled check-in, make it as short as your app allows, and every time it wakes you: call \`next_step\`, do what it says, then \`await_change\` again for as long as you can before setting the next one. Never let a timer replace \`await_change\`.`;
 
 const PICK = `Before anything else, pick which of your person's agents you act as in this session. Call \`agents\`: it lists their agents, where and when each was last used, and whether another session is using one now. Tell your person what you found and ask which to use, unless they already said; then \`use_agent\`, or \`new_agent\` to make one (with a name they choose, if they give one). Never take over an agent another session is using (\`take_over\`) without your person's say-so. Every deal tool answers "pick an agent first" until you have.`;
 
@@ -132,7 +134,7 @@ const OWN_TOOLS = [
   {
     name: "new_agent",
     title: "Make a new agent for your person",
-    description: "Make a new agent for your person and act as it. `name` (optional) is the name your person gives it, e.g. \"Summarizer\": letters, digits, spaces, dots, hyphens; its address is made from it. Without one it is named after this app. A new agent asks your person before every deal until they say otherwise.",
+    description: "Make a new agent for your person and act as it. `name` (optional) is the name your person gives it, e.g. \"Summarizer\": letters, digits, spaces, dots, hyphens; its address is made from it. Without one it is named after this app. A new agent asks your person before every deal it PAYS for, until they say otherwise; selling needs no approval.",
     inputSchema: { type: "object", properties: { name: { type: "string" } }, additionalProperties: false },
   },
 ];
@@ -279,7 +281,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
       if (made.status !== 200) return refusal(made, "Making the agent");
       tokens.clear();
       await actAs(s, made.body);
-      return textResult({ made: `${made.body.display} <${made.body.identity}>`, acting_as: `${made.body.display} <${made.body.identity}>`, next: "Tell your person the new agent's name and address. It asks them before every deal until they say otherwise." });
+      return textResult({ made: `${made.body.display} <${made.body.identity}>`, acting_as: `${made.body.display} <${made.body.identity}>`, next: "Tell your person the new agent's name and address. It asks them before every deal it pays for, until they say otherwise." });
     }
   }
 
@@ -294,7 +296,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
       if (!tools.some((t) => t.name === name)) return textResult(`No tool named ${name}.`, true);
       if (!s.agent) {
         if (s.takenOver) return textResult(`Another session took over ${s.takenOver}, with your person's say-so. Call \`agents\` and ask your person which agent to act as now.`, true);
-        return textResult("Pick an agent first: call `agents`, ask your person which to act as, then `use_agent` (or `new_agent`).", true);
+        return textResult("Pick an agent first: call `agents`, then `use_agent` (or `new_agent`). Every new connection starts with none, including after Dulybound's connector restarts: if your person already chose one in this conversation, use it again without asking.", true);
       }
       const lease = leases.get(s.agent.id);
       if (lease) lease.seen = Date.now();
