@@ -5,7 +5,7 @@ status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-17T00:39:04Z
-updated_at: 2026-12-17T00:56:33Z
+updated_at: 2026-12-17T01:09:27Z
 parent: dulybound-app-17ej
 ---
 
@@ -19,3 +19,5 @@ Node service in mcp/, Streamable HTTP, token->agent, per-agent server instances,
 - [ ] first deploy + letsencrypt for mcp-staging.dulybound.org
 - [ ] end-to-end on staging: OAuth from a script, then a hosted agent makes a deal with an npm-package agent
 - [ ] scripted buyer/seller run on every staging push
+
+- [x] staged: https://mcp-staging.dulybound.org (TLS on, healthz, protected-resource metadata, 401 with resource_metadata) 2026-12-17
