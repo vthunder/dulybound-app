@@ -260,7 +260,7 @@ pub fn pick_handle(st: &AppState, account: &Account) -> Result<String, AppError>
 }
 
 /// Test credit for a new person's first hosted agent, through `pay:fund`.
-pub const STARTER_CREDIT_CENTS: u64 = 10_00;
+pub const STARTER_CREDIT_CENTS: u64 = 100_00;
 
 /// Add the starter credit, once: when this is the account's first agent of
 /// any kind. A refusal or an unreachable paymaster is logged, not shown:

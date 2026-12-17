@@ -275,12 +275,12 @@ async fn a_new_person_gets_a_handle_from_their_address_and_starter_credit() {
     let access = trade(app, &client, &code).await["access_token"].as_str().unwrap().to_string();
     assert_eq!(new_agent(app, &access, None).await.status, StatusCode::OK);
     assert!(app.state.store.agent_by_identity("sam2+claude-code@users.dulybound.test").unwrap().unwrap().hosted());
-    assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 1000, "$10 of test credit");
+    assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 10_000, "$100 of test credit");
 
     // A second agent gets none.
     new_agent(app, &access, None).await;
     assert!(app.state.store.agent_by_identity("sam2+claude-code-2@users.dulybound.test").unwrap().is_some());
-    assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 1000);
+    assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 10_000);
 }
 
 /// A hosted agent, connected: its SDK, signed in as itself here.
