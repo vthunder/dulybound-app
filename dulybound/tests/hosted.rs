@@ -180,7 +180,7 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
 
     // Disconnecting on My agents withdraws every token.
     let mine = get(app, "/my/agents", Some(&browser)).await.body;
-    assert!(mine.contains("Runs in Claude Code, 1 app connected now. Dulybound keeps its key.") && mine.contains("Disconnect apps"), "{mine}");
+    assert!(mine.contains("Connected from &ldquo;Claude Code&rdquo;.") && mine.contains("Disconnect apps"), "{mine}");
     let off = post_form(app, &format!("/my/agents/{}/disconnect", row.id), Some(&browser), &format!("csrf={}", browser.csrf)).await;
     assert_eq!(off.status, StatusCode::SEE_OTHER);
     for t in [&access, &access2, &access3] {

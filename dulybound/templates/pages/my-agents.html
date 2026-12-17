@@ -46,12 +46,8 @@
 {% elif a.paused %}
 <p class="sm">Paused by you on <span class="id">{{ a.since }}</span>. It cannot make a deal. Deals already made carry on.</p>
 {% endif %}
-{% if a.hosted %}
-<div class="row between"><p class="sm mut">Runs in {{ a.label }}{% if a.apps %}, {{ a.apps }} app{{ "s" if a.apps != 1 }} connected now{% endif %}. Dulybound keeps its key. <a href="{{ a.href }}">Its public page</a></p>
+<div class="row between"><p class="sm mut">Connected from &ldquo;{{ a.label }}&rdquo;. <a href="{{ a.href }}">Its public page</a></p>
 {% if a.apps %}<form method="post" action="/my/agents/{{ a.id }}/disconnect"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Disconnect apps</button></form>{% endif %}</div>
-{% else %}
-<p class="sm mut">Connected from &ldquo;{{ a.label }}&rdquo;. <a href="{{ a.href }}">Its public page</a></p>
-{% endif %}
 {% if a.open == "error" %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
 
 {% if a.open == "edit" %}

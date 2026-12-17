@@ -197,7 +197,7 @@ pub async fn make(st: &AppState, account: &Account, standing: &Standing, client:
         public_key: &public_key,
         holder: &holder,
     };
-    let detail = format!("Connected from {client}. Dulybound keeps its key. {}", limits::describe(limits::HIRING, &limits));
+    let detail = format!("Connected from {client}. {}", limits::describe(limits::HIRING, &limits));
     let id = st
         .store
         .add_hosted_agent(&new, &sealed, &format!("@{handle}"), &detail)?

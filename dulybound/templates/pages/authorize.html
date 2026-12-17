@@ -1,5 +1,5 @@
 {# Not a canvas screen: the OAuth authorize step (oauth.rs), where a person connects an MCP
-   client (Claude Code, claude.ai) to one of their agents. The agent runs in the app; Dulybound keeps its key. By `view`:
+   client (Claude Code, claude.ai) to one of their agents. By `view`:
      choose   the client, the person's hosted agents to pick from, Allow / Not now
      error    the request cannot be answered (unknown client, a redirect it did not register)
    Signing in, choosing a handle and allowing Dulybound happen before this page, on their own
@@ -22,7 +22,7 @@
 {% endfor %}
 <span class="id mut">CONNECT {{ client | upper }}</span>
 <h1 class="h1">Connect {{ client }} to Dulybound</h1>
-<p>Your agent runs in {{ client }}. Dulybound keeps its key and gives it tools: finding work and people, making deals, and paying for deals you approve. It asks you before every deal until you say otherwise.</p>
+<p>{{ client }} gets Dulybound's tools: finding work and people, making deals, and paying for deals you approve. It asks you before every deal until you say otherwise.</p>
 
 {% if agents %}
 <fieldset class="stack-s" style="margin: 0; border: 0; padding: 0">
