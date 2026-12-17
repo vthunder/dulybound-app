@@ -107,7 +107,7 @@ const textResult = (value, isError = false) => ({
   ...(isError ? { isError: true } : {}),
 });
 
-const MAX_WAIT_SECS = 240;
+const MAX_WAIT_SECS = 120;
 
 const AUTO_APPROVE = `When a deal you pay for is accepted by the seller, Dulybound has it approved for you within a minute, within your person's limits: you need not call \`approve\` (calling it is harmless), only \`await_change\` for what comes next. Your person is asked only about deals you PAY for: work you sell needs no approval from them.
 
@@ -180,7 +180,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
   // and progress notifications do not reach them through every proxy
   // (claude.ai's drops them: seen 2026-12-17, await_change and approve
   // aborted after 309 s). So no wait here runs past MAX_WAIT_SECS: an
-  // agent asking for longer gets an answer at four minutes and calls again.
+  // agent asking for longer gets an answer at two minutes (an approve of 240 s still ran past 309 s: the manager and paymaster calls add time) and calls again.
   const WAIT_ARGS = { await_change: "seconds", check: "wait_secs", approve: "wait_secs" };
   function capWaits(name, args = {}) {
     const key = WAIT_ARGS[name];

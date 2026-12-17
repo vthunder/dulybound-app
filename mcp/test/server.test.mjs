@@ -109,8 +109,8 @@ test("a session picks an agent first, and each agent keeps its own state", async
     for (const n of ["agents", "use_agent", "new_agent", "propose", "list_goals"]) assert.ok(names.includes(n), n);
     assert.ok(!names.includes("connect"));
     const tools = (await sam.c.listTools()).tools;
-    assert.equal(tools.find((t) => t.name === "await_change").inputSchema.properties.seconds.maximum, 240);
-    assert.equal(tools.find((t) => t.name === "approve").inputSchema.properties.wait_secs.maximum, 240);
+    assert.equal(tools.find((t) => t.name === "await_change").inputSchema.properties.seconds.maximum, 120);
+    assert.equal(tools.find((t) => t.name === "approve").inputSchema.properties.wait_secs.maximum, 120);
     assert.match(sam.c.getInstructions(), /^Before anything else, pick which of your person's agents/);
 
     // Nothing acts until an agent is picked.
