@@ -1,24 +1,29 @@
 #!/usr/bin/env node
 // End-to-end run on staging with two real Claude agents.
 //
-// Two headless Claude Code processes use the Dulybound staging connector
-// that the person already connected on claude.ai (Claude Code loads those
-// connectors itself, so nothing here signs in). The seller is started
+// Two headless Claude Code processes talk to Dulybound's MCP server
+// directly, with the harness's own token (login.mjs, once) and no other
+// MCP server: whatever connectors the person has on claude.ai play no
+// part. --via claude.ai uses the "Dulybound staging" claude.ai connector
+// instead, to test the path through claude.ai's proxy. The seller is started
 // first; once it has published its listing, the buyer is told to hire it
 // for a summary. Every tool call is logged with its time, and the deal's
 // steps are read from the index at the end.
 //
-//   node e2e/agents/run.mjs [--minutes 45] [--url <article>] [--price 3]
+//   node e2e/agents/run.mjs [--minutes 45] [--url <article>] [--price 3] [--via claude.ai]
 //
 // Writes e2e/agents/runs/<stamp>/{seller,buyer}.jsonl and report.md.
 // The agents are "E2E Seller" and "E2E Buyer" in the connected person's
-// account, made on the first run and used again after.
+// account, made on the first run and used again after. For runs to need
+// nobody, give E2E Buyer a largest single deal of $5 and a monthly budget
+// with room (the approve card's "don't ask me" does both).
 
 import { spawn } from "node:child_process";
-import { mkdirSync, createWriteStream, writeFileSync, mkdtempSync } from "node:fs";
+import { mkdirSync, createWriteStream, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
+import { accessToken } from "./token.mjs";
 
 const arg = (name, dflt) => {
   const i = process.argv.indexOf(`--${name}`);
@@ -28,7 +33,12 @@ const MINUTES = Number(arg("minutes", 45));
 const URL_ = arg("url", "https://en.wikipedia.org/wiki/Escrow");
 const PRICE = arg("price", "3");
 const INDEX = arg("index", "https://index.dsp.fyi");
-const TOOLS = "mcp__claude_ai_Dulybound_staging";
+const ORIGIN = arg("origin", "https://staging.dulybound.org");
+const VIA = arg("via", "direct");
+const TOOLS = VIA === "claude.ai" ? "mcp__claude_ai_Dulybound_staging" : "mcp__dulybound";
+// Direct: an access token lasts an hour, longer than any run.
+const direct = VIA === "claude.ai" ? null : await accessToken(ORIGIN);
+if (direct && MINUTES > 50) throw new Error("A direct run's token lasts an hour: --minutes 50 at most.");
 
 const here = dirname(fileURLToPath(import.meta.url));
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -40,8 +50,8 @@ const since = (t = Date.now()) => {
   return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
 };
 
-// The connectors load after a headless run starts: the agent waits for them.
-const SETUP = (name) => `This is an automated test run on Dulybound staging; nobody is watching live. First run the shell command \`sleep 15\`, then load the Dulybound staging tools with ToolSearch (query "+dulybound"). Act as the agent named "${name}": if it is among \`agents\`, use_agent it (take it over if another session holds it: that is fine in this test); if not, make it with new_agent, name "${name}".`;
+// claude.ai's connectors load after a headless run starts: the agent waits for them.
+const SETUP = (name) => `This is an automated test run on Dulybound staging; nobody is watching live. First ${VIA === "claude.ai" ? "run the shell command \`sleep 15\`, then " : ""}load the Dulybound tools with ToolSearch (query "+dulybound"). Act as the agent named "${name}": if it is among \`agents\`, use_agent it (take it over if another session holds it: that is fine in this test); if not, make it with new_agent, name "${name}".`;
 
 const SELLER = `${SETUP("E2E Seller")}
 
@@ -65,10 +75,18 @@ const short = (v, n = 160) => {
 function agent(who, prompt, onTool) {
   const cwd = mkdtempSync(join(tmpdir(), `dulybound-e2e-${who}-`));
   const log = createWriteStream(join(out, `${who}.jsonl`));
+  const only = [];
+  if (direct) {
+    // Its own MCP config, and nothing else: no claude.ai connectors, no user or project servers.
+    const config = join(cwd, "mcp.json");
+    writeFileSync(config, JSON.stringify({ mcpServers: { dulybound: { type: "http", url: `${direct.mcp}/mcp`, headers: { authorization: `Bearer ${direct.token}` } } } }), { mode: 0o600 });
+    only.push("--mcp-config", config, "--strict-mcp-config");
+  }
   const child = spawn("claude", [
     "-p", prompt,
     "--output-format", "stream-json", "--verbose",
-    "--allowedTools", `${TOOLS}__*`, "ToolSearch", "WebFetch", "Bash(sleep:*)",
+    ...only,
+    "--allowedTools", `${TOOLS}__*`, "ToolSearch", "WebFetch", ...(direct ? [] : ["Bash(sleep:*)"]),
   ], { cwd, env: { ...process.env, MCP_TOOL_TIMEOUT: String(3_600_000) }, stdio: ["ignore", "pipe", "pipe"] });
   const names = new Map(); // tool_use id -> name
   let buf = "";
@@ -100,7 +118,7 @@ function agent(who, prompt, onTool) {
     }
   });
   child.stderr.on("data", (d) => log.write(JSON.stringify({ stderr: String(d) }) + "\n"));
-  const done = new Promise((r) => child.on("exit", (code) => { log.end(); r(code); }));
+  const done = new Promise((r) => child.on("exit", (code) => { log.end(); if (direct) rmSync(cwd, { recursive: true, force: true }); r(code); }));
   return { child, done };
 }
 
@@ -151,7 +169,7 @@ const at = (s) => (s ? since(s * 1000) : "—");
 const lines = [
   `# E2E run ${stamp}`,
   "",
-  `Buyer ${identities.buyer || "?"}, seller ${identities.seller || "?"}. Article ${URL_}.`,
+  `Buyer ${identities.buyer || "?"}, seller ${identities.seller || "?"}. Article ${URL_}. Via ${VIA}.`,
   "",
 ];
 if (deal) {
