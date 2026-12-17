@@ -186,38 +186,40 @@ pub async fn fund(State(st): State<Shared>, cookies: Cookies, Form(form): Form<H
     let Some(amount) = form.get("amount").and_then(|a| limits::parse_money(a)).filter(|a| *a > 0) else {
         return back("bad");
     };
-    let standing = match Standing::load(&st, session.account.id) {
-        Ok(s) => s,
-        Err(e) => return e.into_response(),
-    };
+    let by = format!("@{}", session.account.handle.as_deref().unwrap_or_default());
+    match add_test_credit(&st, session.account.id, amount, &by).await {
+        Ok(how) => back(how),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Ask the paymaster for test credit for an account, as `fund` does (and
+/// the e2e harness's hook, `test_hooks.rs`): `done`, or why not (`not_allowed`,
+/// `wait`, `most`, `refused`, `down`).
+pub(crate) async fn add_test_credit(st: &AppState, account_id: i64, amount: u64, by: &str) -> Result<&'static str, AppError> {
+    let standing = Standing::load(st, account_id)?;
     let Some(grant) = standing.money().filter(|g| g.carries(manager::PAY_FUND)) else {
-        return back("not_allowed");
+        return Ok("not_allowed");
     };
-    let presentation = match manager::paymaster_presentation(&st, grant) {
-        Ok(p) => p,
-        Err(e) => return e.into_response(),
-    };
+    let presentation = manager::paymaster_presentation(st, grant)?;
     let answer = st.paymaster.fund(&presentation, amount).await;
-    st.forget_status(session.account.id);
-    match answer {
+    st.forget_status(account_id);
+    Ok(match answer {
         Ok(_) => {
-            let by = format!("@{}", session.account.handle.as_deref().unwrap_or_default());
-            let name = crate::my_agents::paymaster_name(&st).await;
-            if let Err(e) = st.store.add_history(session.account.id, None, &format!("Added {} of test credit", limits::dollars(amount)), &format!("At {name}."), &by) {
-                return AppError::from(e).into_response();
-            }
-            back("done")
+            let name = crate::my_agents::paymaster_name(st).await;
+            st.store.add_history(account_id, None, &format!("Added {} of test credit", limits::dollars(amount)), &format!("At {name}."), by)?;
+            "done"
         }
-        Err(PayError::Refused { status: 429, .. }) => back("wait"),
+        Err(PayError::Refused { status: 429, .. }) => "wait",
         Err(PayError::Refused { error, detail, .. }) => {
             tracing::info!("the paymaster did not add test credit: {error}: {detail}");
-            back(if error.contains("max") || error.contains("ceiling") || error.contains("limit") { "most" } else { "refused" })
+            if error.contains("max") || error.contains("ceiling") || error.contains("limit") { "most" } else { "refused" }
         }
         Err(PayError::Unreachable(detail)) => {
             tracing::warn!("the paymaster could not be asked for test credit: {detail}");
-            back("down")
+            "down"
         }
-    }
+    })
 }
 
 // --------------------------------------------------------------------------

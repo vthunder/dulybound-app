@@ -50,6 +50,7 @@ pub mod routes;
 pub mod screens;
 pub mod sharing;
 pub mod store;
+pub mod test_hooks;
 pub mod verify;
 pub mod views;
 
@@ -182,6 +183,10 @@ pub fn build_router(state: Shared) -> Router {
                 }),
             ),
         };
+    }
+    // Only where config took a test hooks secret: staging or this machine.
+    if state.config.test_hooks_secret.is_some() {
+        router = router.merge(test_hooks::routes());
     }
     router
         .fallback(routes::not_found)

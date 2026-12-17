@@ -39,6 +39,7 @@ pub const PAYMASTER_IDENTITY: &str = "paymaster@pay.test";
 /// The name the fake paymaster lists itself under.
 /// What the tests' dulybound-mcp presents on the internal call.
 pub const MCP_SECRET: &str = "test-mcp-secret-0123456789abcdef0123";
+pub const TEST_HOOKS_SECRET: &str = "test-hooks-secret-0123456789abcdef0123";
 pub const MCP_ORIGIN: &str = "https://mcp.dulybound.test";
 pub const PAYMASTER_NAME: &str = "Paymaster";
 
@@ -467,6 +468,7 @@ pub fn config(dev: bool) -> Config {
         agent_keys_key: Some([7u8; 32]),
         mcp_secret: Some(MCP_SECRET.into()),
         mcp_origin: MCP_ORIGIN.into(),
+        test_hooks_secret: Some(TEST_HOOKS_SECRET.into()),
     }
 }
 

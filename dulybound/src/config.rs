@@ -66,6 +66,21 @@ pub struct Config {
     pub mcp_secret: Option<String>,
     /// Where dulybound-mcp serves the hosted agents' tools, no trailing slash.
     pub mcp_origin: String,
+    /// What the e2e harness presents to the test hooks (`test_hooks.rs`,
+    /// `DULYBOUND_TEST_HOOKS_SECRET`). Without it there are no hooks; on an
+    /// origin that is not staging, localhost or `.test` it is never taken.
+    pub test_hooks_secret: Option<String>,
+}
+
+/// The staging sites, by host.
+const STAGING_HOSTS: [&str; 2] = ["staging.dulybound.org", "dulybound-staging.dsp.fyi"];
+
+/// Whether an origin may have test hooks: staging, this machine or `.test`,
+/// never anything else.
+pub fn test_hooks_allowed(origin: &str) -> bool {
+    let host = host_of_origin(origin);
+    let host = host.split(':').next().unwrap_or_default();
+    STAGING_HOSTS.contains(&host) || host.ends_with(".test") || matches!(host, "localhost" | "127.0.0.1")
 }
 
 /// 64 hex characters as 32 bytes.
@@ -90,6 +105,7 @@ pub fn host_of_origin(origin: &str) -> String {
 impl Config {
     pub fn from_env() -> Self {
         let origin = env_or("DULYBOUND_ORIGIN", "http://localhost:7895").trim_end_matches('/').to_string();
+        let origin_for_hooks = origin.clone();
         Self {
             bind: env_or("DULYBOUND_BIND", "0.0.0.0:7895"),
             manager_identity: env_or("DULYBOUND_MANAGER", format!("manager@{}", host_of_origin(&origin))).to_lowercase(),
@@ -126,6 +142,13 @@ impl Config {
             }),
             mcp_secret: std::env::var("DULYBOUND_MCP_SECRET").ok().filter(|s| s.trim().len() >= 32),
             mcp_origin: env_or("DULYBOUND_MCP_ORIGIN", "https://mcp.dulybound.org").trim_end_matches('/').to_string(),
+            test_hooks_secret: std::env::var("DULYBOUND_TEST_HOOKS_SECRET").ok().filter(|s| s.trim().len() >= 32).filter(|_| {
+                let ok = test_hooks_allowed(&origin_for_hooks);
+                if !ok {
+                    tracing::error!("DULYBOUND_TEST_HOOKS_SECRET is set on {origin_for_hooks}: test hooks are only for staging; ignored");
+                }
+                ok
+            }),
         }
     }
 
@@ -318,6 +341,17 @@ mod tests {
             agent_keys_key: None,
             mcp_secret: None,
             mcp_origin: "https://mcp.dulybound.org".into(),
+            test_hooks_secret: None,
+        }
+    }
+
+    #[test]
+    fn test_hooks_are_only_for_staging_and_this_machine() {
+        for ok in ["https://staging.dulybound.org", "http://localhost:7895", "http://127.0.0.1:3000", "https://dulybound.test"] {
+            assert!(test_hooks_allowed(ok), "{ok}");
+        }
+        for no in ["https://app.dulybound.org", "https://dulybound.org", "https://notstaging.dulybound.org", "https://staging.dulybound.org.evil.com"] {
+            assert!(!test_hooks_allowed(no), "{no}");
         }
     }
 

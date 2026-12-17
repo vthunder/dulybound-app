@@ -54,11 +54,15 @@ fn card(subject: &str, grantor: &str, score: f64) -> Value {
 /// hiring agent Scout: budget $500.00 a month, largest single deal $200.00,
 /// agents rated 80 or higher.
 async fn scene(ceiling: &str) -> Scene {
+    scene_named(ceiling, "Scout").await
+}
+
+async fn scene_named(ceiling: &str, name: &str) -> Scene {
     let w = world().await;
     let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
     let wallet = wallet(&w.app, &browser).await;
     allow_dulybound(&w, &browser, &wallet, ceiling).await;
-    let (agent, handed) = connect(&w, &browser, "Scout").await;
+    let (agent, handed) = connect(&w, &browser, name).await;
     let identity = handed["identity"].as_str().unwrap().to_string();
     let mut canned = Canned::tests_record();
     canned.cards.push(card(GLOSSA, GLOSSA_OWNER, 92.0));
@@ -1288,4 +1292,66 @@ async fn mail_that_cannot_be_sent_does_not_fail_the_agents_call() {
     let row = &s.app().state.store.outbox().unwrap()[0];
     assert_eq!((row.attempts, row.last_error.clone()), (2, None));
     assert!(row.sent_at.is_some());
+}
+
+/// A test hook call (`test_hooks.rs`), with the secret or not.
+async fn hook(app: &App, path: &str, secret: Option<&str>, body: Value) -> Reply {
+    let mut req = axum::http::Request::builder().method("POST").uri(path).header("content-type", "application/json");
+    if let Some(secret) = secret {
+        req = req.header("authorization", format!("Bearer {secret}"));
+    }
+    send(app, req.body(axum::body::Body::from(body.to_string())).unwrap()).await
+}
+
+#[tokio::test]
+async fn the_test_hooks_approve_once_and_add_test_credit_for_e2e_agents_only() {
+    let mut s = scene_named("$1,000.00", "E2E Scout").await;
+    let agreement = s.signed("big");
+    // $250.00 against a largest single deal of $200.00: a request.
+    let id = s.commit(&agreement, "250.00").await.json()["asked"].as_i64().unwrap();
+    let me = json!({ "agent": s.identity });
+
+    // Not without the secret, nor with another.
+    assert_eq!(hook(s.app(), "/test/requests", None, me.clone()).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(hook(s.app(), "/test/requests", Some(MCP_SECRET), me.clone()).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(hook(s.app(), &format!("/test/requests/{id}/approve"), None, json!({})).await.status, StatusCode::UNAUTHORIZED);
+
+    let open = hook(s.app(), "/test/requests", Some(TEST_HOOKS_SECRET), me.clone()).await;
+    assert_eq!(open.status, StatusCode::OK, "{}", open.body);
+    assert_eq!(open.json()["requests"][0]["id"], id);
+
+    // Approve: as the person's "Allow this one", and the limits stay.
+    let ok = hook(s.app(), &format!("/test/requests/{id}/approve"), Some(TEST_HOOKS_SECRET), json!({})).await;
+    assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
+    assert_eq!(s.poll(id).await["status"], "allowed");
+    assert_eq!(s.app().paymaster.used(ADA_ID), 25_850);
+    let agent = s.app().state.store.agent(s.agent_id()).unwrap().unwrap();
+    assert_eq!(agent.limits["single_deal"], 20_000);
+    let history = s.app().state.store.history(s.account_id()).unwrap();
+    assert!(history.iter().any(|h| h.what == "Allowed a deal over the limit, once" && h.by == "e2e harness"), "{history:?}");
+    let again = hook(s.app(), &format!("/test/requests/{id}/approve"), Some(TEST_HOOKS_SECRET), json!({})).await;
+    assert_eq!(again.status, StatusCode::CONFLICT);
+    assert_eq!(hook(s.app(), "/test/requests", Some(TEST_HOOKS_SECRET), me.clone()).await.json()["requests"], json!([]));
+
+    // Test credit, as the person's Add test credit.
+    let before = s.app().paymaster.balance(ADA_ID);
+    let funded = hook(s.app(), "/test/fund", Some(TEST_HOOKS_SECRET), json!({ "agent": s.identity, "amount": "50" })).await;
+    assert_eq!(funded.status, StatusCode::OK, "{}", funded.body);
+    assert_eq!(s.app().paymaster.balance(ADA_ID), before + 5_000);
+    assert_eq!(hook(s.app(), "/test/fund", Some(TEST_HOOKS_SECRET), json!({ "agent": s.identity, "amount": "lots" })).await.status, StatusCode::BAD_REQUEST);
+
+    // Never for an agent not named "E2E …", even in the same account.
+    let (_, other) = connect(&s.w, &s.browser, "Scout").await;
+    let theirs = json!({ "agent": other["identity"], "amount": "50" });
+    assert_eq!(hook(s.app(), "/test/fund", Some(TEST_HOOKS_SECRET), theirs.clone()).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(hook(s.app(), "/test/requests", Some(TEST_HOOKS_SECRET), theirs).await.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn without_a_test_hooks_secret_there_are_no_test_hooks() {
+    let mut config = common::config(false);
+    config.test_hooks_secret = None;
+    let app = app_with_config(config, dulybound::store::Store::open_in_memory().unwrap(), Canned::tests_record());
+    let reply = hook(&app, "/test/fund", Some(TEST_HOOKS_SECRET), json!({ "agent": "x@y", "amount": "50" })).await;
+    assert_eq!(reply.status, StatusCode::NOT_FOUND);
 }

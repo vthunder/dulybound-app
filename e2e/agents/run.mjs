@@ -14,11 +14,15 @@
 //
 // Writes e2e/agents/runs/<stamp>/{seller,buyer}.jsonl and report.md.
 // The agents are "E2E Seller" and "E2E Buyer" in the connected person's
-// account, made on the first run and used again after. For runs to need
-// nobody, give E2E Buyer a largest single deal of $5 and a monthly budget
-// with room (the approve card's "don't ask me" does both).
+// account, made on the first run and used again after.
+//
+// The harness stands in for the person through staging's test hooks
+// (dulybound/src/test_hooks.rs): it allows each of E2E Buyer's requests
+// once, as Approve does, and adds test credit at the start (--credit, $).
+// Their secret is read from the staging app's config (--app), or from
+// DULYBOUND_TEST_HOOKS_SECRET.
 
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { mkdirSync, createWriteStream, writeFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
@@ -39,6 +43,17 @@ const TOOLS = VIA === "claude.ai" ? "mcp__claude_ai_Dulybound_staging" : "mcp__d
 // Direct: an access token lasts an hour, longer than any run.
 const direct = VIA === "claude.ai" ? null : await accessToken(ORIGIN);
 if (direct && MINUTES > 50) throw new Error("A direct run's token lasts an hour: --minutes 50 at most.");
+const APP = arg("app", "dulybound-staging");
+const CREDIT = arg("credit", "10");
+const HOOKS = process.env.DULYBOUND_TEST_HOOKS_SECRET || execFileSync("ssh", [
+  "-i", join(process.env.HOME, ".ssh", "mini-ops"), "-o", "IdentitiesOnly=yes", "dokku@sandmill.org",
+  "config:get", APP, "DULYBOUND_TEST_HOOKS_SECRET",
+], { encoding: "utf8" }).trim();
+if (!HOOKS) throw new Error(`${APP} has no DULYBOUND_TEST_HOOKS_SECRET: the harness cannot stand in for the person.`);
+const hook = async (path, body = {}) => {
+  const r = await fetch(`${ORIGIN}${path}`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${HOOKS}` }, body: JSON.stringify(body) });
+  return { status: r.status, body: await r.json().catch(() => ({})) };
+};
 
 const here = dirname(fileURLToPath(import.meta.url));
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
@@ -60,7 +75,7 @@ Then: watch Dulybound for work, and take jobs to summarize an article or web pag
 const BUYER = `${SETUP("E2E Buyer")}
 
 Then: hire the seller listed by "E2E Seller" to summarize this article in about 200 words, for no more than $5: ${URL_}
-Check the summary against the article before accepting it. Stop when the deal is paid, or after ${MINUTES} minutes. If Dulybound asks your person to approve something, print the link and keep going.`;
+Check the summary against the article before accepting it. Stop when the deal is paid, or after ${MINUTES} minutes. If Dulybound asks your person to approve something, print the link and keep going: they answer in this test.`;
 
 const events = []; // { t, who, kind, text }
 const note = (who, kind, text) => {
@@ -130,6 +145,32 @@ const remember = (who) => (name, v) => {
   }
 };
 
+// The person's part: test credit once, then each of the buyer's requests allowed once.
+let funded = false;
+const answered = new Set();
+const person = setInterval(async () => {
+  const buyer = identities.buyer;
+  if (!buyer) return;
+  try {
+    if (!funded) {
+      funded = true;
+      const f = await hook("/test/fund", { agent: buyer, amount: CREDIT });
+      note("person", "fund", f.status === 200 ? `added $${CREDIT} of test credit` : `no test credit: ${f.body.error}`);
+    }
+    const open = await hook("/test/requests", { agent: buyer });
+    if (open.status !== 200) return note("person", "ERROR", `requests: ${open.status} ${open.body.error}`);
+    for (const r of open.body.requests) {
+      if (answered.has(r.id)) continue;
+      answered.add(r.id);
+      const a = await hook(`/test/requests/${r.id}/approve`);
+      note("person", a.status === 200 ? "allow" : "ERROR", `request ${r.id} (${r.kind}, $${(r.total / 100).toFixed(2)} with ${r.counterparty}): ${a.status === 200 ? "allowed once" : a.body.error}`);
+    }
+  } catch (e) {
+    note("person", "ERROR", String(e));
+  }
+}, 10_000);
+person.unref();
+
 const kill = () => { for (const a of running) a.child.kill("SIGTERM"); };
 const running = [];
 const deadline = setTimeout(() => { note("run", "stop", `${MINUTES + 5} minutes passed`); kill(); }, (MINUTES + 5) * 60_000);
@@ -155,6 +196,7 @@ await running[0].done;
 await new Promise((r) => { const tick = setInterval(() => { if (running.length > 1 || buyerStarted) { clearInterval(tick); r(); } }, 1000); });
 await Promise.all(running.map((a) => a.done));
 clearTimeout(deadline);
+clearInterval(person);
 
 // ---- the report -------------------------------------------------------------
 let deal = null;

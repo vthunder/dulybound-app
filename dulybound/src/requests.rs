@@ -348,6 +348,26 @@ pub(crate) fn pct(part: u64, whole: u64) -> u64 {
 // Going ahead with an allowed request
 // --------------------------------------------------------------------------
 
+/// Approve an open request once, as the person's Approve does: the e2e
+/// harness's hook (`test_hooks.rs`). `Ok(Err(why))` when it cannot be.
+pub(crate) async fn approve_once(st: &AppState, id: i64, by: &str) -> Result<Result<(), String>, AppError> {
+    let Some(request) = st.store.request(id, st.now())? else {
+        return Ok(Err("There is no such request.".into()));
+    };
+    if request.state != REQUEST_OPEN {
+        return Ok(Err(format!("The request is {}.", request.state)));
+    }
+    let (agent, _) = load(st, &request)?;
+    let seen = Seen::of(st, &request, &agent).await?;
+    if seen.over_ceiling() {
+        return Ok(Err("This deal is over the person's monthly ceiling.".into()));
+    }
+    let sentence = format!("Allow {}\u{2019}s deal with {} for {}", agent.display, request.counterparty, limits::dollars(request.total));
+    manager::device_confirmation(request.account_id, &sentence)?;
+    go_ahead(st, &request, "once", by).await?;
+    Ok(Ok(()))
+}
+
 fn load(st: &AppState, request: &Request) -> Result<(Agent, Account), AppError> {
     let agent = st.store.agent(request.agent_id)?.ok_or_else(|| AppError::Internal("a request without its agent".into()))?;
     let account = st.store.get_account(request.account_id)?.ok_or_else(|| AppError::Internal("a request without its owner".into()))?;
