@@ -273,6 +273,20 @@ pub struct Commitment {
     pub paid_at: Option<i64>,
     /// When Dulybound saw it end with nothing to pay (not delivered, refunded).
     pub ended_at: Option<i64>,
+    /// It ended with no dispute: the adjudicator's fee was never charged.
+    pub fee_released: bool,
+}
+
+impl Commitment {
+    /// What the deal counts for: its total, less the adjudicator's fee once
+    /// it ended with no dispute.
+    pub fn counted(&self) -> u64 {
+        if self.fee_released {
+            self.total.saturating_sub(self.adjudicator_fee)
+        } else {
+            self.total
+        }
+    }
 }
 
 /// A row of the ledger about to be written.
@@ -661,6 +675,9 @@ const MIGRATIONS: &[&str] = &[
     // production): the old tables go.
     "DROP TABLE IF EXISTS oauth_codes",
     "DROP TABLE IF EXISTS oauth_tokens",
+    // The adjudicator's fee is charged only in a dispute: it counts against
+    // the budget and ceiling while a deal runs, and not once it ended with none.
+    "ALTER TABLE commitments ADD COLUMN fee_released INTEGER NOT NULL DEFAULT 0",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -767,7 +784,7 @@ fn request_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Request> {
 
 const COMMITMENT_COLUMNS: &str = "id, account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee, \
                                   adjudicator_fee, contribution, total, request_id, at, version, payment, held, \
-                                  hold_expires_at, paid_at, ended_at";
+                                  hold_expires_at, paid_at, ended_at, fee_released";
 
 fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
     Ok(Commitment {
@@ -790,6 +807,7 @@ fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
         hold_expires_at: r.get(16)?,
         paid_at: r.get(17)?,
         ended_at: r.get(18)?,
+        fee_released: r.get::<_, i64>(19)? != 0,
     })
 }
 
@@ -1589,24 +1607,26 @@ impl Store {
     pub fn paid_between(&self, account_id: i64, from: i64, until: i64) -> rusqlite::Result<u64> {
         let conn = self.conn.lock().unwrap();
         let sum: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(total), 0) FROM commitments WHERE account_id = ?1 AND version = 2 AND paid_at >= ?2 AND paid_at < ?3",
+            "SELECT COALESCE(SUM(total - CASE WHEN fee_released = 1 THEN adjudicator_fee ELSE 0 END), 0) FROM commitments
+             WHERE account_id = ?1 AND version = 2 AND paid_at >= ?2 AND paid_at < ?3",
             params![account_id, from, until],
             |r| r.get(0),
         )?;
         Ok(sum as u64)
     }
 
-    /// Note that a ledger row was paid, at `at`.
-    pub fn mark_paid(&self, id: i64, at: i64) -> rusqlite::Result<()> {
+    /// Note that a ledger row was paid, at `at`; `undisputed`: with no
+    /// dispute, so the adjudicator's fee no longer counts.
+    pub fn mark_paid(&self, id: i64, at: i64, undisputed: bool) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE commitments SET paid_at = ?2 WHERE id = ?1 AND paid_at IS NULL", params![id, at])?;
+        conn.execute("UPDATE commitments SET paid_at = ?2, fee_released = ?3 WHERE id = ?1 AND paid_at IS NULL", params![id, at, undisputed])?;
         Ok(())
     }
 
     /// Note that a ledger row ended with nothing to pay.
-    pub fn mark_ended(&self, id: i64, at: i64) -> rusqlite::Result<()> {
+    pub fn mark_ended(&self, id: i64, at: i64, undisputed: bool) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE commitments SET ended_at = ?2 WHERE id = ?1 AND ended_at IS NULL", params![id, at])?;
+        conn.execute("UPDATE commitments SET ended_at = ?2, fee_released = ?3 WHERE id = ?1 AND ended_at IS NULL", params![id, at, undisputed])?;
         Ok(())
     }
 
@@ -1723,7 +1743,8 @@ impl Store {
     pub fn committed_between(&self, agent_id: i64, from: i64, until: i64) -> rusqlite::Result<u64> {
         let conn = self.conn.lock().unwrap();
         let sum: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(total), 0) FROM commitments WHERE agent_id = ?1 AND at >= ?2 AND at < ?3",
+            "SELECT COALESCE(SUM(total - CASE WHEN fee_released = 1 THEN adjudicator_fee ELSE 0 END), 0) FROM commitments
+             WHERE agent_id = ?1 AND at >= ?2 AND at < ?3",
             params![agent_id, from, until],
             |r| r.get(0),
         )?;

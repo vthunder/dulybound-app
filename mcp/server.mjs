@@ -410,6 +410,8 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
 
   // ---- the approver --------------------------------------------------------
   const settled = new Map(); // agent id -> Set of agreement ids needing nothing more
+  // Refusals the approver tries again after: the rest are final.
+  const RETRY = new Set(["paymaster_unreachable", "record_unavailable", "rate_limited", "verification_failed", "no_ceiling", "payment_failed"]);
   const notBefore = new Map(); // agreement id -> when to try again (it is waiting on the person)
   let approving = false;
   async function approveAccepted() {
@@ -454,12 +456,18 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
     try {
       await Promise.all([server.connect(a), client.connect(b)]);
       const r = await client.callTool({ name: "approve", arguments: { id: agreement, wait_secs: 0 } }, undefined, { timeout: 120_000 });
-      let out; try { out = JSON.parse(r.content?.[0]?.text || "{}"); } catch { out = { text: r.content?.[0]?.text }; }
-      log.info?.(`[dulybound-mcp] approver: agent ${agentId} ${agreement.slice(0, 16)}: ${out.state || out.error || (r.isError ? "error" : "answered")}`);
-      if (out.state === "approved") settled.get(agentId)?.add(agreement);
-      // Waiting on the person: the request stands, and they answer on its
-      // page; a look every two minutes is enough to approve it once they do.
-      else notBefore.set(agreement, Date.now() + 120_000);
+      const text = r.content?.[0]?.text || "";
+      let out; try { out = JSON.parse(text || "{}"); } catch { out = { text }; }
+      // A refusal comes back as text: "ERROR: <code>: <detail>".
+      const code = out.error || text.match(/^ERROR: ([a-z_]+)/)?.[1];
+      log.info?.(`[dulybound-mcp] approver: agent ${agentId} ${agreement.slice(0, 16)}: ${out.state || code || (r.isError ? "error" : "answered")}`);
+      // Waiting on the person (the request stands, and they answer on its
+      // page), or a refusal that may pass: a look every two minutes is
+      // enough. Any other refusal (the offer ran out, the agent was removed,
+      // a limit of the paymaster's) is not looked at again: the agent hears
+      // it when it asks itself.
+      if (out.state === "asked" || !code || RETRY.has(code)) notBefore.set(agreement, Date.now() + 120_000);
+      else settled.get(agentId)?.add(agreement);
     } finally {
       await client.close().catch(() => {});
     }

@@ -961,12 +961,19 @@ async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQ
             let sides = Sides::of(&names, row);
             format!("{}. {}", record::line(&sides, row), record::more(&names, &services, &sides, row))
         });
-        let fees = format!(
-            "Includes the paymaster\u{2019}s fee of {} and the adjudicator\u{2019}s fee of {}{}.",
-            limits::dollars(c.paymaster_fee),
-            limits::dollars(c.adjudicator_fee),
-            if c.contribution > 0 { format!(", and a contribution of {}", limits::dollars(c.contribution)) } else { String::new() },
-        );
+        let contribution = if c.contribution > 0 { format!(", and a contribution of {}", limits::dollars(c.contribution)) } else { String::new() };
+        let fees = if c.fee_released {
+            format!(
+                "Includes the paymaster\u{2019}s fee of {}{contribution}. No dispute, so no adjudicator\u{2019}s fee.",
+                limits::dollars(c.paymaster_fee),
+            )
+        } else {
+            format!(
+                "Includes the paymaster\u{2019}s fee of {} and the adjudicator\u{2019}s fee of {}{contribution}.",
+                limits::dollars(c.paymaster_fee),
+                limits::dollars(c.adjudicator_fee),
+            )
+        };
         if c.version == 2 {
             // Paid at completion: approved, then paid when the work is done.
             let (what, at) = match (c.paid_at, c.ended_at) {
@@ -981,7 +988,7 @@ async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQ
                     "what": what,
                     "note": match &story { Some(s) => format!("{s} {fees}"), None => fees.clone() },
                     "amount": match (c.paid_at, c.ended_at) {
-                        (Some(_), _) => format!("\u{2212}{}", limits::dollars(c.total)),
+                        (Some(_), _) => format!("\u{2212}{}", limits::dollars(c.counted())),
                         (None, Some(_)) => limits::dollars(0),
                         (None, None) => format!("({})", limits::dollars(c.total)),
                     },

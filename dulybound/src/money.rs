@@ -296,12 +296,15 @@ pub async fn refresh_ledger(st: &AppState, account_id: i64) -> Result<(), IndexE
             Err(e) => return Err(e),
         };
         let state = row["state"].as_str().unwrap_or_default();
+        // The adjudicator's fee is charged only in a dispute.
+        let undisputed = !crate::record::evidence(&row).any(|e| crate::record::text(e, "kind") == "dispute")
+            && ["opened_block", "ruling_block", "ruling"].iter().all(|k| row[*k].is_null());
         let kept = if paid_state(state) {
             // The record's time of the charge when the indexer gives it.
             let at = row["paid_time"].as_i64().unwrap_or_else(|| st.now());
-            st.store.mark_paid(c.id, at)
+            st.store.mark_paid(c.id, at, undisputed)
         } else if ended_state(state) {
-            st.store.mark_ended(c.id, st.now())
+            st.store.mark_ended(c.id, st.now(), undisputed)
         } else {
             Ok(())
         };
@@ -503,9 +506,32 @@ fn bad_deal(message: impl Into<String>) -> Value {
     Refusal::new(StatusCode::BAD_REQUEST, "bad_request", "agent", message).json()
 }
 
+/// The contribution a proposal carries when the deal names none: the
+/// record's suggestion, raised to the floor its root policy enforces
+/// (`max(1 cent, 0.01%)`), as the agreements SDK's `propose` fills it in.
+/// A `check` without it counts less than the proposal will, so the person's
+/// allowance at check did not cover the approval and they were asked twice.
+async fn default_contribution(st: &AppState) -> Value {
+    let policy = Record(&*st.indexer).contribution().await.unwrap_or_else(|e| {
+        tracing::warn!("the record's contribution could not be read, so its floor is counted: {e:?}");
+        Value::Null
+    });
+    let amount = policy["suggested_amount"].as_str().and_then(browserid_core::device::parse_money_minor).unwrap_or(0).max(1);
+    let percentage = policy["suggested_percentage"].as_f64().unwrap_or(0.0).max(0.01);
+    json!({ "recipient": policy["recipient"], "fn": "max", "amount": limits::decimal(amount), "percentage": percentage })
+}
+
 /// The pre-flight answer. Every "no" here is a 200 with `ok: false`: the
 /// agent asked a question and this is the answer.
 async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) -> Result<Value, AppError> {
+    let mut filled;
+    let deal = if deal.is_object() && deal["contribution"].is_null() {
+        filled = deal.clone();
+        filled["contribution"] = default_contribution(st).await;
+        &filled
+    } else {
+        deal
+    };
     if let Some(refusal) = gate(agent) {
         return Ok(refusal.json());
     }
@@ -615,6 +641,9 @@ async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) ->
         .json());
     }
     let now = st.now();
+    // Deals that ended with no dispute stop counting the adjudicator's fee.
+    // The ceiling below reads the record anyway, and will say if it cannot.
+    let _ = refresh_ledger(st, account.id).await;
     // The person already allowed this deal: only the ceiling is asked.
     let allowed = st.store.allowed_request_for(agent.id, None, &counterparty, money.total(), now - ALLOWED_FOR_SECS)?;
     let mut over = match &allowed {
@@ -811,6 +840,7 @@ async fn approve(st: &AppState, agent: &Agent, account: &Account, req: &Value) -
     }
     let now = st.now();
     let deal = Deal { agreement, terms, money: &money, counterparty: &counterparty };
+    let _ = refresh_ledger(st, account.id).await;
     // Allowed by the person already (for this agreement, or before signing
     // for the same other side and no more than this): the agent's limits are
     // not asked again. The ceiling always is.

@@ -364,14 +364,23 @@ async fn the_ceiling_counts_deals_not_yet_paid_and_what_was_paid_this_month() {
     s.set_state(&one, "ended");
     let body = s.commit(&three, "100.00").await.json();
     assert_eq!(body["ok"], true, "{body}");
-    // Paid this month still counts: $214.00 used, so $100.00 more does not fit.
+    // Paid this month still counts, without the adjudicator's $5.00 (there
+    // was no dispute): $107.00 + $102.00 used, so $100.00 more does not fit.
     s.set_state(&two, "paid");
     let four = s.signed("four");
     let body = s.commit(&four, "100.00").await.json();
     assert_eq!(body["error"], "over_ceiling", "{body}");
-    has(&s.page("/money").await, &["<span class=\"id\">$107.00</span> promised to open deals, <span class=\"id\">$107.00</span> paid this month"]);
+    has(&s.page("/money").await, &["<span class=\"id\">$107.00</span> promised to open deals, <span class=\"id\">$102.00</span> paid this month"]);
     let ledger = s.app().state.store.commitment(s.agent_id(), &two).unwrap().unwrap();
-    assert!(ledger.paid_at.is_some());
+    assert!(ledger.paid_at.is_some() && ledger.fee_released);
+    // A deal paid after a dispute keeps its fee.
+    for row in s.canned.agreements.iter_mut().filter(|r| r["id"] == three.as_str()) {
+        row["evidence"] = json!([{ "kind": "dispute", "by": row["payer"].clone() }]);
+        row["ruling_block"] = json!(40);
+    }
+    s.set_state(&three, "paid");
+    has(&s.page("/money").await, &["<span class=\"id\">$0.00</span> promised to open deals, <span class=\"id\">$209.00</span> paid this month"]);
+    assert!(!s.app().state.store.commitment(s.agent_id(), &three).unwrap().unwrap().fee_released);
     let ended = s.app().state.store.commitment(s.agent_id(), &one).unwrap().unwrap();
     assert!(ended.ended_at.is_some() && ended.paid_at.is_none());
 }
@@ -1014,6 +1023,29 @@ async fn allowed_once_before_signing_lets_that_deal_through_and_no_other() {
     assert_ne!(reply["asked"], id);
     assert_eq!(s.app().paymaster.commits_asked(), 1);
     assert_eq!(s.app().state.store.agent(s.agent_id()).unwrap().unwrap().limits["single_deal"], 20_000);
+}
+
+/// An agent's SDK asks before signing with no contribution in the deal, and
+/// proposes with the record's. The check counts the record's too, so the
+/// person's one yes covers the approval and they are not asked twice (e2e
+/// run 3 asked for $8.50 at check and $8.52 at approval).
+#[tokio::test]
+async fn a_check_counts_the_records_contribution_so_one_yes_covers_the_deal() {
+    let mut s = scene("$1,000.00").await;
+    let asked = s
+        .check_with(&|d| {
+            d["price"]["amount"] = json!("250.00");
+            d.as_object_mut().unwrap().remove("contribution");
+        })
+        .await;
+    let id = asked["asked"].as_i64().unwrap_or_else(|| panic!("{asked}"));
+    assert_eq!(s.answer(id, "once", "").await.status, StatusCode::SEE_OTHER);
+    let agreement = s.signed("contribution");
+    let mut proposed = terms("250.00");
+    proposed["money"]["contribution"] = json!({ "recipient": "fund@example.org", "fn": "max", "amount": "0.01", "percentage": 0.5 });
+    let reply = s.call("/api/approve", json!({ "agreement": agreement, "terms": proposed })).await.json();
+    assert_eq!(reply["state"], "approved", "{reply}");
+    assert_eq!(s.app().paymaster.commits_asked(), 1);
 }
 
 #[tokio::test]

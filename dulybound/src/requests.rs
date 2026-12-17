@@ -124,6 +124,7 @@ impl Seen {
         let card = card.and_then(|c| {
             Some((c["score"].as_f64()?.round() as i64, c["counts"]["settled_ok"].as_i64().unwrap_or(0), c["counts"]["rulings_against"].as_i64().unwrap_or(0)))
         });
+        let _ = money::refresh_ledger(st, request.account_id).await;
         let (used, month_ends) = money::budget_used(st, agent, st.now())?;
         let standing = Standing::load(st, request.account_id)?;
         let ceiling = match money::ceiling_now(st, request.account_id, &standing).await {

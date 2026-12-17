@@ -228,6 +228,13 @@ impl<'a> Record<'a> {
         self.body("/v1/reputation", &[("subject", subject.to_string())]).await
     }
 
+    /// `/v1/contribution`: the record's contribution policy (`recipient`,
+    /// `suggested_amount`, `suggested_percentage`, `minimum`).
+    pub async fn contribution(&self) -> Result<Value, IndexError> {
+        let body = self.one("/v1/contribution", &[]).await?;
+        body.get("results").filter(|r| r.is_object()).cloned().ok_or_else(|| malformed("/v1/contribution"))
+    }
+
     /// `/v1/providers/<kind>`: the listings, `kind` being `paymasters` or `adjudicators`.
     pub async fn providers(&self, kind: &str) -> Result<Vec<Value>, IndexError> {
         Ok(self.page(&format!("/v1/providers/{kind}"), &[], None).await?.rows)

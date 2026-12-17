@@ -518,6 +518,9 @@ fn answer(canned: &Canned, path: &str, query: &[(&str, String)]) -> Result<Value
                         "counts": { "counted": 0, "settled_ok": 0, "ruled_mostly_for": 0, "rulings_against": 0, "late": 0, "response_misses": 0 } })
             }))
         }
+        // As index.dsp.fyi has it: 0.5% of the price, at least a cent.
+        "/v1/contribution" => Ok(envelope(json!({ "recipient": "fund@example.org", "fn": "max", "suggested_amount": "0.01", "suggested_percentage": 0.5,
+                                                    "minimum": { "fn": "max", "amount": "0.01", "percentage": 0.01 } }))),
         "/v1/providers/paymasters" => Ok(envelope(json!(canned.paymasters))),
         "/v1/providers/adjudicators" => Ok(envelope(json!(canned.adjudicators))),
         "/v1/forum" => {

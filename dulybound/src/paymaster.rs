@@ -169,6 +169,9 @@ impl AccountStatus {
     }
 }
 
+/// How long an approve may take at the paymaster.
+const APPROVE_TIMEOUT: StdDuration = StdDuration::from_secs(60);
+
 /// `POST /api/approve`: the paymaster's yes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Approved {
@@ -274,7 +277,14 @@ impl Paymaster for HttpPaymaster {
 
     fn approve<'a>(&'a self, presentation: &'a str, agreement: &'a str, terms: &'a Value) -> PayFuture<'a, Approved> {
         Box::pin(async move {
-            let body = self.post("/api/approve", json!({ "presentation": presentation, "agreement": agreement, "terms": terms })).await?;
+            // The paymaster reads the deal from the record before it answers,
+            // and that read can be slow: e2e run 3 gave up at the client's 15 s
+            // three times while the paymaster went on and approved. Approving
+            // twice is safe (the first answer stands); giving up early only
+            // sends the agent away to wait and ask again.
+            let url = format!("{}/api/approve", self.origin);
+            let ask = self.client.post(&url).timeout(APPROVE_TIMEOUT).json(&json!({ "presentation": presentation, "agreement": agreement, "terms": terms }));
+            let body = self.call(ask, &format!("POST {url}")).await?;
             match body["state"].as_str() {
                 Some("approved") => Ok(Approved { held: body["held"].as_bool().unwrap_or(false), hold_expires_at: body["hold_expires_at"].as_i64() }),
                 other => Err(PayError::Unreachable(format!("approve: answered state {other:?}"))),
