@@ -805,7 +805,11 @@ async fn approve(st: &AppState, agent: &Agent, account: &Account, req: &Value) -
             "This agent is not the paying side of that deal. An agent asks for approval only for a deal it is paying for. No money moved.",
         );
     }
-    if matches!(text("state"), "proposed" | "expired") {
+    // "proposed" is not refused here: the indexer lags the record by a few
+    // seconds, and the acceptance the agent was just told of may not be in it
+    // yet (e2e run 4 was refused, then approved 28 s later). The paymaster
+    // reads the record itself and refuses a deal not accepted there.
+    if text("state") == "expired" {
         return refused(
             StatusCode::CONFLICT,
             "no_contract",

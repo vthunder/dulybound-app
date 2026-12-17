@@ -707,9 +707,13 @@ async fn an_agent_commits_only_for_its_own_signed_deals() {
     let me = s.identity.clone();
     let paid = s.deal("paid", (GLOSSA, GLOSSA_OWNER), (&me, ADA_ID), true);
     assert_eq!(reason(&s.commit(&paid, "100.00").await), (StatusCode::FORBIDDEN, "not_your_agent".into()));
-    // Not accepted yet, and not on the record at all.
+    // Not accepted yet as the indexer has it: the indexer lags the record, so
+    // the paymaster, which reads the record itself, is asked and decides (the
+    // real one refuses no_contract; this fake approves). Not on the record at
+    // all: refused here.
     let offered = s.deal("offered", (&me, ADA_ID), (GLOSSA, GLOSSA_OWNER), false);
-    assert_eq!(reason(&s.commit(&offered, "100.00").await), (StatusCode::CONFLICT, "no_contract".into()));
+    assert_eq!(s.commit(&offered, "100.00").await.status, StatusCode::OK);
+    assert_eq!(s.app().paymaster.commits_asked(), 1);
     assert_eq!(reason(&s.commit(&agreement_id("nowhere"), "100.00").await), (StatusCode::CONFLICT, "no_contract".into()));
     // Another paymaster's deal.
     let mut row = Deal::proposed("elsewhere", 990, DAY, (&me, ADA_ID), (GLOSSA, GLOSSA_OWNER)).accepted(DAY / 2).row();
@@ -729,8 +733,8 @@ async fn an_agent_commits_only_for_its_own_signed_deals() {
     assert_eq!(reason(&s.commit(&mine, "100.00").await), (StatusCode::SERVICE_UNAVAILABLE, "record_unavailable".into()));
     s.app().indexer.set_down(false);
 
-    // Through all of it, the paymaster was never asked and nothing was kept.
-    assert_eq!(s.app().paymaster.commits_asked(), 0);
+    // Through all the rest, the paymaster was never asked and nothing was kept.
+    assert_eq!(s.app().paymaster.commits_asked(), 1);
     assert!(s.app().state.store.commitment(s.agent_id(), &mine).unwrap().is_none());
 
     // A second person's agent cannot commit Ada's deal either.
@@ -745,7 +749,7 @@ async fn an_agent_commits_only_for_its_own_signed_deals() {
     let reply = s.call_as(&runner.assertion_for(ORIGIN).await.unwrap(), "/api/approve", body).await;
     assert_eq!(reason(&reply), (StatusCode::FORBIDDEN, "not_your_agent".into()));
     assert!(reply.json()["detail"].as_str().unwrap().contains("No money moved"));
-    assert_eq!(s.app().paymaster.commits_asked(), 0);
+    assert_eq!(s.app().paymaster.commits_asked(), 1);
 }
 
 #[tokio::test]
