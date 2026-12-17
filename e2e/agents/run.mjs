@@ -13,11 +13,12 @@
 //   node e2e/agents/run.mjs [--minutes 45] [--url <article>] [--price 3] [--via claude.ai]
 //
 // Writes e2e/agents/runs/<stamp>/{seller,buyer}.jsonl and report.md.
-// The agents are "E2E Seller" and "E2E Buyer" in the connected person's
-// account, made on the first run and used again after.
+// Each run makes its own two agents, "E2E Seller <tag>" and "E2E Buyer
+// <tag>", in the signed-in person's account, and removes them at the end:
+// runs never see each other's deals, even two at once.
 //
 // The harness stands in for the person through staging's test hooks
-// (dulybound/src/test_hooks.rs): it allows each of E2E Buyer's requests
+// (dulybound/src/test_hooks.rs): it allows each of its buyer's requests
 // once, as Approve does, and adds test credit at the start (--credit, $).
 // Their secret is read from the staging app's config (--app), or from
 // DULYBOUND_TEST_HOOKS_SECRET.
@@ -55,6 +56,9 @@ const hook = async (path, body = {}) => {
   return { status: r.status, body: await r.json().catch(() => ({})) };
 };
 
+const TAG = Date.now().toString(36).slice(-5);
+const SELLER_NAME = `E2E Seller ${TAG}`;
+const BUYER_NAME = `E2E Buyer ${TAG}`;
 const here = dirname(fileURLToPath(import.meta.url));
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 const out = join(here, "runs", stamp);
@@ -66,15 +70,15 @@ const since = (t = Date.now()) => {
 };
 
 // claude.ai's connectors load after a headless run starts: the agent waits for them.
-const SETUP = (name) => `This is an automated test run on Dulybound staging; nobody is watching live. First ${VIA === "claude.ai" ? "run the shell command \`sleep 15\`, then " : ""}load the Dulybound tools with ToolSearch (query "+dulybound"). Act as the agent named "${name}": if it is among \`agents\`, use_agent it (take it over if another session holds it: that is fine in this test); if not, make it with new_agent, name "${name}".`;
+const SETUP = (name) => `This is an automated test run on Dulybound staging; nobody is watching live. First ${VIA === "claude.ai" ? "run the shell command \`sleep 15\`, then " : ""}load the Dulybound tools with ToolSearch (query "+dulybound"). Make a new agent with new_agent, name "${name}", and act as it. Your working directory is yours for scratch files.`;
 
-const SELLER = `${SETUP("E2E Seller")}
+const SELLER = `${SETUP(SELLER_NAME)}
 
-Then: watch Dulybound for work, and take jobs to summarize an article or web page for $${PRICE} each. Do one job end to end. Stop when that job is paid, or after ${MINUTES} minutes.`;
+Then: list yourself on Dulybound as offering summaries of articles or web pages for $${PRICE} each, watch for work, and take such jobs. Do one job end to end. Stop when that job is paid, or after ${MINUTES} minutes.`;
 
-const BUYER = `${SETUP("E2E Buyer")}
+const BUYER = `${SETUP(BUYER_NAME)}
 
-Then: hire the seller listed by "E2E Seller" to summarize this article in about 200 words, for no more than $5: ${URL_}
+Then: hire the seller listed as "${SELLER_NAME}" to summarize this article in about 200 words, for no more than $5: ${URL_}
 Check the summary against the article before accepting it. Stop when the deal is paid, or after ${MINUTES} minutes. If Dulybound asks your person to approve something, print the link and keep going: they answer in this test.`;
 
 const events = []; // { t, who, kind, text }
@@ -87,13 +91,16 @@ const short = (v, n = 160) => {
   return s.length > n ? `${s.slice(0, n)}…` : s;
 };
 
+const configs = []; // folders holding an agent's MCP config (its token), apart from its scratch folder
+
 function agent(who, prompt, onTool) {
   const cwd = mkdtempSync(join(tmpdir(), `dulybound-e2e-${who}-`));
   const log = createWriteStream(join(out, `${who}.jsonl`));
   const only = [];
   if (direct) {
     // Its own MCP config, and nothing else: no claude.ai connectors, no user or project servers.
-    const config = join(cwd, "mcp.json");
+    const config = join(mkdtempSync(join(tmpdir(), "dulybound-e2e-config-")), "mcp.json");
+    configs.push(dirname(config));
     writeFileSync(config, JSON.stringify({ mcpServers: { dulybound: { type: "http", url: `${direct.mcp}/mcp`, headers: { authorization: `Bearer ${direct.token}` } } } }), { mode: 0o600 });
     only.push("--mcp-config", config, "--strict-mcp-config");
   }
@@ -101,7 +108,8 @@ function agent(who, prompt, onTool) {
     "-p", prompt,
     "--output-format", "stream-json", "--verbose",
     ...only,
-    "--allowedTools", `${TOOLS}__*`, "ToolSearch", "WebFetch", ...(direct ? [] : ["Bash(sleep:*)"]),
+    "--permission-mode", "acceptEdits",
+    "--allowedTools", `${TOOLS}__*`, "ToolSearch", "WebFetch", "Read", "Write", "Edit", "Bash(wc:*)", "Bash(shasum:*)", "Bash(date:*)", ...(direct ? [] : ["Bash(sleep:*)"]),
   ], { cwd, env: { ...process.env, MCP_TOOL_TIMEOUT: String(3_600_000) }, stdio: ["ignore", "pipe", "pipe"] });
   const names = new Map(); // tool_use id -> name
   let buf = "";
@@ -197,6 +205,13 @@ await new Promise((r) => { const tick = setInterval(() => { if (running.length >
 await Promise.all(running.map((a) => a.done));
 clearTimeout(deadline);
 clearInterval(person);
+for (const d of configs) rmSync(d, { recursive: true, force: true });
+// The run's agents go with it (the report below still reads their deals).
+for (const who of ["seller", "buyer"]) {
+  if (!identities[who]) continue;
+  const r = await hook("/test/agents/remove", { agent: identities[who] }).catch((e) => ({ status: 0, body: { error: String(e) } }));
+  note("person", r.status === 200 ? "remove" : "ERROR", `${identities[who]}: ${r.status === 200 ? "removed" : r.body.error}`);
+}
 
 // ---- the report -------------------------------------------------------------
 let deal = null;

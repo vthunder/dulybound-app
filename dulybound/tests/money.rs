@@ -1344,7 +1344,15 @@ async fn the_test_hooks_approve_once_and_add_test_credit_for_e2e_agents_only() {
     let (_, other) = connect(&s.w, &s.browser, "Scout").await;
     let theirs = json!({ "agent": other["identity"], "amount": "50" });
     assert_eq!(hook(s.app(), "/test/fund", Some(TEST_HOOKS_SECRET), theirs.clone()).await.status, StatusCode::FORBIDDEN);
-    assert_eq!(hook(s.app(), "/test/requests", Some(TEST_HOOKS_SECRET), theirs).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(hook(s.app(), "/test/requests", Some(TEST_HOOKS_SECRET), theirs.clone()).await.status, StatusCode::FORBIDDEN);
+    assert_eq!(hook(s.app(), "/test/agents/remove", Some(TEST_HOOKS_SECRET), theirs).await.status, StatusCode::FORBIDDEN);
+
+    // At the end of its run, the test agent is removed, as Remove does.
+    let gone = hook(s.app(), "/test/agents/remove", Some(TEST_HOOKS_SECRET), me.clone()).await;
+    assert_eq!(gone.status, StatusCode::OK, "{}", gone.body);
+    assert_eq!(s.app().state.store.agent(s.agent_id()).unwrap().unwrap().state, "removed");
+    let history = s.app().state.store.history(s.account_id()).unwrap();
+    assert!(history.iter().any(|h| h.what == "Removed" && h.by == "e2e harness"), "{history:?}");
 }
 
 #[tokio::test]

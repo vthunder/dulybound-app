@@ -351,23 +351,30 @@ async fn cut_off(st: &AppState, session: &Session, agent: &Agent) -> Response {
 /// Remove an agent from the list. One still connected is retired at the
 /// registry first, so nothing is left there that could act.
 async fn remove(st: &AppState, session: &Session, agent: &Agent) -> Response {
-    if agent.state == AGENT_CONNECTED {
-        if let Err(detail) = manager::retire(st, &owner(st, session), agent).await {
-            tracing::warn!(agent = %agent.identity, "retiring failed: {detail}");
+    match remove_agent(st, &owner(st, session), agent, &by(session)).await {
+        Ok(true) => redirect(MY_AGENTS),
+        Ok(false) => {
             let open = Open { agent_id: Some(agent.id), what: "error", error: REGISTRY_DOWN, ..Open::default() };
-            return page(st, session, open, StatusCode::BAD_GATEWAY).await;
+            page(st, session, open, StatusCode::BAD_GATEWAY).await
         }
-    }
-    let done = (|| -> Result<(), AppError> {
-        if st.store.set_agent_state(agent.id, AGENT_REMOVED)? {
-            st.store.add_history(session.account.id, Some(agent.id), "Removed", "", &by(session))?;
-        }
-        Ok(())
-    })();
-    match done {
-        Ok(()) => redirect(MY_AGENTS),
         Err(e) => e.into_response(),
     }
+}
+
+/// Retire an agent at the registry if it is still connected, then mark it
+/// removed (`owner`: the person's identity). `false` when the registry could
+/// not be reached: nothing changed. Also the e2e harness's hook (`test_hooks.rs`).
+pub(crate) async fn remove_agent(st: &AppState, owner: &str, agent: &Agent, by: &str) -> Result<bool, AppError> {
+    if agent.state == AGENT_CONNECTED {
+        if let Err(detail) = manager::retire(st, owner, agent).await {
+            tracing::warn!(agent = %agent.identity, "retiring failed: {detail}");
+            return Ok(false);
+        }
+    }
+    if st.store.set_agent_state(agent.id, AGENT_REMOVED)? {
+        st.store.add_history(agent.account_id, Some(agent.id), "Removed", "", by)?;
+    }
+    Ok(true)
 }
 
 fn owner(st: &AppState, session: &Session) -> String {

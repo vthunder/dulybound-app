@@ -12,6 +12,7 @@
 //!   POST /test/requests          { agent }            -> { requests: [{ id, kind, total, counterparty }] }
 //!   POST /test/requests/:id/approve                   -> { ok: true } | 409 { error }
 //!   POST /test/fund              { agent, amount }    -> { ok: true } | 409 { error }
+//!   POST /test/agents/remove     { agent }            -> { ok: true } | 502 { error }
 //!
 //! `agent` is the agent's identity (`handle+name@<handle domain>`); `amount`
 //! as people type it (`"50"`, `"$12.50"`).
@@ -38,6 +39,7 @@ pub fn routes() -> Router<Shared> {
         .route("/test/requests", post(open_requests))
         .route("/test/requests/:id/approve", post(approve))
         .route("/test/fund", post(fund))
+        .route("/test/agents/remove", post(remove))
 }
 
 fn refuse(status: StatusCode, why: &str) -> Response {
@@ -117,6 +119,27 @@ async fn fund(State(st): State<Shared>, headers: HeaderMap, Json(body): Json<Val
     match crate::pay_pages::add_test_credit(&st, agent.account_id, amount, BY).await {
         Ok("done") => Json(json!({ "ok": true })).into_response(),
         Ok(why) => refuse(StatusCode::CONFLICT, why),
+        Err(e) => e.into_response(),
+    }
+}
+
+/// Remove a test agent at the end of its run, as the person's Remove does.
+async fn remove(State(st): State<Shared>, headers: HeaderMap, Json(body): Json<Value>) -> Response {
+    if !secret_ok(&st, &headers) {
+        return refuse(StatusCode::UNAUTHORIZED, "The test hooks secret is needed.");
+    }
+    let agent = match test_agent(&st, body["agent"].as_str()) {
+        Ok(a) => a,
+        Err(r) => return r,
+    };
+    let owner = match st.store.get_account(agent.account_id) {
+        Ok(Some(account)) => format!("{}@{}", account.handle.as_deref().unwrap_or_default(), st.config.handle_domain),
+        Ok(None) => return refuse(StatusCode::NOT_FOUND, "The agent has no owner."),
+        Err(e) => return AppError::from(e).into_response(),
+    };
+    match crate::my_agents::remove_agent(&st, &owner, &agent, BY).await {
+        Ok(true) => Json(json!({ "ok": true })).into_response(),
+        Ok(false) => refuse(StatusCode::BAD_GATEWAY, "The registry could not be reached: nothing changed."),
         Err(e) => e.into_response(),
     }
 }
