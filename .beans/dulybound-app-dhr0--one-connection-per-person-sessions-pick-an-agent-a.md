@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-17T12:23:36Z
-updated_at: 2026-12-17T12:30:16Z
+updated_at: 2026-12-17T12:42:36Z
 parent: dulybound-app-17ej
 ---
 
@@ -17,4 +17,5 @@ Dan 2026-12-17: a Claude Code folder silently used the claude.ai agent (Claude C
 - [x] dulybound-mcp: a session starts with no agent; tools agents / use_agent / new_agent; deal tools refuse until one is picked
 - [x] leases: one session per agent, renewed by each call, lapse after 15 min idle or when the session closes; take_over
 - [x] log how sessions open (client name, session id) to learn claude.ai's session pattern
-- [ ] stage and check
+- [x] staged 2026-12-17 (d829e20), $100 starter credit included
+- [ ] Dan connects claude.ai and Claude Code again and picks agents
