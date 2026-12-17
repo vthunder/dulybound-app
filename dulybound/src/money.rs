@@ -336,16 +336,23 @@ pub fn budget_used(st: &AppState, agent: &Agent, now: i64) -> Result<(u64, i64),
     Ok((st.store.committed_between(agent.id, from, until)?, until))
 }
 
+/// How long an offer that passed `check` holds its total against the
+/// agent's budget, if it is not approved sooner: a little past the
+/// six hours a proposal is open for by default.
+pub const RESERVE_SECS: i64 = 7 * 3600;
+
 /// Which of a hiring agent's own limits a deal is over: `over_limit` (the
 /// price against its largest single deal) and `over_budget` (everything the
-/// deal may cost against what is left of the month's budget).
-pub fn over_own_limits(st: &AppState, agent: &Agent, money: &Money, now: i64) -> Result<Vec<&'static str>, AppError> {
+/// deal may cost against what is left of the month's budget, after what
+/// its other open offers hold).
+pub fn over_own_limits(st: &AppState, agent: &Agent, money: &Money, counterparty: &str, now: i64) -> Result<Vec<&'static str>, AppError> {
     let mut over = Vec::new();
     if money.price > limits::get(&agent.limits, "single_deal") {
         over.push(OVER_LIMIT);
     }
     let (used, _) = budget_used(st, agent, now)?;
-    if used + money.total() > limits::get(&agent.limits, "budget") {
+    let held = st.store.reserved(agent.id, now, Some((counterparty, money.total())))?;
+    if used + held + money.total() > limits::get(&agent.limits, "budget") {
         over.push(OVER_BUDGET);
     }
     Ok(over)
@@ -612,7 +619,7 @@ async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) ->
     let allowed = st.store.allowed_request_for(agent.id, None, &counterparty, money.total(), now - ALLOWED_FOR_SECS)?;
     let mut over = match &allowed {
         Some(_) => Vec::new(),
-        None => over_own_limits(st, agent, &money, now)?,
+        None => over_own_limits(st, agent, &money, &counterparty, now)?,
     };
     match ceiling_now(st, account.id, &standing).await {
         Ok(Some(c)) if money.total() > c.left() => over.insert(0, OVER_CEILING),
@@ -624,6 +631,8 @@ async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) ->
         }
     }
     let Some(kind) = over.first().copied() else {
+        // The offer fits: it holds its total against the budget from now.
+        st.store.reserve(agent.id, &counterparty, money.total(), &title, now, now + RESERVE_SECS)?;
         return Ok(ok(allowed.map(|a| ("allowed_by", json!(a.id)))));
     };
     let request = match st.store.open_request_for(agent.id, None, &counterparty, money.total(), now)? {
@@ -808,7 +817,7 @@ async fn approve(st: &AppState, agent: &Agent, account: &Account, req: &Value) -
     let allowed = st.store.allowed_request_for(agent.id, Some(agreement), &counterparty, money.total(), now - ALLOWED_FOR_SECS)?;
     let mut over = match &allowed {
         Some(_) => Vec::new(),
-        None => over_own_limits(st, agent, &money, now)?,
+        None => over_own_limits(st, agent, &money, &counterparty, now)?,
     };
     match ceiling_now(st, account.id, &standing).await {
         Ok(Some(c)) if money.total() > c.left() => over.insert(0, OVER_CEILING),
@@ -900,6 +909,7 @@ pub async fn pay(st: &AppState, account: &Account, agent: &Agent, deal: &Deal<'_
                 held,
                 hold_expires_at,
             })?;
+            st.store.release_reservation(agent.id, deal.counterparty, deal.money.total())?;
             let outcome = Outcome::Approved { repeat: false, held, hold_expires_at };
             if let Some(request) = request {
                 st.store.set_request_result(request.id, &outcome.json(st), Some(now))?;

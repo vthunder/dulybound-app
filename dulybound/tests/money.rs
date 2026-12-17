@@ -1149,6 +1149,29 @@ async fn over_the_ceiling_and_the_agents_limit_takes_both_answers() {
 // --------------------------------------------------------------------------
 
 #[tokio::test]
+async fn open_offers_hold_their_total_against_the_budget_until_approved_or_lapsed() {
+    let mut s = scene("$5,000.00").await;
+    // A budget of $500.00; each deal costs its price plus $7.90.
+    assert_eq!(s.check("150.00").await["ok"], true);
+    assert_eq!(s.check("180.00").await["ok"], true);
+    // $157.90 and $187.90 are held: a third offer of $167.90 does not fit.
+    assert_eq!(s.check("160.00").await["error"], "over_budget");
+    // Approval takes over from the hold, and a deal is not counted against itself.
+    for (tag, price) in [("a", "150.00"), ("b", "180.00")] {
+        let agreement = s.signed(tag);
+        assert_eq!(s.commit(&agreement, price).await.json()["ok"], true, "{tag}");
+    }
+    // $345.80 used: $147.90 fits, and is held; a further $137.90 does not.
+    assert_eq!(s.check("140.00").await["ok"], true);
+    assert_eq!(s.check("140.00").await["ok"], true, "the same offer checked again holds once");
+    assert_eq!(s.check("130.00").await["error"], "over_budget");
+    // An offer never approved lets go of its hold.
+    let later = s.app().state.now() + dulybound::money::RESERVE_SECS + 1;
+    s.app().set_time(later);
+    assert_eq!(s.check("130.00").await["ok"], true);
+}
+
+#[tokio::test]
 async fn the_budget_counts_a_calendar_month_and_starts_again() {
     let mut s = scene("$5,000.00").await;
     // The 10th of next month, and later the 10th of the month after.

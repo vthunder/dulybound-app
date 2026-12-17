@@ -570,6 +570,20 @@ const SCHEMA: &str = r#"
         UNIQUE (agent_id, agreement_id)
     );
     CREATE INDEX IF NOT EXISTS idx_commitments_agent ON commitments(agent_id, at);
+    -- What a buying agent has offered and not yet had approved: a deal that
+    -- passed `check` holds its total against the agent's monthly budget until
+    -- it is approved (the commitment takes over) or the offer runs out. So
+    -- open offers never add up to more than the budget.
+    CREATE TABLE IF NOT EXISTS reservations (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        agent_id      INTEGER NOT NULL REFERENCES agents(id),
+        counterparty  TEXT NOT NULL,
+        total         INTEGER NOT NULL,
+        title         TEXT NOT NULL,
+        created_at    INTEGER NOT NULL,
+        expires_at    INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_reservations_agent ON reservations(agent_id, expires_at);
     -- Mail waiting to go out, and what went. A row is sent by the background
     -- task (`mail.rs`); one that fails is tried again later. `to_address` is
     -- the person's private sign-in address.
@@ -1658,6 +1672,54 @@ impl Store {
     }
 
     /// What an agent committed from `from` up to (not including) `until`, in cents.
+    /// Hold `total` for an offer `agent_id` is about to make. The same offer
+    /// checked again (same other side, total and title) keeps one hold, renewed.
+    pub fn reserve(&self, agent_id: i64, counterparty: &str, total: u64, title: &str, now: i64, expires_at: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let renewed = conn.execute(
+            "UPDATE reservations SET expires_at = ?5 WHERE agent_id = ?1 AND counterparty = ?2 AND total = ?3 AND title = ?4 AND expires_at > ?6",
+            params![agent_id, counterparty, total as i64, title, expires_at, now],
+        )?;
+        if renewed == 0 {
+            conn.execute(
+                "INSERT INTO reservations (agent_id, counterparty, total, title, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![agent_id, counterparty, total as i64, title, now, expires_at],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// What `agent_id`'s open offers hold, leaving out one offer to
+    /// `except` (the other side and total of the deal being weighed: its own
+    /// hold is not counted against it).
+    pub fn reserved(&self, agent_id: i64, now: i64, except: Option<(&str, u64)>) -> rusqlite::Result<u64> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT counterparty, total FROM reservations WHERE agent_id = ?1 AND expires_at > ?2 ORDER BY id")?;
+        let rows = stmt.query_map(params![agent_id, now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?;
+        let mut skip = except;
+        let mut sum = 0;
+        for row in rows {
+            let (cp, total) = row?;
+            if skip.is_some_and(|(c, t)| c.eq_ignore_ascii_case(&cp) && t == total) {
+                skip = None;
+                continue;
+            }
+            sum += total;
+        }
+        Ok(sum)
+    }
+
+    /// The offer to `counterparty` for `total` was approved: its hold goes
+    /// (the oldest such, if there are several).
+    pub fn release_reservation(&self, agent_id: i64, counterparty: &str, total: u64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM reservations WHERE id = (SELECT id FROM reservations WHERE agent_id = ?1 AND lower(counterparty) = lower(?2) AND total = ?3 ORDER BY id LIMIT 1)",
+            params![agent_id, counterparty, total as i64],
+        )?;
+        Ok(())
+    }
+
     pub fn committed_between(&self, agent_id: i64, from: i64, until: i64) -> rusqlite::Result<u64> {
         let conn = self.conn.lock().unwrap();
         let sum: i64 = conn.query_row(
