@@ -16,7 +16,28 @@
 {% block content %}
 <main class="wrap narrow" style="gap: 24px">
 
-{% if r.view == "open" %}
+{% if r.view == "open" and r.hosted and r.mode == "limit" %}
+{# The approve card: a hosted agent asks before every deal until its person ticks the box. #}
+<form class="card raise stack" method="post" action="/requests/{{ r.id }}/approve">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<span class="id mut">{{ r.agent | upper }} ASKS · {{ r.when }}</span>
+<h1 class="h1">Approve hiring {{ r.other.name }} for {{ r.total }}</h1>
+{% if r.job %}<p>{{ r.job }}</p>{% endif %}
+{% if r.error %}<p class="callout sm" role="alert">{{ r.error }}</p>{% endif %}
+<div>
+<div class="li row between"><span class="lbl">Who does it</span><span><a href="{{ r.other.href }}">{{ r.other.name }}</a>{% if r.card %} <span class="sm mut">rated {{ r.card.rating }}, {{ r.card.settled }} deals done</span>{% else %} <span class="sm mut">no deals yet</span>{% endif %}</span></div>
+<div class="li row between"><span class="lbl">Price</span><span><span class="id">{{ r.price }}</span> and a <span class="id">{{ r.paymaster_fee }}</span> fee</span></div>
+{% if r.due %}<div class="li row between"><span class="lbl">Delivered</span><span>{{ r.due }}</span></div>{% endif %}
+{% if r.review %}<div class="li row between" style="padding-bottom: 0"><span class="lbl">Time to check it</span><span>{{ r.review }}</span></div>{% endif %}
+</div>
+<p class="b">You pay only when it&rsquo;s delivered.</p>
+<button class="btn btn-p btn-w" type="submit">Approve {{ r.total }}</button>
+<label class="row sm" style="align-items: flex-start; gap: 8px"><input type="checkbox" name="dont_ask" value="1"> <span>Don&rsquo;t ask me for deals under <input class="in in-s" name="under" value="{{ r.under_plain }}" aria-label="Deals under" style="width: 5em">, max <input class="in in-s" name="monthly" value="{{ r.monthly_plain }}" aria-label="Most per month" style="width: 5em"> per month.</span></label>
+<button class="btn btn-w" type="submit" formaction="/requests/{{ r.id }}/decline">Decline</button>
+<p class="sm mut">{{ r.agent }} waits until <span class="id">{{ r.until }}</span>. Nothing is spent unless you approve.</p>
+</form>
+
+{% elif r.view == "open" %}
 <section class="card raise stack">
 <div class="row between"><span class="id mut">REQUEST · {{ r.when }}</span><span class="stamp">Needs your answer</span></div>
 <h1 class="h1">{{ r.title }}</h1>
@@ -137,6 +158,14 @@
 {% endif %}
 <p class="id mut">REQUEST · {{ r.when }} · ANSWERED {{ r.answered }}</p>
 </section>
+{% if r.hosted %}
+<section class="plain stack-s" id="timeline" data-src="/requests/{{ r.id }}/timeline">
+<div class="row between"><h2 class="h2">The deal</h2><a class="sm" id="deal-link" href="" hidden>See the deal</a></div>
+<p class="sm mut" id="waiting">{{ r.agent }} is making the deal with {{ r.other.name }}. This page follows it as it happens; you can close it.</p>
+<ol class="stack-s" id="steps" style="padding-left: 18px"></ol>
+</section>
+<script src="/static/request.js" defer></script>
+{% endif %}
 
 {% elif r.view == "declined" %}
 <section class="card stack-s">

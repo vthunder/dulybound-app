@@ -112,6 +112,8 @@ pub fn build_router(state: Shared) -> Router {
         .route("/settings/sharing", post(sharing::save_setting))
         // The person's answer to a request; their ceiling and test credit.
         .route("/requests/:id/:answer", post(requests::answer))
+        .route("/requests/:id/timeline", get(requests::timeline))
+        .route("/r/:id", get(requests::short_link))
         .route("/money/ceiling", post(pay_pages::set_ceiling))
         .route("/money/fund", post(pay_pages::fund))
         // What a person allows Dulybound: the lead-in, and the trip to the wallet.

@@ -1688,6 +1688,28 @@ impl Store {
         Ok(conn.last_insert_rowid())
     }
 
+    /// Put a mail in the outbox to go at `send_at`, not before.
+    pub fn enqueue_mail_at(&self, account_id: i64, request_id: Option<i64>, to: &str, subject: &str, text: &str, html: &str, now: i64, send_at: i64) -> rusqlite::Result<i64> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO outbox (account_id, request_id, to_address, subject, text, html, created_at, next_try_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![account_id, request_id, to, subject, text, html, now, send_at],
+        )?;
+        Ok(conn.last_insert_rowid())
+    }
+
+    /// The person saw the request before its mail went: the mail is not
+    /// sent (it is marked so, and kept).
+    pub fn cancel_waiting_mail(&self, request_id: i64, now: i64) -> rusqlite::Result<usize> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE outbox SET sent_at = ?2, last_error = 'not sent: the request was seen first'
+             WHERE request_id = ?1 AND sent_at IS NULL AND attempts = 0 AND next_try_at > ?2",
+            params![request_id, now],
+        )
+    }
+
     /// Mail not yet sent whose turn has come, oldest first.
     pub fn due_mail(&self, now: i64, limit: u32) -> rusqlite::Result<Vec<OutboxRow>> {
         self.outbox_where("sent_at IS NULL AND next_try_at <= ?1 ORDER BY id LIMIT ?2", params![now, limit])

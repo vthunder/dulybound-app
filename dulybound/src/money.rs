@@ -116,6 +116,8 @@ pub fn asked_json(st: &AppState, id: i64, kind: &str, expires_at: i64) -> Value 
     json!({
         "ok": false, "asked": id, "error": kind, "detail": asked_message(kind),
         "poll": poll_url(st), "interval": requests::POLL_INTERVAL_SECS, "expires_at": expires_at,
+        // Where the person answers: show it to them.
+        "link": format!("{}/r/{id}", st.config.origin),
     })
 }
 

@@ -40,6 +40,8 @@ use crate::store::{Account, Agent, NewRequest, Request, Session, REQUEST_ALLOWED
 
 /// A request waits a day for its answer.
 pub const TTL_SECS: i64 = 24 * 60 * 60;
+/// A hosted agent's request is mailed only if not seen within this.
+pub const MAIL_AFTER_SECS: i64 = 10 * 60;
 /// How often an agent should ask what became of its request, in seconds.
 pub const POLL_INTERVAL_SECS: i64 = 5;
 const POLLS_PER_MINUTE: u32 = 120;
@@ -80,7 +82,10 @@ pub async fn open(st: &AppState, account: &Account, agent: &Agent, counterparty:
     let request = st.store.request(id, now)?.ok_or_else(|| AppError::Internal("a request that was not kept".into()))?;
     let seen = Seen::of(st, &request, agent).await?;
     let mail = seen.mail(st, &account.address);
-    st.store.enqueue_mail(account.id, Some(id), &mail.to, &mail.subject, &mail.text, &mail.html, now)?;
+    // A hosted agent shows its person the link itself; the mail goes only
+    // if the request is not seen within MAIL_AFTER_SECS.
+    let send_at = if agent.hosted() { now + MAIL_AFTER_SECS } else { now };
+    st.store.enqueue_mail_at(account.id, Some(id), &mail.to, &mail.subject, &mail.text, &mail.html, now, send_at)?;
     st.mail_wake.notify_one();
     Ok(request)
 }
@@ -280,7 +285,7 @@ impl Seen {
             })
         });
         let left = self.budget.saturating_sub(self.used);
-        json!({
+        let mut v = json!({
             "id": r.id, "view": r.state, "mode": mode, "kind": r.kind, "origin": r.origin,
             "also_own": over_ceiling && own, "raising": r.raising,
             "when": record::full(Some(r.created_at)), "until": when(r.expires_at),
@@ -303,8 +308,25 @@ impl Seen {
             "answer": r.answer.clone().unwrap_or_default(),
             "committed": committed,
             "not_committed": r.result.as_ref().filter(|x| x["ok"] != true).and_then(|x| x["detail"].as_str()).unwrap_or_default(),
-        })
+        });
+        // The approve card of a hosted agent (the first deal is the setup).
+        let monthly = DONT_ASK_MONTHLY.max(self.used + total);
+        v["hosted"] = json!(self.agent.hosted());
+        v["review"] = json!(m.schedule.map(|s| record::span(s.review_secs)).unwrap_or_default());
+        v["under_plain"] = json!(limits::decimal(round_up_5(total)));
+        v["monthly_plain"] = json!(limits::decimal(monthly));
+        v
     }
+}
+
+/// "Don't ask me for deals under $5, max $20 per month": the monthly figure
+/// the checkbox starts at.
+pub const DONT_ASK_MONTHLY: u64 = 20_00;
+
+/// Up to the next whole $5 (a deal of $3.50 → $5.00; $5.00 → $10.00, so the
+/// deal itself fits under it).
+pub fn round_up_5(cents: u64) -> u64 {
+    (cents / 500 + 1) * 500
 }
 
 /// A whole percentage of `whole`, at most 100.
@@ -436,7 +458,15 @@ pub async fn request_page(State(st): State<Shared>, cookies: Cookies, Path(id): 
             Err(e) => return AppError::from(e).into_response(),
         };
     }
+    if let Err(e) = st.store.cancel_waiting_mail(id, st.now()) {
+        return AppError::from(e).into_response();
+    }
     page(&st, &session, &request, "", None, StatusCode::OK).await
+}
+
+/// `/r/:id`: the short link an agent shows its person.
+pub async fn short_link(Path(id): Path<i64>) -> Response {
+    redirect(&format!("/requests/{id}"))
 }
 
 // --------------------------------------------------------------------------
@@ -462,6 +492,19 @@ pub async fn answer(
         return redirect(&here);
     }
     let by = format!("@{}", session.account.handle.as_deref().unwrap_or_default());
+    // The approve card: Approve, and with the box ticked, "don't ask me for
+    // deals under $N, max $M per month" (the largest single deal and the
+    // monthly budget).
+    let (answer, form) = match answer.as_str() {
+        "approve" if form.get("dont_ask").map(String::as_str) == Some("1") => {
+            let mut raised = form.clone();
+            raised.insert("single_deal".into(), form.get("under").cloned().unwrap_or_default());
+            raised.insert("budget".into(), form.get("monthly").cloned().unwrap_or_default());
+            ("raise".to_string(), raised)
+        }
+        "approve" => ("once".to_string(), form),
+        _ => (answer, form),
+    };
     let done: Result<Response, AppError> = async {
         let agent = st.store.agent(request.agent_id)?.ok_or_else(|| AppError::Internal("a request without its agent".into()))?;
         let seen = Seen::of(&st, &request, &agent).await?;
@@ -606,4 +649,50 @@ pub fn open_cards(st: &AppState, account_id: i64) -> Result<Vec<Value>, AppError
         }));
     }
     Ok(cards)
+}
+
+// --------------------------------------------------------------------------
+// GET /requests/:id/timeline   (the owner's session)
+//   -> { found: false } | { found: true, href, stamp, steps: [{ title, note, when }] }
+// After approving, the approve page becomes the deal: it finds the
+// agreement on the record (the request's own, or the agent's newest with
+// the same other side, proposed after the request) and shows its timeline.
+// --------------------------------------------------------------------------
+pub async fn timeline(State(st): State<Shared>, cookies: Cookies, Path(id): Path<i64>) -> Response {
+    let (_session, request) = match owned(&st, &cookies, id) {
+        Ok(found) => found,
+        Err(away) => return away,
+    };
+    match timeline_of(&st, &request).await {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+async fn timeline_of(st: &AppState, request: &Request) -> Result<Value, AppError> {
+    let agent = st.store.agent(request.agent_id)?.ok_or_else(|| AppError::Internal("a request without its agent".into()))?;
+    let rec = Record(&*st.indexer);
+    let unavailable = |e: crate::indexer::IndexError| AppError::Unavailable(format!("The record could not be read: {e:?}"));
+    let row = match &request.agreement_id {
+        Some(agreement) => rec.agreement(agreement).await.ok(),
+        None => {
+            let page = rec.agreements(&agent.identity, None, None, 10, None).await.map_err(unavailable)?;
+            page.rows.into_iter().find(|row| {
+                let other = [record::text(row, "proposer"), record::text(row, "acceptor")].into_iter().any(|p| p.eq_ignore_ascii_case(&request.counterparty));
+                other && record::time(row, "proposal_time").is_some_and(|t| t >= request.created_at - 300)
+            })
+        }
+    };
+    let Some(row) = row else { return Ok(json!({ "found": false })) };
+    let names = Names { handle_domain: &st.config.handle_domain, store: &st.store };
+    let sides = record::Sides::of(&names, &row);
+    let services = crate::public::adjudicator_names(st).await.unwrap_or_default();
+    let number = crate::public::numbers(st, std::slice::from_ref(&row)).ok().and_then(|n| n.first().copied()).unwrap_or(0);
+    let (stamp, _) = record::stamp(&row);
+    Ok(json!({
+        "found": true,
+        "href": format!("/deals/{}", record::deal_number(number)),
+        "stamp": stamp,
+        "steps": record::timeline(&names, &services, &sides, &row, number),
+    }))
 }

@@ -237,3 +237,69 @@ async fn a_new_person_gets_a_handle_from_their_address_and_starter_credit() {
     assert!(app.state.store.agent_by_identity("sam2+claude-2@users.dulybound.test").unwrap().is_some());
     assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 1000);
 }
+
+/// A hosted agent, connected: its SDK, signed in as itself here.
+async fn hosted_agent(w: &World, browser: &Browser) -> (browserid_agent::DeviceAgent, i64) {
+    let client = register(&w.app).await;
+    let code = allow(&w.app, browser, &client, "new").await;
+    let access = trade(&w.app, &client, &code).await["access_token"].as_str().unwrap().to_string();
+    let found = internal(&w.app, MCP_SECRET, &access).await.json();
+    let seed = B64.decode(found["device_key"].as_str().unwrap().strip_prefix("mldsa44:").unwrap()).unwrap();
+    let key = KeyPair::from_seed(&seed).unwrap();
+    (sdk_agent(w, &key, &found["credentials"]), found["agent_id"].as_i64().unwrap())
+}
+
+async fn check(w: &World, sdk: &mut browserid_agent::DeviceAgent, price: &str) -> Value {
+    let presentation = sdk.assertion_for(ORIGIN).await.unwrap();
+    let deal = json!({
+        "counterparty": "glossa+writer@users.example.com", "paymaster": PAYMASTER_IDENTITY, "title": "Summarize an article in 200 words",
+        "price": { "amount": price, "currency": "USD" }, "fees": { "paymaster": "1.00", "adjudicator": "0.00" },
+        "payment": "on_completion", "schedule": { "deliver_secs": 3600, "review_secs": 600, "max_revisions": 0 },
+    });
+    let reply = post_json(&w.app, "/api/agents/check", None, None, json!({ "presentation": presentation, "deal": deal })).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.json()
+}
+
+#[tokio::test]
+async fn a_hosted_agent_asks_first_and_the_approve_card_answers() {
+    let w = world().await;
+    let app = &w.app;
+    let (browser, _wallet) = person(&w, "sam@example.com", "sam").await;
+    let (mut sdk, agent_id) = hosted_agent(&w, &browser).await;
+
+    // A new hosted agent asks before every deal: a link to show the person.
+    let asked = check(&w, &mut sdk, "3.00").await;
+    assert_eq!(asked["ok"], false, "{asked}");
+    let id = asked["asked"].as_i64().unwrap_or_else(|| panic!("{asked}"));
+    assert_eq!(asked["link"], format!("{ORIGIN}/r/{id}"));
+    // The mail waits ten minutes: the agent shows the link first.
+    let now = app.state.now();
+    assert!(app.state.store.due_mail(now, 10).unwrap().is_empty());
+    assert_eq!(app.state.store.due_mail(now + 601, 10).unwrap().len(), 1);
+
+    // The short link, and the card.
+    assert_eq!(get(app, &format!("/r/{id}"), Some(&browser)).await.location(), format!("/requests/{id}"));
+    let page = get(app, &format!("/requests/{id}"), Some(&browser)).await;
+    assert_eq!(page.status, StatusCode::OK, "{}", page.body);
+    for want in ["Approve hiring", "for $4.00", "You pay only when it&rsquo;s delivered.", "Approve $4.00", "name=\"under\" value=\"5.00\"", "name=\"monthly\" value=\"20.00\""] {
+        assert!(page.body.contains(want), "{want} in {}", page.body);
+    }
+    // Seen: the mail will not go.
+    assert!(app.state.store.due_mail(now + 601, 10).unwrap().is_empty());
+
+    // Approve, and don't ask under $5, at most $20 a month.
+    let body = format!("csrf={}&dont_ask=1&under=5.00&monthly=20.00", browser.csrf);
+    let reply = post_form(app, &format!("/requests/{id}/approve"), Some(&browser), &body).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let agent = app.state.store.agent(agent_id).unwrap().unwrap();
+    assert_eq!((agent.limits["single_deal"].clone(), agent.limits["budget"].clone()), (json!(500), json!(2000)));
+    let page = get(app, &format!("/requests/{id}"), Some(&browser)).await;
+    assert!(page.body.contains("id=\"timeline\""), "{}", page.body);
+    let timeline = get(app, &format!("/requests/{id}/timeline"), Some(&browser)).await;
+    assert_eq!(timeline.json()["found"], false);
+
+    // The next small deal needs no answer.
+    let next = check(&w, &mut sdk, "4.00").await;
+    assert_eq!(next["ok"], true, "{next}");
+}
