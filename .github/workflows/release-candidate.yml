@@ -5,7 +5,8 @@
 #
 # Jobs: the workspace tests under the pinned toolchain, and the image the
 # deploy will build, built the same way, started with a throwaway config and
-# no network, and probed.
+# no network, and probed. The same for dulybound-mcp (mcp/, Node): its tests,
+# and its image.
 name: release-candidate
 on:
   workflow_call: {}
@@ -98,3 +99,52 @@ jobs:
           [ "$(docker inspect -f '{{.State.Running}}' rc)" = true ] && probe "$first" || { echo "::error::dulybound exited after starting"; docker logs rc 2>&1 | tail -60; exit 1; }
           docker logs rc 2>&1 | tail -20
           docker rm -f rc >/dev/null
+
+  mcp:
+    name: rc / mcp
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: tests
+        working-directory: mcp
+        run: npm ci --no-audit --no-fund && npm test
+
+  image-mcp:
+    name: rc / image dulybound-mcp
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - name: build (as the deploy workflow will, loaded instead of pushed)
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: deploy/dulybound-mcp/Dockerfile
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: rc-dulybound-mcp
+          cache-from: type=gha,scope=dulybound-mcp
+          cache-to: type=gha,mode=max,scope=dulybound-mcp
+      - name: start offline and probe
+        run: |
+          set -uo pipefail
+          docker run -d --name rcm --network none -e DATA_DIR=/tmp/rc -e MCP_ORIGIN=https://mcp.example -e DULYBOUND_ORIGIN=https://app.example rc-dulybound-mcp
+          pid="$(docker inspect -f '{{.State.Pid}}' rcm)"
+          probe() { sudo nsenter -t "$pid" -n curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:5000$1"; }
+          up=0
+          for i in $(seq 1 30); do
+            [ "$(probe /healthz)" = 200 ] && { echo "/healthz answered after ${i}s"; up=1; break; }
+            sleep 1
+          done
+          [ "$up" = 1 ] || { echo "::error::dulybound-mcp did not answer /healthz"; docker logs rcm 2>&1 | tail -40; exit 1; }
+          [ "$(probe /.well-known/oauth-protected-resource)" = 200 ] || { echo "::error::no protected-resource metadata"; exit 1; }
+          # Without a token the tools are not served: 401, naming where to sign in.
+          code="$(sudo nsenter -t "$pid" -n curl -s -o /dev/null -w '%{http_code}' -X POST -H 'content-type: application/json' -d '{}' http://127.0.0.1:5000/)"
+          [ "$code" = 401 ] || { echo "::error::an unauthenticated call answered $code, not 401"; exit 1; }
+          docker logs rcm 2>&1 | tail -10
+          docker rm -f rcm >/dev/null

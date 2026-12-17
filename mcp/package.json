@@ -1,0 +1,21 @@
+{
+  "name": "dulybound-mcp",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Dulybound's hosted connector: the agreements tools over MCP for agents Dulybound runs",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=24.7"
+  },
+  "dependencies": {
+    "@browserid-ng/agreements": "^0.3.2",
+    "@browserid-ng/agreements-mcp": "^0.5.0",
+    "@modelcontextprotocol/sdk": "^1.32.2"
+  },
+  "license": "MIT OR Apache-2.0"
+}
