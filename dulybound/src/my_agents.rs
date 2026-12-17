@@ -192,7 +192,7 @@ fn by(session: &Session) -> String {
 
 // --------------------------------------------------------------------------
 // POST /my/agents/:id/:action   (form: csrf, …)
-//   limits | pause | resume | cut-off | remove
+//   limits | pause | resume | cut-off | remove | disconnect
 // --------------------------------------------------------------------------
 pub async fn agent_action(
     State(st): State<Shared>,
@@ -223,12 +223,23 @@ pub async fn agent_action(
             _ => return redirect(&format!("{MY_AGENTS}?cut={id}")),
         },
         "remove" => return remove(&st, &session, &agent).await,
+        "disconnect" => disconnect(&st, &session, &agent),
         _ => Err(AppError::NotFound),
     };
     match result {
         Ok(()) => redirect(MY_AGENTS),
         Err(e) => e.into_response(),
     }
+}
+
+/// A hosted agent's apps lose their tokens: dulybound-mcp stops answering
+/// them within a minute. The agent itself stays; connecting an app again
+/// picks it.
+fn disconnect(st: &AppState, session: &Session, agent: &Agent) -> Result<(), AppError> {
+    if st.store.revoke_agent_tokens(agent.id, st.now())? > 0 {
+        st.store.add_history(session.account.id, Some(agent.id), "Apps disconnected", "Every app connected to it must connect again.", &by(session))?;
+    }
+    Ok(())
 }
 
 /// Pausing takes effect at once: a paused agent gets no fresh agent records.

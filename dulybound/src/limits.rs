@@ -260,6 +260,7 @@ pub fn describe(kind: &str, limits: &Value) -> String {
     let rating = get(limits, "min_rating");
     match kind {
         SELLING => format!("Jobs up to {}, from buyers rated {rating} or higher.", dollars(get(limits, "max_job"))),
+        _ if get(limits, "single_deal") == 0 => "Asks you before every deal.".to_string(),
         _ => format!(
             "Budget {} per month, largest single deal {}, agents rated {rating} or higher.",
             dollars(get(limits, "budget")),

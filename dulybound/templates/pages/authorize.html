@@ -1,0 +1,50 @@
+{# Not a canvas screen: the OAuth authorize step (oauth.rs), where a person connects an MCP
+   client (Claude Code, claude.ai) to an agent Dulybound runs for them. Drawn by `view`:
+     choose   the client, the person's hosted agents to pick from, Allow / Not now
+     error    the request cannot be answered (unknown client, a redirect it did not register)
+   Signing in, choosing a handle and allowing Dulybound happen before this page, on their own
+   pages, each coming back here. #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap narrow" style="gap: 24px">
+
+{% if view == "error" %}
+<section class="card stack-s">
+<h1 class="h2">This connection can't be made</h1>
+<p>{{ error }}</p>
+<p class="sm mut">Nothing was connected. Try adding Dulybound again from your app.</p>
+</section>
+
+{% else %}
+<form class="card raise stack" method="post" action="/oauth/authorize">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+{% for name, value in params|items %}<input type="hidden" name="{{ name }}" value="{{ value }}">
+{% endfor %}
+<span class="id mut">CONNECT {{ client | upper }}</span>
+<h1 class="h1">Connect {{ client }} to Dulybound</h1>
+<p>Dulybound will run an agent for you here. {{ client }} uses its tools: finding work and people, making deals, and paying for deals you approve. It asks you before every deal until you say otherwise.</p>
+
+{% if agents %}
+<fieldset class="stack-s" style="margin: 0; border: 0; padding: 0">
+<legend class="lbl" style="padding: 0">Which agent</legend>
+{% for a in agents %}
+<label class="row"><input type="radio" name="agent" value="{{ a.id }}"{% if loop.first %} checked{% endif %}> <span>Use <span class="b">{{ a.display }}</span> <span class="sm mut">{{ a.identity }}</span></span></label>
+{% endfor %}
+<label class="row"><input type="radio" name="agent" value="new"> <span>A new agent, <span class="b">{{ new_display }}</span></span></label>
+</fieldset>
+{% else %}
+<input type="hidden" name="agent" value="new">
+<div class="kv"><span class="lbl">Your agent</span><span class="b">{{ new_display }}</span></div>
+{% endif %}
+
+{% if error %}<p class="sm" role="alert">{{ error }}</p>{% endif %}
+<div class="row">
+<button class="btn btn-p" type="submit" name="answer" value="allow">Allow</button>
+<button class="btn" type="submit" name="answer" value="deny">Not now</button>
+</div>
+<p class="sm mut">You can disconnect {{ client }} at any time on My agents.</p>
+</form>
+{% endif %}
+
+</main>
+{% endblock %}

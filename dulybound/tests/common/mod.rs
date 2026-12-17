@@ -37,6 +37,9 @@ pub const RELAY_AUDIENCE: &str = "https://relay.test";
 pub const PAYMASTER: &str = "https://pay.test";
 pub const PAYMASTER_IDENTITY: &str = "paymaster@pay.test";
 /// The name the fake paymaster lists itself under.
+/// What the tests' dulybound-mcp presents on the internal call.
+pub const MCP_SECRET: &str = "test-mcp-secret-0123456789abcdef0123";
+pub const MCP_ORIGIN: &str = "https://mcp.dulybound.test";
 pub const PAYMASTER_NAME: &str = "Paymaster";
 
 /// One person's account at the fake paymaster.
@@ -461,6 +464,9 @@ pub fn config(dev: bool) -> Config {
         resend_key: None,
         mail_from: "Dulybound <requests@dulybound.test>".into(),
         dev,
+        agent_keys_key: Some([7u8; 32]),
+        mcp_secret: Some(MCP_SECRET.into()),
+        mcp_origin: MCP_ORIGIN.into(),
     }
 }
 

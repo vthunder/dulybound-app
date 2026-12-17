@@ -58,6 +58,19 @@ pub struct Config {
     /// source tree on every request instead of from the copies in the binary,
     /// and the session cookie is not marked Secure (plain http on localhost).
     pub dev: bool,
+    /// The key hosted agents' keys are sealed with (`DULYBOUND_AGENT_KEYS_KEY`,
+    /// 64 hex characters). Without it no hosted agent can be made or run.
+    pub agent_keys_key: Option<[u8; 32]>,
+    /// What dulybound-mcp presents to turn a token into its agent
+    /// (`DULYBOUND_MCP_SECRET`). Without it the internal call is refused.
+    pub mcp_secret: Option<String>,
+    /// Where dulybound-mcp serves the hosted agents' tools, no trailing slash.
+    pub mcp_origin: String,
+}
+
+/// 64 hex characters as 32 bytes.
+pub fn key_from_hex(hex_key: &str) -> Option<[u8; 32]> {
+    hex::decode(hex_key.trim()).ok()?.try_into().ok()
 }
 
 fn home() -> PathBuf {
@@ -104,6 +117,15 @@ impl Config {
             dev: std::env::var("DULYBOUND_DEV")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
+            agent_keys_key: std::env::var("DULYBOUND_AGENT_KEYS_KEY").ok().and_then(|k| {
+                let key = key_from_hex(&k);
+                if key.is_none() {
+                    tracing::error!("DULYBOUND_AGENT_KEYS_KEY is not 64 hex characters: hosted agents are off");
+                }
+                key
+            }),
+            mcp_secret: std::env::var("DULYBOUND_MCP_SECRET").ok().filter(|s| s.trim().len() >= 32),
+            mcp_origin: env_or("DULYBOUND_MCP_ORIGIN", "https://mcp.dulybound.org").trim_end_matches('/').to_string(),
         }
     }
 
@@ -293,6 +315,9 @@ mod tests {
             resend_key: None,
             mail_from: "Dulybound <requests@dulybound.test>".into(),
             dev: false,
+            agent_keys_key: None,
+            mcp_secret: None,
+            mcp_origin: "https://mcp.dulybound.org".into(),
         }
     }
 

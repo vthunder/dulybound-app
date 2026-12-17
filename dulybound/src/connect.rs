@@ -255,7 +255,7 @@ const NOT_ALLOWED: NoCredentials =
 /// its owner. Before signing, the registration is asked for again at the
 /// owner's registry: that is where Dulybound learns that the owner cut the
 /// agent off, or withdrew the grant, at their identity provider.
-async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<Value, NoCredentials>, AppError> {
+pub(crate) async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<Value, NoCredentials>, AppError> {
     match agent.state.as_str() {
         AGENT_CUT_OFF => return Ok(Err(CUT_OFF)),
         AGENT_REMOVED => return Ok(Err(REMOVED)),

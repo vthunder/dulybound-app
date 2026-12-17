@@ -29,6 +29,7 @@ pub mod config;
 pub mod connect;
 pub mod error;
 pub mod handles;
+pub mod hosted;
 pub mod idp;
 pub mod indexer;
 pub mod limits;
@@ -36,6 +37,7 @@ pub mod listing;
 pub mod mail;
 pub mod manager;
 pub mod mine;
+pub mod oauth;
 pub mod money;
 pub mod my_agents;
 pub mod pay_pages;
@@ -71,6 +73,18 @@ pub fn build_router(state: Shared) -> Router {
             .allow_methods([Method::POST, Method::OPTIONS])
             .allow_headers([header::CONTENT_TYPE, header::ACCEPT]),
     );
+    // OAuth for MCP clients (oauth.rs): discovery, registration and the
+    // token call are made by apps, some from a browser page, so any origin.
+    let oauth_routes = Router::new()
+        .route("/.well-known/oauth-authorization-server", get(oauth::metadata))
+        .route("/oauth/register", post(oauth::register))
+        .route("/oauth/token", post(oauth::token))
+        .layer(
+            CorsLayer::new()
+                .allow_origin(Any)
+                .allow_methods([Method::GET, Method::POST, Method::OPTIONS])
+                .allow_headers([header::CONTENT_TYPE, header::ACCEPT, header::AUTHORIZATION]),
+        );
     let mut router = Router::new()
         .route("/healthz", get(routes::healthz))
         .route("/static/*path", get(routes::static_file))
@@ -124,7 +138,11 @@ pub fn build_router(state: Shared) -> Router {
         // Any identity on the record that is not one of this server's
         // agents, by its address (one segment, with an `@`).
         .route("/agents/:address", get(public::agent_by_address))
-        .merge(mint);
+        // The connect page for MCP clients, and dulybound-mcp's internal call.
+        .route("/oauth/authorize", get(oauth::authorize).post(oauth::answer))
+        .route("/internal/mcp/agent", post(hosted::internal_agent))
+        .merge(mint)
+        .merge(oauth_routes);
     for screen in screens::SCREENS {
         router = match screen.route {
             // Screens with a handler of their own (real data).

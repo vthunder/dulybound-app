@@ -35,6 +35,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Checking what agents share about a deal against the hashes on the record.
 sha2 = "0.10"
+# Sealing hosted agents' keys at rest (hosted.rs), as the broker seals tenant keys.
+chacha20poly1305 = "0.10"
 hex = "0.4"
 # The indexer client (the public pages read the record through it).
 reqwest = { version = "0.12", features = ["json"] }
