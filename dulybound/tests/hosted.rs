@@ -207,3 +207,33 @@ async fn not_now_and_bad_requests_send_nothing() {
     let reply = token(app, &format!("grant_type=authorization_code&code={code}&code_verifier={}x&client_id={client}", &VERIFIER[1..])).await;
     assert_eq!(reply.json()["error"], "invalid_grant");
 }
+
+#[tokio::test]
+async fn a_new_person_gets_a_handle_from_their_address_and_starter_credit() {
+    let w = world().await;
+    let app = &w.app;
+    let client = register(app).await;
+    // Someone already has @sam.
+    let _other = sign_in_with_handle(app, "other@example.com", "sam").await;
+
+    // Signed in, no handle yet: the connect page picks one, with no screen.
+    let browser = sign_in(app, "sam+news@example.com").await;
+    let reply = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&browser)).await;
+    assert!(reply.location().starts_with("/settings/allow?next="), "{} {}", reply.status, reply.location());
+    let account = app.state.store.find_or_create_account("sam+news@example.com").unwrap();
+    assert_eq!(account.handle.as_deref(), Some("sam2"));
+    assert!(!account.show_domain, "the address stays private");
+
+    let wallet = wallet(app, &browser).await;
+    allow_dulybound(&w, &browser, &wallet, "$100.00").await;
+    let before = app.paymaster.balance("sam2@users.dulybound.test");
+    let code = allow(app, &browser, &client, "new").await;
+    assert!(!code.is_empty());
+    assert!(app.state.store.agent_by_identity("sam2+claude@users.dulybound.test").unwrap().unwrap().hosted());
+    assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 1000, "$10 of test credit");
+
+    // A second agent gets none.
+    allow(app, &browser, &client, "new").await;
+    assert!(app.state.store.agent_by_identity("sam2+claude-2@users.dulybound.test").unwrap().is_some());
+    assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 1000);
+}

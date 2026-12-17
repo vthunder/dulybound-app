@@ -194,6 +194,67 @@ pub async fn make(st: &AppState, account: &Account, standing: &Standing, client:
     st.store.agent(id)?.ok_or_else(|| NotMade::Failed(AppError::Internal("the new agent is gone".into())))
 }
 
+/// The handle Dulybound picks for a person who connects an app without one:
+/// the first part of their address, cleaned (`sam.lee+x@…` → `sam.lee`),
+/// then `sam2`, `sam3`… if taken. Their address stays private (the domain
+/// is not shown). Returns the handle the account has afterwards.
+pub fn pick_handle(st: &AppState, account: &Account) -> Result<String, AppError> {
+    if let Some(h) = &account.handle {
+        return Ok(h.clone());
+    }
+    let local = account.address.split('@').next().unwrap_or_default().split('+').next().unwrap_or_default().to_lowercase();
+    let cleaned: String = local.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect();
+    let cleaned = cleaned.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()).chars().take(24).collect::<String>();
+    let base = match crate::handles::normalize_handle(&cleaned) {
+        Ok(h) => h,
+        Err(_) => "member".to_string(),
+    };
+    for n in 1..=200 {
+        let candidate = if n == 1 { base.clone() } else { format!("{base}{n}") };
+        if crate::handles::normalize_handle(&candidate).is_err() {
+            continue;
+        }
+        match st.store.choose_handle(account.id, &candidate, false)? {
+            crate::store::HandleOutcome::Set => return Ok(candidate),
+            crate::store::HandleOutcome::AlreadyChosen => {
+                return st.store.get_account(account.id)?.and_then(|a| a.handle).ok_or_else(|| AppError::Internal("a handle vanished".into()))
+            }
+            crate::store::HandleOutcome::Taken => continue,
+        }
+    }
+    Err(AppError::Internal(format!("no free handle from {base}")))
+}
+
+/// Test credit for a new person's first hosted agent, through `pay:fund`.
+pub const STARTER_CREDIT_CENTS: u64 = 10_00;
+
+/// Add the starter credit, once: when this is the account's first agent of
+/// any kind. A refusal or an unreachable paymaster is logged, not shown:
+/// the person can still add credit on Money.
+pub async fn starter_credit(st: &AppState, account: &Account, standing: &Standing) {
+    match st.store.agents(account.id) {
+        Ok(agents) if agents.len() == 1 => {}
+        _ => return,
+    }
+    let Some(grant) = standing.money().filter(|g| g.carries(manager::PAY_FUND)) else { return };
+    let presentation = match manager::paymaster_presentation(st, grant) {
+        Ok(p) => p,
+        Err(e) => return tracing::warn!("starter credit: no presentation: {e:?}"),
+    };
+    match st.paymaster.fund(&presentation, STARTER_CREDIT_CENTS).await {
+        Ok(_) => {
+            st.forget_status(account.id);
+            let by = format!("@{}", account.handle.as_deref().unwrap_or_default());
+            let name = crate::my_agents::paymaster_name(st).await;
+            let what = format!("Added {} of test credit", limits::dollars(STARTER_CREDIT_CENTS));
+            if let Err(e) = st.store.add_history(account.id, None, &what, &format!("At {name}, to start."), &by) {
+                tracing::warn!("starter credit: history: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("starter credit was not added: {e:?}"),
+    }
+}
+
 /// A person's hosted agents that can still act (connected).
 pub fn hosted_agents(st: &AppState, account_id: i64) -> Result<Vec<Agent>, AppError> {
     Ok(st.store.agents(account_id)?.into_iter().filter(|a| a.hosted() && a.state == AGENT_CONNECTED).collect())

@@ -244,9 +244,13 @@ pub async fn authorize(State(st): State<Shared>, cookies: Cookies, Query(q): Que
         Err(away) => return away,
     };
     let back = here(&asked.params);
-    let Some(session) = session else { return redirect(&with_next("/sign-in", &back)) };
+    let Some(mut session) = session else { return redirect(&with_next("/sign-in", &back)) };
+    // No screen for names: a new person's handle is picked from their address.
     if session.account.handle.is_none() {
-        return redirect(&with_next("/welcome/handle", &back));
+        match hosted::pick_handle(&st, &session.account) {
+            Ok(handle) => session.account.handle = Some(handle),
+            Err(e) => return e.into_response(),
+        }
     }
     let standing = match Standing::load(&st, session.account.id) {
         Ok(s) => s,
@@ -309,7 +313,10 @@ pub async fn answer(State(st): State<Shared>, cookies: Cookies, Form(form): Form
     }
     let agent = match form.get("agent").map(String::as_str) {
         Some("new") | None => match hosted::make(&st, &session.account, &standing, &asked.client_name).await {
-            Ok(agent) => agent,
+            Ok(agent) => {
+                hosted::starter_credit(&st, &session.account, &standing).await;
+                agent
+            }
             Err(NotMade::NotAllowed) => return redirect(&with_next("/settings/allow", &here(&asked.params))),
             Err(NotMade::Unreachable) => {
                 return choose_page(
