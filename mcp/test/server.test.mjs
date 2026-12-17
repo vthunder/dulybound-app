@@ -75,7 +75,7 @@ before(async () => {
   base = `http://127.0.0.1:${app.server.address().port}`;
 });
 
-after(() => { app.server.close(); fake.close(); });
+after(() => { app.server.close(); app.server.closeAllConnections(); fake.close(); fake.closeAllConnections(); });
 
 async function connect(token, name = "t") {
   const transport = new StreamableHTTPClientTransport(new URL(`${base}/`), { requestInit: { headers: { authorization: `Bearer ${token}` } } });
@@ -207,4 +207,39 @@ test("the approver approves an agent's accepted deals it pays for, and nothing e
   await app.approveAccepted();
   const tried = logged.filter((m) => m.includes("approver:")).map((m) => m.match(/agr_[a-z_]+/)?.[0]);
   assert.deepEqual(tried, ["agr_accepted"]);
+});
+
+test("a session outlives a restart of the service, agent and all", async () => {
+  const sam = await connect("sam", "resumer");
+  const picked = await call(sam, "use_agent", { agent: 44, take_over: true });
+  assert.equal(picked.error, false, JSON.stringify(picked.body));
+  const id = sam.transport.sessionId;
+  // A second process on the same data, as after a deploy.
+  const cfg = settings({ DULYBOUND_ORIGIN: `http://127.0.0.1:${fake.address().port}`, DULYBOUND_MCP_SECRET: SECRET, DATA_DIR: data, MCP_ORIGIN: "https://mcp.example", SBO_DAEMON: "http://127.0.0.1:9", AGREEMENTS_RELAY: "http://127.0.0.1:9", APPROVE_EVERY_MS: "0" });
+  const again = createApp(cfg, { log: { error() {}, info() {} } });
+  await new Promise((r) => again.server.listen(0, "127.0.0.1", r));
+  // The client carries on with the session it has, without initializing again.
+  const ask = (sid, token = "sam") => fetch(`http://127.0.0.1:${again.server.address().port}/`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "mcp-session-id": sid, "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2025-06-18" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "agents", arguments: {} } }),
+  });
+  const answer = async (r) => {
+    const text = await r.text();
+    const data = text.split("\n").find((l) => l.startsWith("data: "));
+    return JSON.parse(data ? data.slice(6) : text);
+  };
+  try {
+    const r = await ask(id);
+    assert.equal(r.status, 200);
+    const body = JSON.parse((await answer(r)).result.content[0].text);
+    assert.equal(body.acting_as, "Sam's Claude Code <sam+claude-code@users.example.com>");
+    // Another person's token does not pick it up; nor does a session never seen.
+    assert.equal((await ask(id, "riya")).status, 403);
+    assert.equal((await ask("00000000-0000-0000-0000-000000000000")).status, 404);
+  } finally {
+    again.server.close();
+    again.server.closeAllConnections();
+    await sam.transport.terminateSession().catch(() => {});
+  }
 });

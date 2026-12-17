@@ -228,6 +228,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
     leases.set(found.agent_id, { sessionId: s.id, seen: Date.now() });
     writeAtomic(join(dir, "last-used.json"), JSON.stringify({ at: Date.now(), from: s.app }));
     log.info?.(`[dulybound-mcp] session ${s.id.slice(0, 8)} (${s.app}) acts as agent ${found.agent_id}`);
+    keep();
   }
 
   const refusal = (r, what) => {
@@ -336,23 +337,49 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
     transport.onclose = () => { for (const t of beating.values()) clearInterval(t); beating.clear(); onclose?.(); };
   }
 
-  async function openSession(token, accountId, app) {
+  // Sessions outlive a restart of this service (a deploy): each one's person,
+  // app and picked agent are kept on disk, and a request naming a session
+  // this process does not know, but the file does, picks it up where it was.
+  // Without this every session lost its agent on each deploy, and the agent
+  // found out only on its next call ("pick an agent first").
+  const SESSIONS_FILE = join(cfg.dataDir, "sessions.json");
+  const kept = (() => { try { return JSON.parse(readFileSync(SESSIONS_FILE, "utf8")); } catch { return {}; } })();
+  function keep() {
+    const now = Date.now();
+    for (const [id, k] of Object.entries(kept)) if (now - k.seen > cfg.idleMs) delete kept[id];
+    for (const [id, s] of sessions) kept[id] = { accountId: s.accountId, app: s.app, agentId: s.agent?.id ?? null, seen: s.seen };
+    try { writeAtomic(SESSIONS_FILE, JSON.stringify(kept)); } catch (e) { log.error?.(`[dulybound-mcp] sessions not kept: ${e.message}`); }
+  }
+  let stopping = false; // this process stopping is not the session ending
+  function forget(id) { if (stopping) return; delete kept[id]; keep(); }
+
+  async function openSession(token, accountId, app, resume = null) {
     const s = { id: null, token, accountId, app, agent: null, inner: null, seen: Date.now(), transport: null };
     const server = await sessionServer(s);
+    const opened = (id) => {
+      s.id = id;
+      sessions.set(id, s);
+      log.info?.(`[dulybound-mcp] session ${id.slice(0, 8)} ${resume ? "resumed" : "opened"} by ${app} for account ${accountId}`);
+    };
     const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-      onsessioninitialized: (id) => {
-        s.id = id;
-        sessions.set(id, s);
-        log.info?.(`[dulybound-mcp] session ${id.slice(0, 8)} opened by ${app} for account ${accountId}`);
-      },
+      sessionIdGenerator: () => resume || randomUUID(),
+      onsessioninitialized: (id) => { opened(id); keep(); },
     });
     transport.onclose = () => {
       if (!transport.sessionId) return;
       const gone = sessions.get(transport.sessionId);
       sessions.delete(transport.sessionId);
+      forget(transport.sessionId);
       if (gone) { release(gone); log.info?.(`[dulybound-mcp] session ${transport.sessionId.slice(0, 8)} closed`); }
     };
+    if (resume) {
+      // The client initialized this session with the process before; this
+      // transport takes it as already initialized.
+      const inner = transport._webStandardTransport;
+      inner.sessionId = resume;
+      inner._initialized = true;
+      opened(resume);
+    }
     s.transport = transport;
     await server.connect(transport);
     withHeartbeat(transport);
@@ -416,7 +443,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
 
   const sweep = setInterval(() => {
     for (const [id, s] of sessions) {
-      if (Date.now() - s.seen > cfg.idleMs) { sessions.delete(id); release(s); s.transport.close().catch(() => {}); }
+      if (Date.now() - s.seen > cfg.idleMs) { sessions.delete(id); forget(id); release(s); s.transport.close().catch(() => {}); }
     }
   }, 60_000);
   sweep.unref?.();
@@ -466,7 +493,16 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
     const sid = req.headers["mcp-session-id"];
     let transport;
     if (sid) {
-      const s = sessions.get(sid);
+      let s = sessions.get(sid);
+      const k = !s && kept[sid];
+      if (k && k.accountId === found.body.account_id && Date.now() - k.seen <= cfg.idleMs) {
+        await openSession(bearer, k.accountId, k.app, sid);
+        s = sessions.get(sid);
+        if (k.agentId != null && !heldElsewhere(k.agentId, sid)) {
+          const got = await internal("agent", { token: bearer, agent_id: k.agentId });
+          if (got.status === 200) await actAs(s, got.body);
+        }
+      }
       if (!s) return json(res, 404, { jsonrpc: "2.0", error: { code: -32001, message: "Session not found: start a new one" }, id: null });
       // A session is its person's: another person's token may not use it.
       if (s.accountId !== found.body.account_id) return json(res, 403, { error: "forbidden", error_description: "This session belongs to someone else." });
@@ -490,7 +526,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
       else res.end();
     });
   });
-  server.on("close", () => { clearInterval(sweep); if (approver) clearInterval(approver); for (const s of sessions.values()) { release(s); s.transport.close().catch(() => {}); } sessions.clear(); });
+  server.on("close", () => { stopping = true; clearInterval(sweep); if (approver) clearInterval(approver); for (const s of sessions.values()) { release(s); s.transport.close().catch(() => {}); } sessions.clear(); });
   return { server, sessions, tokens, leases, approveAccepted };
 }
 
