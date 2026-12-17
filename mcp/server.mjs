@@ -25,6 +25,13 @@
 // file and state under DATA_DIR/agents/<agent id>/. A session idle for 30
 // minutes is closed.
 //
+// Deals a person's agent pays for are approved as soon as the seller accepts:
+// every APPROVE_EVERY_MS the approver reads each agent's recent agreements
+// on the index, and for one accepted but not yet approved, with its terms
+// here, calls the agent's own `approve` (the manager applies the person's
+// limits as always; over one, the person is asked). So the deal does not
+// wait for the buying agent to wake up.
+//
 // A tool call that runs long (`await_change` waits up to 30 minutes) is kept
 // alive with a progress notification every 10 seconds, when the client gave
 // a progress token: Claude Code ends a remote call that is silent too long.
@@ -41,7 +48,7 @@
 
 import http from "node:http";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdirSync, writeFileSync, renameSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, renameSync, readFileSync, readdirSync, existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
@@ -70,6 +77,8 @@ export function settings(env = process.env) {
     idleMs: Number(env.SESSION_IDLE_MS || 30 * 60_000),
     leaseMs: Number(env.LEASE_MS || 15 * 60_000),
     heartbeatMs: Number(env.HEARTBEAT_MS || 10_000),
+    approveEveryMs: Number(env.APPROVE_EVERY_MS || 20_000),
+    index: origin(env.AGREEMENTS_INDEX, "https://index.dsp.fyi"),
   };
 }
 
@@ -97,6 +106,8 @@ const textResult = (value, isError = false) => ({
   content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
   ...(isError ? { isError: true } : {}),
 });
+
+const AUTO_APPROVE = `When a deal you pay for is accepted by the seller, Dulybound has it approved for you within a minute, within your person's limits: you need not call \`approve\` (calling it is harmless), only \`await_change\` for what comes next.`;
 
 const PICK = `Before anything else, pick which of your person's agents you act as in this session. Call \`agents\`: it lists their agents, where and when each was last used, and whether another session is using one now. Tell your person what you found and ask which to use, unless they already said; then \`use_agent\`, or \`new_agent\` to make one (with a name they choose, if they give one). Never take over an agent another session is using (\`take_over\`) without your person's say-so. Every deal tool answers "pick an agent first" until you have.`;
 
@@ -275,7 +286,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
   /** The MCP server one session talks to: its own tools, then the agent's. */
   async function sessionServer(s) {
     const { tools, instructions } = await agreementsCatalogue();
-    const server = new Server({ name: "dulybound", version: "1" }, { capabilities: { tools: {} }, instructions: `${PICK}\n\n${instructions}` });
+    const server = new Server({ name: "dulybound", version: "1" }, { capabilities: { tools: {} }, instructions: `${PICK}\n\n${AUTO_APPROVE}\n\n${instructions}` });
     server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...OWN_TOOLS, ...tools] }));
     server.setRequestHandler(CallToolRequestSchema, async (req) => {
       const { name, arguments: args } = req.params;
@@ -345,6 +356,61 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
     withHeartbeat(transport);
     return transport;
   }
+
+  // ---- the approver --------------------------------------------------------
+  const settled = new Map(); // agent id -> Set of agreement ids needing nothing more
+  let approving = false;
+  async function approveAccepted() {
+    if (approving) return;
+    approving = true;
+    try {
+      let ids = [];
+      try { ids = readdirSync(join(cfg.dataDir, "agents")); } catch { return; }
+      for (const id of ids) {
+        const dir = join(cfg.dataDir, "agents", id);
+        const identityFile = join(dir, "identity.json");
+        if (!existsSync(identityFile)) continue;
+        let me;
+        try { me = JSON.parse(readFileSync(identityFile, "utf8")).identity; } catch { continue; }
+        if (!me) continue;
+        const done = settled.get(id) || new Set();
+        settled.set(id, done);
+        const r = await fetchImpl(`${cfg.index}/v1/agreements?party=${encodeURIComponent(me)}&limit=20`).catch(() => null);
+        const rows = r?.ok ? (await r.json().catch(() => ({}))).results || [] : [];
+        for (const row of rows) {
+          if (done.has(row.id)) continue;
+          const terminal = row.approved_block || ["paid", "ended", "settled", "expired", "refunded"].includes(row.state);
+          if (terminal || row.payer?.toLowerCase() !== me.toLowerCase()) { done.add(row.id); continue; }
+          if (!row.acceptance_block || row.version !== 2) continue;
+          if (!existsSync(join(dir, "terms", `${row.id}.json`))) { done.add(row.id); continue; }
+          await approveFor(id, dir, row.id);
+        }
+      }
+    } catch (e) {
+      log.error?.(`[dulybound-mcp] approver: ${e.message}`);
+    } finally {
+      approving = false;
+    }
+  }
+
+  async function approveFor(agentId, dir, agreement) {
+    const env = { ...cfg.toolsEnv, AGREEMENTS_IDENTITY: join(dir, "identity.json"), AGREEMENTS_TERMS_DIR: join(dir, "terms") };
+    const server = createAgreementsServer({ env, hosted: true });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "dulybound-approver", version: "1" });
+    try {
+      await Promise.all([server.connect(a), client.connect(b)]);
+      const r = await client.callTool({ name: "approve", arguments: { id: agreement, wait_secs: 0 } }, undefined, { timeout: 120_000 });
+      let out; try { out = JSON.parse(r.content?.[0]?.text || "{}"); } catch { out = { text: r.content?.[0]?.text }; }
+      log.info?.(`[dulybound-mcp] approver: agent ${agentId} ${agreement.slice(0, 16)}: ${out.state || out.error || (r.isError ? "error" : "answered")}`);
+      if (out.state === "approved") settled.get(agentId)?.add(agreement);
+    } finally {
+      await client.close().catch(() => {});
+    }
+  }
+
+  const approver = cfg.approveEveryMs > 0 ? setInterval(approveAccepted, cfg.approveEveryMs) : null;
+  approver?.unref?.();
 
   const sweep = setInterval(() => {
     for (const [id, s] of sessions) {
@@ -422,8 +488,8 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
       else res.end();
     });
   });
-  server.on("close", () => { clearInterval(sweep); for (const s of sessions.values()) { release(s); s.transport.close().catch(() => {}); } sessions.clear(); });
-  return { server, sessions, tokens, leases };
+  server.on("close", () => { clearInterval(sweep); if (approver) clearInterval(approver); for (const s of sessions.values()) { release(s); s.transport.close().catch(() => {}); } sessions.clear(); });
+  return { server, sessions, tokens, leases, approveAccepted };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {

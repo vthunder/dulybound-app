@@ -4,7 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
-import { mkdtempSync, existsSync, readFileSync } from "node:fs";
+import { mkdtempSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -34,12 +34,17 @@ const PEOPLE = {
   2: [handed(43, "riya+claude@users.example.com", "Riya's Claude")],
 };
 const TOKENS = { sam: 1, "sam-too": 1, riya: 2 };
-let fake, app, base, data, accountCalls = 0, made = 0;
+let fake, app, base, data, accountCalls = 0, made = 0, indexRows = [];
+const logged = [];
 
 before(async () => {
   fake = http.createServer(async (req, res) => {
     let raw = ""; for await (const c of req) raw += c;
     const send = (status, body) => { res.writeHead(status, { "content-type": "application/json" }); res.end(JSON.stringify(body)); };
+    if (req.url.startsWith("/v1/agreements?")) {
+      const party = new URL(req.url, "http://x").searchParams.get("party");
+      return send(200, { results: indexRows.filter((r) => r.payer === party || r.payee === party) });
+    }
     if (req.headers.authorization !== `Bearer ${SECRET}`) return send(401, { error: "unauthorized" });
     const body = JSON.parse(raw);
     const account = TOKENS[body.token];
@@ -64,8 +69,8 @@ before(async () => {
   });
   await new Promise((r) => fake.listen(0, "127.0.0.1", r));
   data = mkdtempSync(join(tmpdir(), "dulybound-mcp-"));
-  const cfg = settings({ DULYBOUND_ORIGIN: `http://127.0.0.1:${fake.address().port}`, DULYBOUND_MCP_SECRET: SECRET, DATA_DIR: data, MCP_ORIGIN: "https://mcp.example", SBO_DAEMON: "http://127.0.0.1:9", AGREEMENTS_RELAY: "http://127.0.0.1:9" });
-  app = createApp(cfg, { log: { error() {}, info() {} } });
+  const cfg = settings({ DULYBOUND_ORIGIN: `http://127.0.0.1:${fake.address().port}`, DULYBOUND_MCP_SECRET: SECRET, DATA_DIR: data, MCP_ORIGIN: "https://mcp.example", SBO_DAEMON: "http://127.0.0.1:9", AGREEMENTS_RELAY: "http://127.0.0.1:9", AGREEMENTS_INDEX: `http://127.0.0.1:${fake.address().port}`, APPROVE_EVERY_MS: "0" });
+  app = createApp(cfg, { log: { error() {}, info: (m) => logged.push(m) } });
   await new Promise((r) => app.server.listen(0, "127.0.0.1", r));
   base = `http://127.0.0.1:${app.server.address().port}`;
 });
@@ -184,4 +189,22 @@ test("one session per agent: a second is refused, takes over only when told, and
   } finally {
     await first.c.close();
   }
+});
+
+test("the approver approves an agent's accepted deals it pays for, and nothing else", async () => {
+  // Agent 42 (sam+claude) has been used; its terms for three deals are here.
+  const me = "sam+claude@users.example.com";
+  for (const id of ["agr_accepted", "agr_proposed", "agr_approved"]) writeFileSync(join(data, "agents", "42", "terms", `${id}.json`), "{}");
+  const row = (id, more) => ({ id, version: 2, state: "accepted", payer: me, payee: "glossa@x.test", proposal_block: 1, ...more });
+  indexRows = [
+    row("agr_accepted", { acceptance_block: 2 }),
+    row("agr_proposed", { state: "proposed" }),
+    row("agr_approved", { acceptance_block: 2, approved_block: 3, state: "approved" }),
+    row("agr_selling", { acceptance_block: 2, payer: "glossa@x.test", payee: me }),
+    row("agr_no_terms", { acceptance_block: 2 }),
+  ];
+  logged.length = 0;
+  await app.approveAccepted();
+  const tried = logged.filter((m) => m.includes("approver:")).map((m) => m.match(/agr_[a-z_]+/)?.[0]);
+  assert.deepEqual(tried, ["agr_accepted"]);
 });
