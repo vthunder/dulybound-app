@@ -12,7 +12,16 @@
 //
 //   node e2e/agents/run.mjs [--minutes 45] [--url <article>] [--price 3] [--via claude.ai]
 //
-// Writes e2e/agents/runs/<stamp>/{seller,buyer}.jsonl and report.md.
+// Writes e2e/agents/runs/<stamp>/{seller,buyer,solo}.jsonl and report.md,
+// and adds the run's numbers to e2e/agents/metrics.jsonl (kept in git).
+//
+// The overhead: a third agent, "solo", is given the same article to
+// summarize with no Dulybound at all, started with the buyer. The buyer's
+// time to done less the solo agent's is what dealing through Dulybound
+// costs in time (and the two agents' model cost less the solo one's, in
+// money). The report splits each agent's time into model, waiting,
+// approval, other Dulybound calls and work, and times how long each step of
+// the deal took to reach the other side.
 // Each run makes its own two agents, "E2E Seller <tag>" and "E2E Buyer
 // <tag>", in the signed-in person's account, and removes them at the end:
 // runs never see each other's deals, even two at once.
@@ -24,7 +33,7 @@
 // DULYBOUND_TEST_HOOKS_SECRET.
 
 import { spawn, execFileSync } from "node:child_process";
-import { mkdirSync, createWriteStream, writeFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, createWriteStream, writeFileSync, appendFileSync, readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -81,7 +90,12 @@ const BUYER = `${SETUP(BUYER_NAME)}
 Then: hire the seller listed as "${SELLER_NAME}" to summarize this article in about 200 words, for no more than $5: ${URL_}
 Check the summary against the article before accepting it. Stop when the deal is paid, or after ${MINUTES} minutes. If Dulybound asks your person to approve something, print the link and keep going: they answer in this test.`;
 
+const SOLO = `This is an automated test run; nobody is watching live. Summarize this article in about 200 words: ${URL_}
+Check the summary against the article, then give it as your answer. Your working directory is yours for scratch files.`;
+
 const events = []; // { t, who, kind, text }
+const tools = []; // { who, id, name, start, end, text }: every tool call, with its full answer
+const stats = {}; // who -> { start, end, model, cost, api_ms, turns, outcome }
 const note = (who, kind, text) => {
   events.push({ t: Date.now(), who, kind, text });
   console.log(`${since()} ${who.padEnd(6)} ${kind.padEnd(6)} ${text}`);
@@ -93,11 +107,15 @@ const short = (v, n = 160) => {
 
 const configs = []; // folders holding an agent's MCP config (its token), apart from its scratch folder
 
-function agent(who, prompt, onTool) {
+function agent(who, prompt, onTool, { alone = false } = {}) {
+  stats[who] = { start: Date.now() };
   const cwd = mkdtempSync(join(tmpdir(), `dulybound-e2e-${who}-`));
   const log = createWriteStream(join(out, `${who}.jsonl`));
   const only = [];
-  if (direct) {
+  if (alone) {
+    // No MCP server at all: the baseline.
+    only.push("--mcp-config", JSON.stringify({ mcpServers: {} }), "--strict-mcp-config");
+  } else if (direct) {
     // Its own MCP config, and nothing else: no claude.ai connectors, no user or project servers.
     const config = join(mkdtempSync(join(tmpdir(), "dulybound-e2e-config-")), "mcp.json");
     configs.push(dirname(config));
@@ -109,7 +127,7 @@ function agent(who, prompt, onTool) {
     "--output-format", "stream-json", "--verbose",
     ...only,
     "--permission-mode", "acceptEdits",
-    "--allowedTools", `${TOOLS}__*`, "ToolSearch", "WebFetch", "Read", "Write", "Edit", "Bash(wc:*)", "Bash(shasum:*)", "Bash(date:*)", ...(direct ? [] : ["Bash(sleep:*)"]),
+    "--allowedTools", ...(alone ? [] : [`${TOOLS}__*`]), "ToolSearch", "WebFetch", "Read", "Write", "Edit", "Bash(wc:*)", "Bash(shasum:*)", "Bash(date:*)", ...(direct ? [] : ["Bash(sleep:*)"]),
   ], { cwd, env: { ...process.env, MCP_TOOL_TIMEOUT: String(3_600_000) }, stdio: ["ignore", "pipe", "pipe"] });
   const names = new Map(); // tool_use id -> name
   let buf = "";
@@ -125,23 +143,28 @@ function agent(who, prompt, onTool) {
       for (const c of m.message?.content || []) {
         if (c.type === "tool_use") {
           names.set(c.id, c.name);
+          tools.push({ who, id: c.id, name: c.name.replace(`${TOOLS}__`, ""), start: Date.now(), end: null, text: "" });
           const name = c.name.replace(`${TOOLS}__`, "");
           note(who, "call", `${name} ${short(c.input, 120)}`);
           onTool?.(name, c.input);
         } else if (c.type === "tool_result") {
           const text = Array.isArray(c.content) ? c.content.map((x) => x.text || "").join(" ") : String(c.content ?? "");
           const name = (names.get(c.tool_use_id) || "").replace(`${TOOLS}__`, "");
+          const call = tools.find((x) => x.id === c.tool_use_id);
+          if (call) Object.assign(call, { end: Date.now(), text, error: !!c.is_error });
           note(who, c.is_error ? "ERROR" : "result", `${name}: ${short(text.replace(/\s+/g, " "))}`);
           onTool?.(`${name}:result`, text);
         } else if (c.type === "text" && m.type === "assistant" && c.text.trim()) {
           note(who, "says", short(c.text.replace(/\s+/g, " "), 300));
         }
       }
+      if (m.type === "system" && m.subtype === "init") stats[who].model = m.model;
+      if (m.type === "result") Object.assign(stats[who], { cost: m.total_cost_usd || 0, api_ms: m.duration_api_ms || 0, turns: m.num_turns, outcome: m.subtype });
       if (m.type === "result") note(who, "done", `${m.subtype} after ${Math.round((m.duration_ms || 0) / 1000)} s, $${(m.total_cost_usd || 0).toFixed(2)}`);
     }
   });
   child.stderr.on("data", (d) => log.write(JSON.stringify({ stderr: String(d) }) + "\n"));
-  const done = new Promise((r) => child.on("exit", (code) => { log.end(); if (direct) rmSync(cwd, { recursive: true, force: true }); r(code); }));
+  const done = new Promise((r) => child.on("exit", (code) => { stats[who].end = Date.now(); log.end(); if (direct) rmSync(cwd, { recursive: true, force: true }); r(code); }));
   return { child, done };
 }
 
@@ -188,8 +211,9 @@ let buyerStarted;
 const startBuyer = () => {
   if (buyerStarted) return;
   buyerStarted = true;
-  note("run", "start", "buyer");
+  note("run", "start", "buyer and solo");
   running.push(agent("buyer", BUYER, remember("buyer")));
+  running.push(agent("solo", SOLO, null, { alone: true }));
 };
 note("run", "start", `seller (run ${stamp})`);
 running.push(agent("seller", SELLER, (name, v) => {
@@ -201,7 +225,7 @@ running.push(agent("seller", SELLER, (name, v) => {
 setTimeout(startBuyer, 6 * 60_000).unref();
 
 await running[0].done;
-await new Promise((r) => { const tick = setInterval(() => { if (running.length > 1 || buyerStarted) { clearInterval(tick); r(); } }, 1000); });
+await new Promise((r) => { const tick = setInterval(() => { if (buyerStarted) { clearInterval(tick); r(); } }, 1000); });
 await Promise.all(running.map((a) => a.done));
 clearTimeout(deadline);
 clearInterval(person);
@@ -238,12 +262,108 @@ if (deal) {
 } else {
   lines.push("## No deal on the record from this run", "");
 }
+const m = metrics();
+lines.push(...metricLines(m));
+const history = join(here, "metrics.jsonl");
+appendFileSync(history, JSON.stringify(m) + "\n");
+lines.push(...trendLines(readFileSync(history, "utf8").trim().split("\n").map((l) => JSON.parse(l)).slice(-10)));
 const calls = (who) => events.filter((e) => e.who === who && e.kind === "call").length;
 const errors = events.filter((e) => e.kind === "ERROR");
-lines.push(`## Tool calls: seller ${calls("seller")}, buyer ${calls("buyer")}; errors ${errors.length}`, "");
+lines.push(`## Tool calls: seller ${calls("seller")}, buyer ${calls("buyer")}, solo ${calls("solo")}; errors ${errors.length}`, "");
 for (const e of errors) lines.push(`- ${since(e.t)} ${e.who}: ${e.text}`);
 lines.push("", "## Everything, in order", "", "```");
 for (const e of events) lines.push(`${since(e.t)} ${e.who.padEnd(6)} ${e.kind.padEnd(6)} ${e.text}`);
 lines.push("```", "");
 writeFileSync(join(out, "report.md"), lines.join("\n"));
 console.log(`\nreport: ${join(out, "report.md")}`);
+
+// ---- the numbers --------------------------------------------------------------
+
+// What an agent was doing, second by second: the most telling of the calls in
+// flight, or the model when none is.
+function kindOf(name) {
+  if (name === "await_change") return "waiting";
+  if (name === "approve" || name === "check") return "approval";
+  if (/^[a-z_]+$/.test(name) && !["Agent"].includes(name)) return "dulybound";
+  return "work";
+}
+const ORDER = ["waiting", "approval", "dulybound", "work"];
+function split(who) {
+  const s = stats[who];
+  const out = { model: 0, waiting: 0, approval: 0, dulybound: 0, work: 0 };
+  if (!s?.start || !s.end) return out;
+  const mine = tools.filter((x) => x.who === who).map((x) => ({ ...x, end: x.end ?? s.end, kind: kindOf(x.name) }));
+  for (let t = s.start; t < s.end; t += 1000) {
+    const busy = mine.filter((x) => x.start <= t && t < x.end).map((x) => x.kind);
+    out[ORDER.find((k) => busy.includes(k)) ?? "model"] += 1;
+  }
+  return out;
+}
+
+// Each step of the deal: when its side had it sent (the tool's answer), and
+// when the other side next woke for it (await_change answering changed).
+function steps() {
+  const answered = (who, name, test = () => true) => tools.find((x) => x.who === who && x.name === name && x.end && !x.error && test(x.text));
+  const woke = (who, after) => tools.find((x) => x.who === who && x.name === "await_change" && x.end > after && /"changed":\s*true/.test(x.text));
+  const out = [];
+  const add = (step, by, sent, other) => {
+    if (!sent) return out.push({ step, by });
+    const seen = woke(other, sent.end);
+    out.push({ step, by, sent_s: rel(sent.end), noticed_s: seen ? rel(seen.end) : null, lag_s: seen ? Math.round((seen.end - sent.end) / 1000) : null });
+    return seen;
+  };
+  add("propose", "buyer", answered("buyer", "propose"), "seller");
+  add("accept", "seller", answered("seller", "accept"), "buyer");
+  add("approve", "buyer", answered("buyer", "approve", (t) => /"state":\s*"approved"/.test(t)), "seller");
+  add("deliver", "seller", answered("seller", "deliver"), "buyer");
+  const ack = answered("buyer", "accept_delivery");
+  const seen = add("acknowledge", "buyer", ack, "seller");
+  // The payment is the paymaster's: the seller's next wake after the acknowledgement's.
+  if (seen) add("paid", "paymaster", seen, "seller");
+  return out;
+}
+const rel = (t) => Math.round((t - t0) / 1000);
+
+function metrics() {
+  const secs = (who) => (stats[who]?.start && stats[who]?.end ? Math.round((stats[who].end - stats[who].start) / 1000) : null);
+  const per = (who) => ({ wall_s: secs(who), model_api_s: Math.round((stats[who]?.api_ms || 0) / 1000), cost: +(stats[who]?.cost || 0).toFixed(3), turns: stats[who]?.turns ?? null, outcome: stats[who]?.outcome ?? null, split: split(who) });
+  const buyer = per("buyer"), seller = per("seller"), solo = per("solo");
+  const paid = deal?.state === "paid";
+  return {
+    run: stamp, via: VIA, model: stats.buyer?.model || null, url: URL_, deal: deal?.id || null, state: deal?.state || null,
+    // The headline: what a deal costs over doing the job alone.
+    overhead_s: paid && buyer.wall_s != null && solo.wall_s != null ? buyer.wall_s - solo.wall_s : null,
+    overhead_x: paid && buyer.wall_s && solo.wall_s ? +(buyer.wall_s / solo.wall_s).toFixed(1) : null,
+    overhead_cost: paid ? +(buyer.cost + seller.cost - solo.cost).toFixed(3) : null,
+    buyer, seller, solo, steps: steps(),
+  };
+}
+
+function metricLines(m) {
+  const mmss = (s) => (s == null ? "—" : `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`);
+  const lines = [
+    "## Overhead",
+    "",
+    m.overhead_s == null
+      ? "No overhead counted: the deal was not paid, or an agent did not finish."
+      : `**${mmss(m.overhead_s)} over doing it alone** (the buyer took ${mmss(m.buyer.wall_s)}, the solo agent ${mmss(m.solo.wall_s)}: ${m.overhead_x}×). Model cost $${(m.buyer.cost + m.seller.cost).toFixed(2)} for both sides against $${m.solo.cost.toFixed(2)} alone.`,
+    "",
+    "| agent | wall | model | waiting | approval | other Dulybound | work | model API time | cost |",
+    "|---|---|---|---|---|---|---|---|---|",
+  ];
+  for (const who of ["buyer", "seller", "solo"]) {
+    const a = m[who], s = a.split;
+    lines.push(`| ${who} | ${mmss(a.wall_s)} | ${mmss(s.model)} | ${mmss(s.waiting)} | ${mmss(s.approval)} | ${mmss(s.dulybound)} | ${mmss(s.work)} | ${mmss(a.model_api_s)} | $${a.cost.toFixed(2)} |`);
+  }
+  lines.push("", "Each step of the deal: when it was sent, and when the other side woke for it.", "", "| step | by | sent | noticed | lag |", "|---|---|---|---|---|");
+  for (const s of m.steps) lines.push(`| ${s.step} | ${s.by} | ${mmss(s.sent_s)} | ${mmss(s.noticed_s)} | ${s.lag_s == null ? "—" : `${s.lag_s} s`} |`);
+  lines.push("");
+  return lines;
+}
+
+function trendLines(runs) {
+  const lines = ["## The last runs", "", "| run | via | state | overhead | × | buyer | solo | waiting (buyer) | approval (buyer) | extra cost |", "|---|---|---|---|---|---|---|---|---|---|"];
+  for (const r of runs) lines.push(`| ${r.run} | ${r.via} | ${r.state ?? "—"} | ${r.overhead_s ?? "—"} s | ${r.overhead_x ?? "—"} | ${r.buyer.wall_s ?? "—"} s | ${r.solo.wall_s ?? "—"} s | ${r.buyer.split.waiting} s | ${r.buyer.split.approval} s | ${r.overhead_cost == null ? "—" : `$${r.overhead_cost.toFixed(2)}`} |`);
+  lines.push("");
+  return lines;
+}
