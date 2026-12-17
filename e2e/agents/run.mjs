@@ -262,6 +262,8 @@ if (deal) {
 } else {
   lines.push("## No deal on the record from this run", "");
 }
+// The raw timings, so the numbers can be counted again later.
+writeFileSync(join(out, "timings.json"), JSON.stringify({ t0, stats, tools: tools.map(({ text, ...t }) => ({ ...t, text: text.slice(0, 2000) })), deal }));
 const m = metrics();
 lines.push(...metricLines(m));
 const history = join(here, "metrics.jsonl");
@@ -287,8 +289,8 @@ function kindOf(name) {
   if (/^[a-z_]+$/.test(name) && !["Agent"].includes(name)) return "dulybound";
   return "work";
 }
-const ORDER = ["waiting", "approval", "dulybound", "work"];
 function split(who) {
+  const ORDER = ["waiting", "approval", "dulybound", "work"];
   const s = stats[who];
   const out = { model: 0, waiting: 0, approval: 0, dulybound: 0, work: 0 };
   if (!s?.start || !s.end) return out;
@@ -322,7 +324,7 @@ function steps() {
   if (seen) add("paid", "paymaster", seen, "seller");
   return out;
 }
-const rel = (t) => Math.round((t - t0) / 1000);
+function rel(t) { return Math.round((t - t0) / 1000); }
 
 function metrics() {
   const secs = (who) => (stats[who]?.start && stats[who]?.end ? Math.round((stats[who].end - stats[who].start) / 1000) : null);
