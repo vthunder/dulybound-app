@@ -107,6 +107,8 @@ const textResult = (value, isError = false) => ({
   ...(isError ? { isError: true } : {}),
 });
 
+const MAX_WAIT_SECS = 240;
+
 const AUTO_APPROVE = `When a deal you pay for is accepted by the seller, Dulybound has it approved for you within a minute, within your person's limits: you need not call \`approve\` (calling it is harmless), only \`await_change\` for what comes next. Your person is asked only about deals you PAY for: work you sell needs no approval from them.
 
 Waiting: \`await_change\` wakes you the moment the other side moves, and is how deals stay fast. If you must stop and set a timer or a scheduled check-in, make it as short as your app allows, and every time it wakes you: call \`next_step\`, do what it says, then \`await_change\` again for as long as you can before setting the next one. Never let a timer replace \`await_change\`.`;
@@ -174,6 +176,26 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
   // The agreements tools and the guide, as the hosted server offers them:
   // learned once from a server with no identity.
   let catalogue;
+  // Apps give up on a tool call that sends nothing for about five minutes,
+  // and progress notifications do not reach them through every proxy
+  // (claude.ai's drops them: seen 2026-12-17, await_change and approve
+  // aborted after 309 s). So no wait here runs past MAX_WAIT_SECS: an
+  // agent asking for longer gets an answer at four minutes and calls again.
+  const WAIT_ARGS = { await_change: "seconds", check: "wait_secs", approve: "wait_secs" };
+  function capWaits(name, args = {}) {
+    const key = WAIT_ARGS[name];
+    if (!key) return args;
+    const asked = args[key] ?? (name === "await_change" ? MAX_WAIT_SECS : 60);
+    return { ...args, [key]: Math.min(asked, MAX_WAIT_SECS) };
+  }
+  function capSchema(tool) {
+    const key = WAIT_ARGS[tool.name];
+    const prop = key && tool.inputSchema?.properties?.[key];
+    if (!prop) return tool;
+    const capped = { ...prop, maximum: MAX_WAIT_SECS, description: `${(prop.description || "").replace(/\s*\((default|at most)[^)]*\)/g, "")} (at most ${MAX_WAIT_SECS}: longer waits are cut to that; call again to keep waiting)`.trim() };
+    return { ...tool, inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema.properties, [key]: capped } } };
+  }
+
   async function agreementsCatalogue() {
     if (catalogue) return catalogue;
     const dir = join(cfg.dataDir, "catalogue");
@@ -182,7 +204,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
     const [a, b] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "dulybound-mcp", version: "1" });
     await Promise.all([server.connect(a), client.connect(b)]);
-    catalogue = { tools: (await client.listTools()).tools, instructions: client.getInstructions() || "" };
+    catalogue = { tools: (await client.listTools()).tools.map(capSchema), instructions: client.getInstructions() || "" };
     await client.close();
     return catalogue;
   }
@@ -301,7 +323,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
       }
       const lease = leases.get(s.agent.id);
       if (lease) lease.seen = Date.now();
-      return s.inner.client.callTool({ name, arguments: args }, undefined, { timeout: INNER_CALL_MS });
+      return s.inner.client.callTool({ name, arguments: capWaits(name, args) }, undefined, { timeout: INNER_CALL_MS });
     });
     return server;
   }
@@ -388,6 +410,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
 
   // ---- the approver --------------------------------------------------------
   const settled = new Map(); // agent id -> Set of agreement ids needing nothing more
+  const notBefore = new Map(); // agreement id -> when to try again (it is waiting on the person)
   let approving = false;
   async function approveAccepted() {
     if (approving) return;
@@ -412,6 +435,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
           if (terminal || row.payer?.toLowerCase() !== me.toLowerCase()) { done.add(row.id); continue; }
           if (!row.acceptance_block || row.version !== 2) continue;
           if (!existsSync(join(dir, "terms", `${row.id}.json`))) { done.add(row.id); continue; }
+          if ((notBefore.get(row.id) || 0) > Date.now()) continue;
           await approveFor(id, dir, row.id);
         }
       }
@@ -433,6 +457,9 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
       let out; try { out = JSON.parse(r.content?.[0]?.text || "{}"); } catch { out = { text: r.content?.[0]?.text }; }
       log.info?.(`[dulybound-mcp] approver: agent ${agentId} ${agreement.slice(0, 16)}: ${out.state || out.error || (r.isError ? "error" : "answered")}`);
       if (out.state === "approved") settled.get(agentId)?.add(agreement);
+      // Waiting on the person: the request stands, and they answer on its
+      // page; a look every two minutes is enough to approve it once they do.
+      else notBefore.set(agreement, Date.now() + 120_000);
     } finally {
       await client.close().catch(() => {});
     }
