@@ -1,17 +1,29 @@
-// dulybound-mcp: the hosted connector. Serves the agreements tools over MCP
-// (Streamable HTTP) for agents Dulybound runs for people.
+// dulybound-mcp: Dulybound's connector. Serves the agreements tools over MCP
+// (Streamable HTTP) to apps (claude.ai, Claude Code) for people's agents.
 //
 // A client adds https://mcp.dulybound.org by its address. Without a token
 // it is answered 401 with the protected-resource metadata, which names
 // Dulybound as the authorization server (oauth.rs there): the client
 // registers, the person allows it on Dulybound's connect page, and the
-// client comes back with a bearer token. Each token is turned into its agent
-// by Dulybound's internal call (hosted.rs there), cached for a minute, so a
-// token withdrawn on My agents stops working within a minute.
+// client comes back with a bearer token. A token is the PERSON's, not one
+// agent's: Dulybound's internal calls (hosted.rs there) turn it into the
+// person's account and agents. The account answer is cached for a minute,
+// so a token withdrawn on My agents stops working within a minute.
 //
-// One MCP session is one agreements-mcp server (`createAgreementsServer`,
-// hosted mode) for the token's agent, its identity file and state under
-// DATA_DIR/agents/<agent id>/. A session idle for 30 minutes is closed.
+// A session starts with no agent. It picks one with the tools here:
+//   agents      the person's agents, and which are in use by another session
+//   use_agent   act as one of them (take_over to take it from another session)
+//   new_agent   make one and act as it
+// Until then every agreements tool answers that an agent must be picked.
+// Each agent is held by one session at a time: a lease, renewed by each call,
+// that lapses after LEASE_MS idle or when its session ends. So two sessions
+// (a claude.ai chat and a Claude Code folder, say) never act as the same
+// agent without the person saying so.
+//
+// Once picked, the session's calls go to an agreements-mcp server
+// (`createAgreementsServer`, hosted mode) for that agent, with its identity
+// file and state under DATA_DIR/agents/<agent id>/. A session idle for 30
+// minutes is closed.
 //
 // A tool call that runs long (`await_change` waits up to 30 minutes) is kept
 // alive with a progress notification every 10 seconds, when the client gave
@@ -21,21 +33,27 @@
 //   PORT                   where to listen (dokku sets 5000)
 //   MCP_ORIGIN             this server's public origin (https://mcp.dulybound.org)
 //   DULYBOUND_ORIGIN       Dulybound, the authorization server and manager
-//   DULYBOUND_INTERNAL     where to make the internal call, if not DULYBOUND_ORIGIN
-//   DULYBOUND_MCP_SECRET   what the internal call presents
+//   DULYBOUND_INTERNAL     where to make the internal calls, if not DULYBOUND_ORIGIN
+//   DULYBOUND_MCP_SECRET   what the internal calls present
 //   DATA_DIR               agents' state (a storage mount; default ./data)
 //   and the agreements tools' own: SBO_DAEMON, SBO_REPO, AGREEMENTS_INDEX,
 //   AGREEMENTS_RELAY, AGREEMENTS_COMMUNITY, BROWSERID_BROKER.
 
 import http from "node:http";
 import { randomUUID, createHash } from "node:crypto";
-import { mkdirSync, writeFileSync, renameSync } from "node:fs";
+import { mkdirSync, writeFileSync, renameSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { ListToolsRequestSchema, CallToolRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { createAgreementsServer } from "@browserid-ng/agreements-mcp";
 import { fromCredentials } from "@browserid-ng/agreements";
 
 const PASSED_ON = ["SBO_DAEMON", "SBO_REPO", "AGREEMENTS_INDEX", "AGREEMENTS_RELAY", "AGREEMENTS_COMMUNITY", "BROWSERID_BROKER"];
+/** An inner tool call may wait this long (await_change waits up to 30 minutes). */
+const INNER_CALL_MS = 2 * 60 * 60_000;
 
 export function settings(env = process.env) {
   const origin = (v, d) => (v || d).replace(/\/+$/, "");
@@ -50,6 +68,7 @@ export function settings(env = process.env) {
     toolsEnv: Object.fromEntries(PASSED_ON.filter((k) => env[k]).map((k) => [k, env[k]])),
     cacheMs: Number(env.TOKEN_CACHE_MS || 60_000),
     idleMs: Number(env.SESSION_IDLE_MS || 30 * 60_000),
+    leaseMs: Number(env.LEASE_MS || 15 * 60_000),
     heartbeatMs: Number(env.HEARTBEAT_MS || 10_000),
   };
 }
@@ -66,9 +85,51 @@ function writeAtomic(file, text) {
   renameSync(tmp, file);
 }
 
+const ago = (ms) => {
+  const m = Math.round(ms / 60_000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  return h < 48 ? `${h} h ago` : `${Math.round(h / 24)} days ago`;
+};
+
+const textResult = (value, isError = false) => ({
+  content: [{ type: "text", text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }],
+  ...(isError ? { isError: true } : {}),
+});
+
+const PICK = `Before anything else, pick which of your person's agents you act as in this session. Call \`agents\`: it lists their agents, where and when each was last used, and whether another session is using one now. Tell your person what you found and ask which to use, unless they already said; then \`use_agent\`, or \`new_agent\` to make one (with a name they choose, if they give one). Never take over an agent another session is using (\`take_over\`) without your person's say-so. Every deal tool answers "pick an agent first" until you have.`;
+
+const OWN_TOOLS = [
+  {
+    name: "agents",
+    title: "List your person's agents",
+    description: "Your person's agents on Dulybound that you can act as: `{ agents: [{ id, name, address, last_used, last_used_from, in_use_by_another_session, last_active }], acting_as }`. Call it first in every session. Ask your person which to use, then `use_agent` or `new_agent`.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
+    name: "use_agent",
+    title: "Act as one of your person's agents",
+    description: "Act as this agent for the rest of the session: every deal tool then works as it. `agent` is its id or address from `agents`. Refused while another session is using it (`in_use`), unless `take_over` is true, which only your person may decide: the other session then stops acting as it.",
+    inputSchema: {
+      type: "object",
+      properties: { agent: { type: ["string", "number"], description: "the agent's id or address" }, take_over: { type: "boolean" } },
+      required: ["agent"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "new_agent",
+    title: "Make a new agent for your person",
+    description: "Make a new agent for your person and act as it. `name` (optional) is the name your person gives it, e.g. \"Summarizer\": letters, digits, spaces, dots, hyphens; its address is made from it. Without one it is named after this app. A new agent asks your person before every deal until they say otherwise.",
+    inputSchema: { type: "object", properties: { name: { type: "string" } }, additionalProperties: false },
+  },
+];
+
 export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) {
   const tokens = new Map(); // sha256(token) -> { at, answer }
-  const sessions = new Map(); // session id -> { transport, server, agentId, seen }
+  const sessions = new Map(); // session id -> session state (see openSession)
+  const leases = new Map(); // agent id -> { sessionId, seen }
   const resourceMetadata = `${cfg.mcpOrigin}/.well-known/oauth-protected-resource`;
 
   const unauthorized = (res, description) =>
@@ -76,31 +137,159 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
       "www-authenticate": `Bearer resource_metadata="${resourceMetadata}", error="invalid_token", error_description="${description}"`,
     });
 
-  /** The agent a token is for: { ok, status, agent } from the internal call, cached. */
-  async function agentFor(token) {
-    const key = createHash("sha256").update(token).digest("hex");
-    const hit = tokens.get(key);
-    if (hit && Date.now() - hit.at < cfg.cacheMs) return hit.answer;
-    const r = await fetchImpl(`${cfg.internal}/internal/mcp/agent`, {
+  async function internal(call, body) {
+    const r = await fetchImpl(`${cfg.internal}/internal/mcp/${call}`, {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${cfg.secret}` },
-      body: JSON.stringify({ token }),
+      body: JSON.stringify(body),
     });
-    const body = await r.json().catch(() => ({}));
-    const answer = { status: r.status, body };
+    return { status: r.status, body: await r.json().catch(() => ({})) };
+  }
+
+  /** The person a token is for: { status, body: { account_id, agents } }, cached. */
+  async function accountFor(token, fresh = false) {
+    const key = createHash("sha256").update(token).digest("hex");
+    const hit = tokens.get(key);
+    if (!fresh && hit && Date.now() - hit.at < cfg.cacheMs) return hit.answer;
+    const answer = await internal("account", { token });
     // Only answers about the token are kept; a failure of the call is not.
-    if (r.status === 200 || r.status === 401 || r.status === 403) tokens.set(key, { at: Date.now(), answer });
+    if (answer.status === 200 || answer.status === 401) tokens.set(key, { at: Date.now(), answer });
     if (tokens.size > 10_000) for (const [k, v] of tokens) if (Date.now() - v.at >= cfg.cacheMs) tokens.delete(k);
     return answer;
   }
 
-  /** The agent's folder, with a fresh identity file made from what Dulybound handed. */
-  function prepare(found) {
-    const dir = join(cfg.dataDir, "agents", String(found.agent_id));
+  // The agreements tools and the guide, as the hosted server offers them:
+  // learned once from a server with no identity.
+  let catalogue;
+  async function agreementsCatalogue() {
+    if (catalogue) return catalogue;
+    const dir = join(cfg.dataDir, "catalogue");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const server = createAgreementsServer({ env: { ...cfg.toolsEnv, AGREEMENTS_IDENTITY: join(dir, "none.json"), AGREEMENTS_TERMS_DIR: dir }, hosted: true });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "dulybound-mcp", version: "1" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    catalogue = { tools: (await client.listTools()).tools, instructions: client.getInstructions() || "" };
+    await client.close();
+    return catalogue;
+  }
+
+  function agentDir(agentId) {
+    const dir = join(cfg.dataDir, "agents", String(agentId));
     mkdirSync(join(dir, "terms"), { recursive: true, mode: 0o700 });
+    return dir;
+  }
+
+  function lastUse(agentId) {
+    try { return JSON.parse(readFileSync(join(cfg.dataDir, "agents", String(agentId), "last-used.json"), "utf8")); } catch { return null; }
+  }
+
+  /** The lease on an agent, if a live session other than `sessionId` holds it. */
+  function heldElsewhere(agentId, sessionId) {
+    const lease = leases.get(agentId);
+    if (!lease || lease.sessionId === sessionId) return null;
+    if (!sessions.has(lease.sessionId) || Date.now() - lease.seen > cfg.leaseMs) { leases.delete(agentId); return null; }
+    return lease;
+  }
+
+  function release(s) {
+    if (s.agent && leases.get(s.agent.id)?.sessionId === s.id) leases.delete(s.agent.id);
+    s.inner?.client.close().catch(() => {});
+    s.inner = null;
+    s.agent = null;
+  }
+
+  /** Act as `found` (what /internal/mcp/agent handed) in session `s`. */
+  async function actAs(s, found) {
+    release(s);
+    const dir = agentDir(found.agent_id);
     const identity = join(dir, "identity.json");
     writeAtomic(identity, JSON.stringify(fromCredentials(found.credentials, found.device_key), null, 2));
-    return { dir, identity };
+    const env = { ...cfg.toolsEnv, AGREEMENTS_IDENTITY: identity, AGREEMENTS_TERMS_DIR: join(dir, "terms") };
+    const server = createAgreementsServer({ env, hosted: true });
+    const [a, b] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "dulybound-mcp", version: "1" });
+    await Promise.all([server.connect(a), client.connect(b)]);
+    s.inner = { client, server };
+    s.agent = { id: found.agent_id, name: found.display, address: found.identity };
+    leases.set(found.agent_id, { sessionId: s.id, seen: Date.now() });
+    writeAtomic(join(dir, "last-used.json"), JSON.stringify({ at: Date.now(), from: s.app }));
+    log.info?.(`[dulybound-mcp] session ${s.id.slice(0, 8)} (${s.app}) acts as agent ${found.agent_id}`);
+  }
+
+  const refusal = (r, what) => {
+    const b = r.body || {};
+    if (r.status === 401) return textResult("Your person's connection to Dulybound has ended. Ask them to connect this app again.", true);
+    return textResult({ error: b.error || b.reason || "refused", detail: b.detail || b.error || `${what} could not be done.` }, true);
+  };
+
+  async function ownTool(s, name, args) {
+    if (name === "agents") {
+      const r = await accountFor(s.token, true);
+      if (r.status !== 200) return refusal(r, "Listing the agents");
+      const agents = r.body.agents.map((a) => {
+        const lease = heldElsewhere(a.id, s.id);
+        const last = lastUse(a.id);
+        return {
+          id: a.id, name: a.display, address: a.identity, paused: a.paused || undefined,
+          last_used: last ? ago(Date.now() - last.at) : "never from an app",
+          last_used_from: last?.from,
+          in_use_by_another_session: !!lease,
+          last_active: lease ? ago(Date.now() - lease.seen) : undefined,
+        };
+      });
+      return textResult({
+        agents,
+        acting_as: s.agent ? `${s.agent.name} <${s.agent.address}>` : null,
+        note: agents.length ? "Ask your person which agent to act as, then use_agent; or new_agent." : "Your person has no agent yet: new_agent makes one.",
+      });
+    }
+    if (name === "use_agent") {
+      const want = String(args?.agent ?? "").trim().toLowerCase();
+      const r = await accountFor(s.token, true);
+      if (r.status !== 200) return refusal(r, "Picking the agent");
+      const a = r.body.agents.find((x) => String(x.id) === want || x.identity.toLowerCase() === want);
+      if (!a) return textResult({ error: "unknown_agent", detail: "Not one of your person's agents. Call `agents` for the list." }, true);
+      const lease = heldElsewhere(a.id, s.id);
+      if (lease && !args?.take_over) {
+        return textResult({ error: "in_use", detail: `${a.display} is in use by another session, last active ${ago(Date.now() - lease.seen)}. Ask your person: use another agent, make a new one, or take this one over (take_over: true), which stops the other session acting as it.` }, true);
+      }
+      if (lease) {
+        const other = sessions.get(lease.sessionId);
+        if (other) { release(other); other.takenOver = a.display; }
+      }
+      const got = await internal("agent", { token: s.token, agent_id: a.id });
+      if (got.status !== 200) return refusal(got, `Acting as ${a.display}`);
+      await actAs(s, got.body);
+      return textResult({ acting_as: `${got.body.display} <${got.body.identity}>`, next: "Tell your person which agent you are acting as, then carry on: next_step says what to do." });
+    }
+    if (name === "new_agent") {
+      const made = await internal("agents", { token: s.token, name: args?.name });
+      if (made.status !== 200) return refusal(made, "Making the agent");
+      tokens.clear();
+      await actAs(s, made.body);
+      return textResult({ made: `${made.body.display} <${made.body.identity}>`, acting_as: `${made.body.display} <${made.body.identity}>`, next: "Tell your person the new agent's name and address. It asks them before every deal until they say otherwise." });
+    }
+  }
+
+  /** The MCP server one session talks to: its own tools, then the agent's. */
+  async function sessionServer(s) {
+    const { tools, instructions } = await agreementsCatalogue();
+    const server = new Server({ name: "dulybound", version: "1" }, { capabilities: { tools: {} }, instructions: `${PICK}\n\n${instructions}` });
+    server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [...OWN_TOOLS, ...tools] }));
+    server.setRequestHandler(CallToolRequestSchema, async (req) => {
+      const { name, arguments: args } = req.params;
+      if (OWN_TOOLS.some((t) => t.name === name)) return ownTool(s, name, args);
+      if (!tools.some((t) => t.name === name)) return textResult(`No tool named ${name}.`, true);
+      if (!s.agent) {
+        if (s.takenOver) return textResult(`Another session took over ${s.takenOver}, with your person's say-so. Call \`agents\` and ask your person which agent to act as now.`, true);
+        return textResult("Pick an agent first: call `agents`, ask your person which to act as, then `use_agent` (or `new_agent`).", true);
+      }
+      const lease = leases.get(s.agent.id);
+      if (lease) lease.seen = Date.now();
+      return s.inner.client.callTool({ name, arguments: args }, undefined, { timeout: INNER_CALL_MS });
+    });
+    return server;
   }
 
   /** Keep a long tool call alive: progress every heartbeatMs until it answers. */
@@ -134,15 +323,24 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
     transport.onclose = () => { for (const t of beating.values()) clearInterval(t); beating.clear(); onclose?.(); };
   }
 
-  async function openSession(found) {
-    const { dir, identity } = prepare(found);
-    const env = { ...cfg.toolsEnv, AGREEMENTS_IDENTITY: identity, AGREEMENTS_TERMS_DIR: join(dir, "terms") };
-    const server = createAgreementsServer({ env, hosted: true });
+  async function openSession(token, accountId, app) {
+    const s = { id: null, token, accountId, app, agent: null, inner: null, seen: Date.now(), transport: null };
+    const server = await sessionServer(s);
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: () => randomUUID(),
-      onsessioninitialized: (id) => sessions.set(id, { transport, server, agentId: found.agent_id, seen: Date.now() }),
+      onsessioninitialized: (id) => {
+        s.id = id;
+        sessions.set(id, s);
+        log.info?.(`[dulybound-mcp] session ${id.slice(0, 8)} opened by ${app} for account ${accountId}`);
+      },
     });
-    transport.onclose = () => { if (transport.sessionId) sessions.delete(transport.sessionId); };
+    transport.onclose = () => {
+      if (!transport.sessionId) return;
+      const gone = sessions.get(transport.sessionId);
+      sessions.delete(transport.sessionId);
+      if (gone) { release(gone); log.info?.(`[dulybound-mcp] session ${transport.sessionId.slice(0, 8)} closed`); }
+    };
+    s.transport = transport;
     await server.connect(transport);
     withHeartbeat(transport);
     return transport;
@@ -150,7 +348,7 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
 
   const sweep = setInterval(() => {
     for (const [id, s] of sessions) {
-      if (Date.now() - s.seen > cfg.idleMs) { sessions.delete(id); s.transport.close().catch(() => {}); }
+      if (Date.now() - s.seen > cfg.idleMs) { sessions.delete(id); release(s); s.transport.close().catch(() => {}); }
     }
   }, 60_000);
   sweep.unref?.();
@@ -183,13 +381,12 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
     if (!bearer) return unauthorized(res, "Connect to Dulybound to use its tools.");
     let found;
     try {
-      found = await agentFor(bearer);
+      found = await accountFor(bearer);
     } catch (e) {
       log.error?.(`[dulybound-mcp] the internal call failed: ${e.message}`);
       return json(res, 503, { error: "unavailable", error_description: "Dulybound could not be reached. Try again in a moment." });
     }
     if (found.status === 401) return unauthorized(res, "The token is not live. Connect again.");
-    if (found.status === 403) return json(res, 403, { error: found.body.reason || "forbidden", error_description: found.body.error || "This agent may not act." });
     if (found.status !== 200) return json(res, 503, { error: "unavailable", error_description: "Dulybound could not be reached. Try again in a moment." });
 
     let body;
@@ -203,14 +400,17 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
     if (sid) {
       const s = sessions.get(sid);
       if (!s) return json(res, 404, { jsonrpc: "2.0", error: { code: -32001, message: "Session not found: start a new one" }, id: null });
-      // A session is its agent's: another token for another agent may not use it.
-      if (s.agentId !== found.body.agent_id) return json(res, 403, { error: "forbidden", error_description: "This session belongs to another agent." });
+      // A session is its person's: another person's token may not use it.
+      if (s.accountId !== found.body.account_id) return json(res, 403, { error: "forbidden", error_description: "This session belongs to someone else." });
+      s.token = bearer; // a refreshed token carries on the same session
       s.seen = Date.now();
       transport = s.transport;
-    } else if (req.method === "POST" && (Array.isArray(body) ? body : [body]).some((m) => m?.method === "initialize")) {
-      transport = await openSession(found.body);
     } else {
-      return json(res, 400, { jsonrpc: "2.0", error: { code: -32000, message: "No session: initialize first" }, id: null });
+      const init = req.method === "POST" && (Array.isArray(body) ? body : [body]).find((m) => m?.method === "initialize");
+      if (!init) return json(res, 400, { jsonrpc: "2.0", error: { code: -32000, message: "No session: initialize first" }, id: null });
+      const info = init.params?.clientInfo || {};
+      const app = [info.title || info.name, info.version].filter(Boolean).join(" ") || "an app";
+      transport = await openSession(bearer, found.body.account_id, app);
     }
     await transport.handleRequest(req, res, body);
   }
@@ -222,13 +422,13 @@ export function createApp(cfg, { http: fetchImpl = fetch, log = console } = {}) 
       else res.end();
     });
   });
-  server.on("close", () => { clearInterval(sweep); for (const s of sessions.values()) s.transport.close().catch(() => {}); sessions.clear(); });
-  return { server, sessions, tokens };
+  server.on("close", () => { clearInterval(sweep); for (const s of sessions.values()) { release(s); s.transport.close().catch(() => {}); } sessions.clear(); });
+  return { server, sessions, tokens, leases };
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const cfg = settings();
   if (!cfg.secret) console.error("[dulybound-mcp] DULYBOUND_MCP_SECRET is not set: every token will be refused");
-  const { server } = createApp(cfg);
+  const { server } = createApp(cfg, { log: { info: (m) => console.error(m), error: (m) => console.error(m) } });
   server.listen(cfg.port, () => console.error(`dulybound-mcp on :${cfg.port}, serving ${cfg.mcpOrigin} for ${cfg.dulybound}, state in ${cfg.dataDir}`));
 }

@@ -82,8 +82,6 @@ fn agent_card(st: &AppState, session: &Session, agent: &Agent, history: &[Histor
         "budget": crate::pay_pages::budget_vars(st, agent)?,
         "display": agent.display,
         "label": agent.label,
-        "hosted": agent.hosted(),
-        "apps": st.store.agent_clients(agent.id, st.now())?,
         "selling": selling,
         "paused": agent.paused && !cut_off,
         "cut_off": cut_off,
@@ -119,6 +117,7 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
         vars.insert("csrf".into(), json!(session.csrf));
         vars.insert("agents".into(), json!(cards));
         vars.insert("any_running".into(), json!(agents.iter().any(|a| a.state == AGENT_CONNECTED && !a.paused)));
+        vars.insert("apps".into(), json!(st.store.account_apps(session.account.id, st.now())?.join(", ")));
         vars.insert("ceiling".into(), json!(standing.ceiling().map(limits::dollars)));
         vars.insert("default_ceiling".into(), json!(limits::dollars(manager::DEFAULT_CEILING_CENTS)));
         vars.insert("paymaster".into(), json!(paymaster_name(st).await));
@@ -163,6 +162,31 @@ pub async fn my_agents(State(st): State<Shared>, cookies: Cookies, Query(q): Que
 }
 
 // --------------------------------------------------------------------------
+// POST /my/agents/disconnect-apps   (form: csrf)
+// Every app connected to the account loses its token: dulybound-mcp stops
+// answering it within a minute. The agents stay.
+// --------------------------------------------------------------------------
+pub async fn disconnect_apps(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
+    let session = match person(&st, &cookies, MY_AGENTS) {
+        Ok(s) => s,
+        Err(away) => return away,
+    };
+    if let Err(e) = check_csrf(&session, form.get("csrf").map(String::as_str)) {
+        return e.into_response();
+    }
+    let done = (|| -> Result<(), AppError> {
+        if st.store.revoke_account_tokens(session.account.id, st.now())? > 0 {
+            st.store.add_history(session.account.id, None, "Apps disconnected", "Every app connected to your agents must connect again.", &by(&session))?;
+        }
+        Ok(())
+    })();
+    match done {
+        Ok(()) => redirect(MY_AGENTS),
+        Err(e) => e.into_response(),
+    }
+}
+
+// --------------------------------------------------------------------------
 // POST /my/agents/pause-all   (form: csrf)
 // --------------------------------------------------------------------------
 pub async fn pause_all(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
@@ -194,7 +218,7 @@ fn by(session: &Session) -> String {
 
 // --------------------------------------------------------------------------
 // POST /my/agents/:id/:action   (form: csrf, …)
-//   limits | pause | resume | cut-off | remove | disconnect
+//   limits | pause | resume | cut-off | remove
 // --------------------------------------------------------------------------
 pub async fn agent_action(
     State(st): State<Shared>,
@@ -225,23 +249,12 @@ pub async fn agent_action(
             _ => return redirect(&format!("{MY_AGENTS}?cut={id}")),
         },
         "remove" => return remove(&st, &session, &agent).await,
-        "disconnect" => disconnect(&st, &session, &agent),
         _ => Err(AppError::NotFound),
     };
     match result {
         Ok(()) => redirect(MY_AGENTS),
         Err(e) => e.into_response(),
     }
-}
-
-/// A hosted agent's apps lose their tokens: dulybound-mcp stops answering
-/// them within a minute. The agent itself stays; connecting an app again
-/// picks it.
-fn disconnect(st: &AppState, session: &Session, agent: &Agent) -> Result<(), AppError> {
-    if st.store.revoke_agent_tokens(agent.id, st.now())? > 0 {
-        st.store.add_history(session.account.id, Some(agent.id), "Apps disconnected", "Every app connected to it must connect again.", &by(session))?;
-    }
-    Ok(())
 }
 
 /// Pausing takes effect at once: a paused agent gets no fresh agent records.

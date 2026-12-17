@@ -1,6 +1,7 @@
-//! Hosted agents: agents Dulybound runs for a person.
+//! Agents for apps: agents whose key Dulybound keeps, used from an MCP
+//! app (claude.ai, Claude Code) through dulybound-mcp.
 //!
-//! A hosted agent is a managed agent like any other (`handle+name@<handle
+//! Such an agent is a managed agent like any other (`handle+name@<handle
 //! domain>`, registered at the person's registry under the manager grant),
 //! except that Dulybound made its device key and keeps it, sealed with
 //! XChaCha20-Poly1305 under `DULYBOUND_AGENT_KEYS_KEY` (the identity is the
@@ -8,17 +9,26 @@
 //! Holding the key gives Dulybound no new power: it is already the identity
 //! provider for the address and the manager holding the agent's grants.
 //!
-//! dulybound-mcp (the hosted connector) runs the agent's tools. It holds an
-//! OAuth access token (`oauth.rs`) for each client connected to an agent,
-//! and turns it into the agent with the internal call here:
+//! An app holds an OAuth access token for the person (`oauth.rs`), not for
+//! one agent. Each session of the app picks which agent to act as, or makes
+//! one, through dulybound-mcp, which asks here. Every call carries
+//! `Authorization: Bearer <DULYBOUND_MCP_SECRET>` and `{ token }`; a token
+//! that is not live: 401 `invalid_token`.
 //!
-//!   * `POST /internal/mcp/agent  { token }` with `Authorization: Bearer
-//!     <DULYBOUND_MCP_SECRET>` → `{ agent_id, identity, display, device_key,
-//!     credentials }`: `credentials` is what `/api/agents/credentials` answers
-//!     (an identity file is made from it as the agent SDK's `fromCredentials`
-//!     makes one), `device_key` the agent's key in the SDK's stored form.
-//!     A token that is not live: 401 `invalid_token`. An agent that may not
-//!     act (paused, cut off, removed, not allowed): 403 with its `reason`.
+//!   * `POST /internal/mcp/account  { token }` → `{ account_id, handle,
+//!     agents: [{ id, identity, display, label, paused }] }`: the agents an
+//!     app can act as.
+//!   * `POST /internal/mcp/agent  { token, agent_id }` → `{ agent_id,
+//!     identity, display, device_key, credentials }`: `credentials` is what
+//!     `/api/agents/credentials` answers (an identity file is made from it as
+//!     the agent SDK's `fromCredentials` makes one), `device_key` the agent's
+//!     key in the SDK's stored form. Not one of the person's: 404
+//!     `unknown_agent`. One that may not act (paused, cut off, removed, not
+//!     allowed): 403 with its `reason`.
+//!   * `POST /internal/mcp/agents  { token, name?, client? }` → the same as
+//!     `agent`, for a new agent: named `name`, or after the app (`client`,
+//!     or the app the token was issued to).
+//!     The account's first agent comes with the starter credit.
 
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -110,12 +120,22 @@ fn client_word(client: &str) -> String {
     }
 }
 
-/// The name, display name and address a new agent for this app would get:
-/// `sam+claude-code`, "Sam's Claude Code"; then `-2`, " 2"… A name is never
-/// used twice, even one cut off or removed.
-pub fn next_name(st: &AppState, handle: &str, client: &str) -> Result<(String, String, String), AppError> {
-    let base = crate::connect::agent_name(&client_word(client).replace('.', "")).unwrap_or_else(|_| "agent".into());
-    let base_display = display_name(handle, client);
+/// The name, display name and address a new agent gets: from `named` if
+/// the person gave one ("Summarizer": `sam+summarizer`, "Summarizer"),
+/// otherwise from the app (`sam+claude-code`, "Sam's Claude Code"); then
+/// `-2`, " 2"… A name is never used twice, even one cut off or removed.
+/// A given name that cannot be an address: the reason.
+pub fn next_name(st: &AppState, handle: &str, client: &str, named: Option<&str>) -> Result<Result<(String, String, String), String>, AppError> {
+    let (base, base_display) = match named.map(str::trim).filter(|n| !n.is_empty()) {
+        Some(n) => match crate::connect::agent_name(n) {
+            Ok(base) => (base, n.chars().take(40).collect::<String>()),
+            Err(why) => return Ok(Err(why)),
+        },
+        None => (
+            crate::connect::agent_name(&client_word(client).replace('.', "")).unwrap_or_else(|_| "agent".into()),
+            display_name(handle, client),
+        ),
+    };
     for n in 1..=50 {
         let (name, display) = match n {
             1 => (base.clone(), base_display.clone()),
@@ -123,7 +143,7 @@ pub fn next_name(st: &AppState, handle: &str, client: &str) -> Result<(String, S
         };
         let identity = format!("{handle}+{name}@{}", st.config.handle_domain);
         if st.store.agent_by_identity(&identity)?.is_none() {
-            return Ok((name, display, identity));
+            return Ok(Ok((name, display, identity)));
         }
     }
     Err(AppError::Internal("no free agent name".into()))
@@ -147,6 +167,8 @@ pub enum NotMade {
     NotAllowed,
     /// The registry could not be reached; nothing was made.
     Unreachable,
+    /// The name given cannot be an address: why.
+    BadName(String),
     Failed(AppError),
 }
 
@@ -162,12 +184,13 @@ impl From<rusqlite::Error> for NotMade {
     }
 }
 
-/// Make a hosted agent for `account`, named from `client` (the OAuth
-/// client's name): its key, sealed; its registration; its row.
-pub async fn make(st: &AppState, account: &Account, standing: &Standing, client: &str) -> Result<Agent, NotMade> {
+/// Make an agent for `account` whose key Dulybound keeps, named `named` or
+/// after `client` (the OAuth client's name): its key, sealed; its
+/// registration; its row.
+pub async fn make(st: &AppState, account: &Account, standing: &Standing, client: &str, named: Option<&str>) -> Result<Agent, NotMade> {
     let handle = account.handle.clone().ok_or_else(|| AppError::Internal("an account without a handle".into()))?;
     let owner = format!("{handle}@{}", st.config.handle_domain);
-    let (name, display, identity) = next_name(st, &handle, client)?;
+    let (name, display, identity) = next_name(st, &handle, client, named)?.map_err(NotMade::BadName)?;
     let key = KeyPair::generate();
     let sealed = seal(st, &identity, key.secret_bytes())?;
     let (_, holder) = agent_device_cert(st, &identity, &key.public_key())?;
@@ -272,7 +295,7 @@ pub fn hosted_agents(st: &AppState, account_id: i64) -> Result<Vec<Agent>, AppEr
 }
 
 // --------------------------------------------------------------------------
-// POST /internal/mcp/agent  { token }
+// dulybound-mcp's internal calls
 // --------------------------------------------------------------------------
 
 fn secret_ok(st: &AppState, headers: &HeaderMap) -> bool {
@@ -282,34 +305,113 @@ fn secret_ok(st: &AppState, headers: &HeaderMap) -> bool {
 }
 
 #[derive(Deserialize)]
-pub struct AgentReq {
+pub struct McpReq {
     pub token: String,
+    #[serde(default)]
+    pub agent_id: Option<i64>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub client: Option<String>,
 }
 
 fn refused(status: StatusCode, error: &str, detail: &str) -> Response {
     (status, Json(json!({ "error": error, "detail": detail }))).into_response()
 }
 
-pub async fn internal_agent(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<AgentReq>) -> Response {
-    if !secret_ok(&st, &headers) {
-        return refused(StatusCode::UNAUTHORIZED, "unauthorized", "This call is for dulybound-mcp.");
+/// The account a call's token is for and the name of the app it was issued
+/// to, or the answer to give instead.
+fn account_for(st: &AppState, headers: &HeaderMap, token: &str) -> Result<Result<(Account, String), Response>, AppError> {
+    if !secret_ok(st, headers) {
+        return Ok(Err(refused(StatusCode::UNAUTHORIZED, "unauthorized", "This call is for dulybound-mcp.")));
     }
-    if !st.allow_api_call("internal-agent", AGENT_CALLS_PER_MINUTE) {
-        return AppError::TooManyRequests.into_response();
+    if !st.allow_api_call("internal-mcp", AGENT_CALLS_PER_MINUTE) {
+        return Ok(Err(AppError::TooManyRequests.into_response()));
     }
-    match agent_for_token(&st, &req.token).await {
-        Ok(answer) => answer,
-        Err(e) => e.into_response(),
-    }
+    let Some(live) = st.store.oauth_token(&crate::oauth::hash(token), "access", st.now())? else {
+        return Ok(Err(refused(StatusCode::UNAUTHORIZED, "invalid_token", "The token is not live: it ran out or was withdrawn.")));
+    };
+    let account = st.store.get_account(live.account_id)?.ok_or_else(|| AppError::Internal("a token without its account".into()))?;
+    let app = st.store.oauth_client(&live.client_id)?.map(|c| c.name).unwrap_or_else(|| "Agent".into());
+    Ok(Ok((account, app)))
 }
 
-async fn agent_for_token(st: &AppState, token: &str) -> Result<Response, AppError> {
-    let Some(live) = st.store.oauth_token(&crate::oauth::hash(token), "access", st.now())? else {
-        return Ok(refused(StatusCode::UNAUTHORIZED, "invalid_token", "The token is not live: it ran out or was withdrawn."));
-    };
-    let agent = st.store.agent(live.agent_id)?.ok_or_else(|| AppError::Internal("a token without an agent".into()))?;
-    let key = agent_key(st, &agent)?;
-    match crate::connect::credentials(st, &agent).await? {
+fn answered(r: Result<Response, AppError>) -> Response {
+    r.unwrap_or_else(|e| e.into_response())
+}
+
+// POST /internal/mcp/account  { token }
+pub async fn internal_account(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<McpReq>) -> Response {
+    answered((|| {
+        let (account, _) = match account_for(&st, &headers, &req.token)? {
+            Ok(a) => a,
+            Err(answer) => return Ok(answer),
+        };
+        let agents: Vec<Value> = hosted_agents(&st, account.id)?
+            .iter()
+            .map(|a| json!({ "id": a.id, "identity": a.identity, "display": a.display, "label": a.label, "paused": a.paused }))
+            .collect();
+        Ok(Json(json!({ "account_id": account.id, "handle": account.handle, "agents": agents })).into_response())
+    })())
+}
+
+// POST /internal/mcp/agent  { token, agent_id }
+pub async fn internal_agent(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<McpReq>) -> Response {
+    answered(
+        async {
+            let (account, _) = match account_for(&st, &headers, &req.token)? {
+                Ok(a) => a,
+                Err(answer) => return Ok(answer),
+            };
+            let agent = hosted_agents(&st, account.id)?.into_iter().find(|a| Some(a.id) == req.agent_id);
+            match agent {
+                Some(agent) => agent_answer(&st, &agent).await,
+                None => Ok(refused(StatusCode::NOT_FOUND, "unknown_agent", "Not one of the person's agents that an app can act as.")),
+            }
+        }
+        .await,
+    )
+}
+
+// POST /internal/mcp/agents  { token, name?, client? }
+pub async fn internal_new_agent(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<McpReq>) -> Response {
+    answered(
+        async {
+            let (account, app) = match account_for(&st, &headers, &req.token)? {
+                Ok(a) => a,
+                Err(answer) => return Ok(answer),
+            };
+            let standing = Standing::load(&st, account.id)?;
+            let not_allowed = || {
+                let detail = format!("Dulybound may no longer manage agents for this person. They can allow it again at {}/settings/allow.", st.config.origin);
+                refused(StatusCode::FORBIDDEN, "not_allowed", &detail)
+            };
+            if !standing.manages() {
+                return Ok(not_allowed());
+            }
+            let client = req.client.as_deref().filter(|c| !c.trim().is_empty()).unwrap_or(&app);
+            match make(&st, &account, &standing, client, req.name.as_deref()).await {
+                Ok(agent) => {
+                    starter_credit(&st, &account, &standing).await;
+                    agent_answer(&st, &agent).await
+                }
+                Err(NotMade::NotAllowed) => Ok(not_allowed()),
+                Err(NotMade::BadName(why)) => Ok(refused(StatusCode::BAD_REQUEST, "bad_name", &why)),
+                Err(NotMade::Unreachable) => Ok(refused(
+                    StatusCode::BAD_GATEWAY,
+                    "unreachable",
+                    "The person's identity provider could not be reached to make the agent. Nothing was made. Try again in a moment.",
+                )),
+                Err(NotMade::Failed(e)) => Err(e),
+            }
+        }
+        .await,
+    )
+}
+
+async fn agent_answer(st: &AppState, agent: &Agent) -> Result<Response, AppError> {
+    let key = agent_key(st, agent)?;
+    match crate::connect::credentials(st, agent).await? {
         Ok(credentials) => Ok(Json(json!({
             "agent_id": agent.id,
             "identity": agent.identity,

@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@browserid-ng/agreements": "^0.3.2",
-    "@browserid-ng/agreements-mcp": "^0.5.0",
+    "@browserid-ng/agreements-mcp": "^0.5.2",
     "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "license": "MIT OR Apache-2.0"

@@ -132,6 +132,7 @@ pub fn build_router(state: Shared) -> Router {
         .route("/api/directory", get(listing::api_directory))
         // My agents.
         .route("/my/agents/pause-all", post(my_agents::pause_all))
+        .route("/my/agents/disconnect-apps", post(my_agents::disconnect_apps))
         .route("/my/agents/:id/:action", post(my_agents::agent_action))
         // The identity provider for handle@<handle domain>.
         .route("/.well-known/browserid", get(idp::well_known))
@@ -142,7 +143,9 @@ pub fn build_router(state: Shared) -> Router {
         .route("/agents/:address", get(public::agent_by_address))
         // The connect page for MCP clients, and dulybound-mcp's internal call.
         .route("/oauth/authorize", get(oauth::authorize).post(oauth::answer))
+        .route("/internal/mcp/account", post(hosted::internal_account))
         .route("/internal/mcp/agent", post(hosted::internal_agent))
+        .route("/internal/mcp/agents", post(hosted::internal_new_agent))
         .merge(mint)
         .merge(oauth_routes);
     for screen in screens::SCREENS {

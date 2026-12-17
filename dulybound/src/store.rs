@@ -462,11 +462,10 @@ const SCHEMA: &str = r#"
         redirect_uris  TEXT NOT NULL,
         created_at     INTEGER NOT NULL
     );
-    CREATE TABLE IF NOT EXISTS oauth_codes (
+    CREATE TABLE IF NOT EXISTS mcp_codes (
         hash          TEXT PRIMARY KEY,
         client_id     TEXT NOT NULL,
         account_id    INTEGER NOT NULL REFERENCES accounts(id),
-        agent_id      INTEGER NOT NULL REFERENCES agents(id),
         redirect_uri  TEXT NOT NULL,
         challenge     TEXT NOT NULL,
         expires_at    INTEGER NOT NULL,
@@ -474,17 +473,18 @@ const SCHEMA: &str = r#"
     );
     -- `kind`: access | refresh. A refresh token is used once: the token call
     -- revokes it and issues a new pair.
-    CREATE TABLE IF NOT EXISTS oauth_tokens (
+    -- A token is the person's, not one agent's: a session of the app picks
+    -- which of their agents to act as (dulybound-mcp).
+    CREATE TABLE IF NOT EXISTS mcp_tokens (
         hash         TEXT PRIMARY KEY,
         kind         TEXT NOT NULL,
         client_id    TEXT NOT NULL,
         account_id   INTEGER NOT NULL REFERENCES accounts(id),
-        agent_id     INTEGER NOT NULL REFERENCES agents(id),
         created_at   INTEGER NOT NULL,
         expires_at   INTEGER NOT NULL,
         revoked_at   INTEGER
     );
-    CREATE INDEX IF NOT EXISTS idx_oauth_tokens_agent ON oauth_tokens(agent_id);
+    CREATE INDEX IF NOT EXISTS idx_mcp_tokens_account ON mcp_tokens(account_id);
     -- A link an agent asked for, to be connected. `state`: open | used |
     -- declined | mismatch (the person said the codes differ). An open link
     -- past `expires_at` has expired.
@@ -643,6 +643,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE commitments ADD COLUMN ended_at INTEGER",
     // A hosted agent: Dulybound made its key and keeps it, sealed (hosted.rs).
     "ALTER TABLE agents ADD COLUMN sealed_key TEXT",
+    // Tokens named one agent each before they became the person's (never in
+    // production): the old tables go.
+    "DROP TABLE IF EXISTS oauth_codes",
+    "DROP TABLE IF EXISTS oauth_tokens",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -1860,7 +1864,6 @@ pub struct OAuthClient {
 pub struct OAuthCode {
     pub client_id: String,
     pub account_id: i64,
-    pub agent_id: i64,
     pub redirect_uri: String,
     pub challenge: String,
     pub expires_at: i64,
@@ -1872,7 +1875,6 @@ pub struct OAuthToken {
     pub kind: String,
     pub client_id: String,
     pub account_id: i64,
-    pub agent_id: i64,
     pub expires_at: i64,
 }
 
@@ -1948,8 +1950,8 @@ impl Store {
     pub fn add_oauth_code(&self, hash: &str, code: &OAuthCode) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO oauth_codes (hash, client_id, account_id, agent_id, redirect_uri, challenge, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![hash, code.client_id, code.account_id, code.agent_id, code.redirect_uri, code.challenge, code.expires_at],
+            "INSERT INTO mcp_codes (hash, client_id, account_id, redirect_uri, challenge, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![hash, code.client_id, code.account_id, code.redirect_uri, code.challenge, code.expires_at],
         )?;
         Ok(())
     }
@@ -1957,32 +1959,31 @@ impl Store {
     /// Use a code: the code, once, if it has not run out at `now`.
     pub fn use_oauth_code(&self, hash: &str, now: i64) -> rusqlite::Result<Option<OAuthCode>> {
         let conn = self.conn.lock().unwrap();
-        let used = conn.execute("UPDATE oauth_codes SET used = 1 WHERE hash = ?1 AND used = 0 AND expires_at > ?2", params![hash, now])?;
+        let used = conn.execute("UPDATE mcp_codes SET used = 1 WHERE hash = ?1 AND used = 0 AND expires_at > ?2", params![hash, now])?;
         if used == 0 {
             return Ok(None);
         }
         conn.query_row(
-            "SELECT client_id, account_id, agent_id, redirect_uri, challenge, expires_at FROM oauth_codes WHERE hash = ?1",
+            "SELECT client_id, account_id, redirect_uri, challenge, expires_at FROM mcp_codes WHERE hash = ?1",
             params![hash],
             |r| {
                 Ok(OAuthCode {
                     client_id: r.get(0)?,
                     account_id: r.get(1)?,
-                    agent_id: r.get(2)?,
-                    redirect_uri: r.get(3)?,
-                    challenge: r.get(4)?,
-                    expires_at: r.get(5)?,
+                    redirect_uri: r.get(2)?,
+                    challenge: r.get(3)?,
+                    expires_at: r.get(4)?,
                 })
             },
         )
         .optional()
     }
 
-    pub fn add_oauth_token(&self, hash: &str, kind: &str, client_id: &str, account_id: i64, agent_id: i64, now: i64, expires_at: i64) -> rusqlite::Result<()> {
+    pub fn add_oauth_token(&self, hash: &str, kind: &str, client_id: &str, account_id: i64, now: i64, expires_at: i64) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO oauth_tokens (hash, kind, client_id, account_id, agent_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![hash, kind, client_id, account_id, agent_id, now, expires_at],
+            "INSERT INTO mcp_tokens (hash, kind, client_id, account_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![hash, kind, client_id, account_id, now, expires_at],
         )?;
         Ok(())
     }
@@ -1991,10 +1992,10 @@ impl Store {
     pub fn oauth_token(&self, hash: &str, kind: &str, now: i64) -> rusqlite::Result<Option<OAuthToken>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT kind, client_id, account_id, agent_id, expires_at FROM oauth_tokens
+            "SELECT kind, client_id, account_id, expires_at FROM mcp_tokens
              WHERE hash = ?1 AND kind = ?2 AND revoked_at IS NULL AND expires_at > ?3",
             params![hash, kind, now],
-            |r| Ok(OAuthToken { kind: r.get(0)?, client_id: r.get(1)?, account_id: r.get(2)?, agent_id: r.get(3)?, expires_at: r.get(4)? }),
+            |r| Ok(OAuthToken { kind: r.get(0)?, client_id: r.get(1)?, account_id: r.get(2)?, expires_at: r.get(3)? }),
         )
         .optional()
     }
@@ -2002,37 +2003,27 @@ impl Store {
     /// Revoke one token; false when it was not live.
     pub fn revoke_oauth_token(&self, hash: &str, now: i64) -> rusqlite::Result<bool> {
         let conn = self.conn.lock().unwrap();
-        Ok(conn.execute("UPDATE oauth_tokens SET revoked_at = ?2 WHERE hash = ?1 AND revoked_at IS NULL", params![hash, now])? > 0)
+        Ok(conn.execute("UPDATE mcp_tokens SET revoked_at = ?2 WHERE hash = ?1 AND revoked_at IS NULL", params![hash, now])? > 0)
     }
 
-    /// Revoke every token of an agent; how many were live.
-    pub fn revoke_agent_tokens(&self, agent_id: i64, now: i64) -> rusqlite::Result<usize> {
+    /// Revoke every token of an account; how many were live.
+    pub fn revoke_account_tokens(&self, account_id: i64, now: i64) -> rusqlite::Result<usize> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE oauth_tokens SET revoked_at = ?2 WHERE agent_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
-            params![agent_id, now],
+            "UPDATE mcp_tokens SET revoked_at = ?2 WHERE account_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
+            params![account_id, now],
         )
     }
 
-    /// The apps an agent was ever connected from, by the name each gave.
-    pub fn agent_client_names(&self, agent_id: i64) -> rusqlite::Result<Vec<String>> {
+    /// The apps that hold a live token for the account, by the name each gave.
+    pub fn account_apps(&self, account_id: i64, now: i64) -> rusqlite::Result<Vec<String>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT DISTINCT c.name FROM oauth_tokens t JOIN oauth_clients c ON c.client_id = t.client_id
-             WHERE t.agent_id = ?1 ORDER BY c.name",
+            "SELECT DISTINCT c.name FROM mcp_tokens t JOIN oauth_clients c ON c.client_id = t.client_id
+             WHERE t.account_id = ?1 AND t.revoked_at IS NULL AND t.expires_at > ?2 ORDER BY c.name",
         )?;
-        let rows = stmt.query_map(params![agent_id], |r| r.get(0))?;
+        let rows = stmt.query_map(params![account_id, now], |r| r.get(0))?;
         rows.collect()
-    }
-
-    /// How many clients hold a live token for the agent (distinct clients).
-    pub fn agent_clients(&self, agent_id: i64, now: i64) -> rusqlite::Result<i64> {
-        let conn = self.conn.lock().unwrap();
-        conn.query_row(
-            "SELECT COUNT(DISTINCT client_id) FROM oauth_tokens WHERE agent_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
-            params![agent_id, now],
-            |r| r.get(0),
-        )
     }
 }
 

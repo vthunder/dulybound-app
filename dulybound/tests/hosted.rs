@@ -1,6 +1,7 @@
-//! Hosted agents and OAuth (onboarding milestone 2): an MCP client registers,
-//! the person allows it on the connect page, the client trades the code for
-//! tokens, and dulybound-mcp turns a token into an agent whose key works.
+//! Agents for apps and OAuth: an MCP client registers, the person allows it
+//! on the connect page, the client trades the code for tokens (the
+//! person's, not one agent's), and dulybound-mcp lists the person's agents,
+//! makes one, and turns one into an agent whose key works.
 //!
 //! The world is agents.rs's: the broker and the registry are faked on a
 //! loopback port, and what the agent presents is checked by the real verifier.
@@ -51,8 +52,8 @@ fn urlencode(v: &str) -> String {
 }
 
 /// Allow on the connect page, as the person; the code sent back.
-async fn allow(app: &App, browser: &Browser, client: &str, agent: &str) -> String {
-    let body = format!("csrf={}&{}&agent={agent}&answer=allow", browser.csrf, query(client));
+async fn allow(app: &App, browser: &Browser, client: &str) -> String {
+    let body = format!("csrf={}&{}&answer=allow", browser.csrf, query(client));
     let reply = post_form(app, "/oauth/authorize", Some(browser), &body).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let to = reply.location();
@@ -75,13 +76,32 @@ async fn trade(app: &App, client: &str, code: &str) -> Value {
     reply.json()
 }
 
-async fn internal(app: &App, secret: &str, access: &str) -> Reply {
-    let req = Request::post("/internal/mcp/agent")
+/// One of dulybound-mcp's internal calls: `account`, `agent`, `agents`.
+async fn internal(app: &App, secret: &str, call: &str, body: Value) -> Reply {
+    let req = Request::post(format!("/internal/mcp/{call}"))
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::AUTHORIZATION, format!("Bearer {secret}"))
-        .body(axum::body::Body::from(json!({ "token": access }).to_string()))
+        .body(axum::body::Body::from(body.to_string()))
         .unwrap();
     send(app, req).await
+}
+
+/// A new agent for the token's person, named after the app or `name`.
+async fn new_agent(app: &App, access: &str, name: Option<&str>) -> Reply {
+    internal(app, MCP_SECRET, "agents", json!({ "token": access, "name": name })).await
+}
+
+async fn agents_of(app: &App, access: &str) -> Vec<Value> {
+    let reply = internal(app, MCP_SECRET, "account", json!({ "token": access })).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    reply.json()["agents"].as_array().unwrap().clone()
+}
+
+/// Connect an app for the person: its client id and an access token.
+async fn connected(app: &App, browser: &Browser) -> (String, String) {
+    let client = register(app).await;
+    let code = allow(app, browser, &client).await;
+    (client.clone(), trade(app, &client, &code).await["access_token"].as_str().unwrap().to_string())
 }
 
 #[tokio::test]
@@ -110,15 +130,15 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     allow_dulybound(&w, &fresh, &wallet, "$100.00").await;
     let browser = fresh;
 
-    // The page names the client and the agent it would make.
+    // The page names the client; no agent is picked here.
     let page = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&browser)).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     assert!(page.body.contains("Connect Claude Code to Dulybound"));
-    let named = page.body.replace("&#x27;", "'");
-    assert!(named.contains("Sam's Claude Code") && named.contains("sam+claude-code@users.dulybound.test"), "{}", page.body);
+    assert!(!page.body.contains("name=\"agent\""), "{}", page.body);
 
-    // Allow: a code, traded once for tokens.
-    let code = allow(app, &browser, &client, "new").await;
+    // Allow: a code, traded once for tokens. No agent is made yet.
+    let code = allow(app, &browser, &client).await;
+    assert!(app.state.store.agents(app.state.store.account_by_handle("sam").unwrap().unwrap().id).unwrap().is_empty());
     let tokens = trade(app, &client, &code).await;
     assert_eq!(tokens["token_type"], "Bearer");
     let access = tokens["access_token"].as_str().unwrap().to_string();
@@ -127,9 +147,13 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
     assert_eq!(again.json()["error"], "invalid_grant");
 
-    // dulybound-mcp turns the token into the agent; only with its secret.
-    assert_eq!(internal(app, "wrong-secret-wrong-secret-wrong-sec", &access).await.status, StatusCode::UNAUTHORIZED);
-    let reply = internal(app, MCP_SECRET, &access).await;
+    // dulybound-mcp asks for the person's agents (none yet), only with its secret.
+    let wrong = internal(app, "wrong-secret-wrong-secret-wrong-sec", "account", json!({ "token": access })).await;
+    assert_eq!(wrong.status, StatusCode::UNAUTHORIZED);
+    assert!(agents_of(app, &access).await.is_empty());
+
+    // A session makes one, named after the app.
+    let reply = new_agent(app, &access, None).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let found = reply.json();
     assert_eq!(found["identity"], "sam+claude-code@users.dulybound.test");
@@ -158,36 +182,39 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     assert_eq!(reused.json()["error"], "invalid_grant");
     let access2 = renewed.json()["access_token"].as_str().unwrap().to_string();
 
-    // Connecting again offers the same agent, and picking it keeps it.
-    let page = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&browser)).await;
-    assert!(page.body.contains(&format!("value=\"{}\"", row.id)), "{}", page.body);
-    assert!(page.body.contains(&format!("value=\"{}\" checked", row.id)) && page.body.contains("already used from Claude Code"), "{}", page.body);
-    // Another app: a new agent is picked, named after that app, and the
-    // one of a like name gets the next number.
-    for (app_name, display, identity) in [
-        ("Claude", "Sam's Claude<", "sam+claude@users.dulybound.test"),
-        ("Claude Code (other)", "Sam's Claude Code 2<", "sam+claude-code-2@users.dulybound.test"),
-    ] {
-        let reply = api(app, "/oauth/register", json!({ "client_name": app_name, "redirect_uris": ["http://localhost/callback"] })).await;
-        let other = reply.json()["client_id"].as_str().unwrap().to_string();
-        let page = get(app, &format!("/oauth/authorize?{}", query(&other)), Some(&browser)).await;
-        let named = page.body.replace("&#x27;", "'");
-        assert!(named.contains("value=\"new\" checked") && named.contains(display) && named.contains(identity), "{}", page.body);
-    }
-    let code = allow(app, &browser, &client, &row.id.to_string()).await;
-    let access3 = trade(app, &client, &code).await["access_token"].as_str().unwrap().to_string();
-    assert_eq!(internal(app, MCP_SECRET, &access3).await.json()["agent_id"], row.id);
+    // Another app of the same person sees the same agents, and may act as
+    // any of them; a second one after the app gets the next number, and a
+    // name the person gave is used as given.
+    let (_, access3) = connected(app, &browser).await;
+    let listed = agents_of(app, &access3).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!((listed[0]["id"].as_i64(), listed[0]["display"].as_str()), (Some(row.id), Some("Sam's Claude Code")));
+    let same = internal(app, MCP_SECRET, "agent", json!({ "token": access3, "agent_id": row.id })).await;
+    assert_eq!(same.json()["identity"], "sam+claude-code@users.dulybound.test");
+    assert_eq!(new_agent(app, &access3, None).await.json()["identity"], "sam+claude-code-2@users.dulybound.test");
+    let named = new_agent(app, &access3, Some("Summarizer")).await.json();
+    assert_eq!((named["identity"].as_str(), named["display"].as_str()), (Some("sam+summarizer@users.dulybound.test"), Some("Summarizer")));
+    let bad = new_agent(app, &access3, Some("no spaces? no!")).await;
+    assert_eq!((bad.status, bad.json()["error"].clone()), (StatusCode::BAD_REQUEST, json!("bad_name")));
+    assert_eq!(agents_of(app, &access3).await.len(), 3);
 
-    // Disconnecting on My agents withdraws every token.
+    // Someone else's agent, or none: unknown.
+    let (other, _w2) = person(&w, "riya@example.com", "riya").await;
+    let (_, theirs) = connected(app, &other).await;
+    let refused = internal(app, MCP_SECRET, "agent", json!({ "token": theirs, "agent_id": row.id })).await;
+    assert_eq!((refused.status, refused.json()["error"].clone()), (StatusCode::NOT_FOUND, json!("unknown_agent")));
+
+    // Disconnecting on My agents withdraws every token of the person, and only theirs.
     let mine = get(app, "/my/agents", Some(&browser)).await.body;
-    assert!(mine.contains("Connected from &ldquo;Claude Code&rdquo;.") && mine.contains("Disconnect apps"), "{mine}");
-    let off = post_form(app, &format!("/my/agents/{}/disconnect", row.id), Some(&browser), &format!("csrf={}", browser.csrf)).await;
+    assert!(mine.contains("Apps connected: Claude Code.") && mine.contains("Disconnect apps"), "{mine}");
+    let off = post_form(app, "/my/agents/disconnect-apps", Some(&browser), &format!("csrf={}", browser.csrf)).await;
     assert_eq!(off.status, StatusCode::SEE_OTHER);
     for t in [&access, &access2, &access3] {
-        let gone = internal(app, MCP_SECRET, t).await;
+        let gone = internal(app, MCP_SECRET, "account", json!({ "token": t })).await;
         assert_eq!(gone.status, StatusCode::UNAUTHORIZED, "{}", gone.body);
         assert_eq!(gone.json()["error"], "invalid_token");
     }
+    assert_eq!(internal(app, MCP_SECRET, "account", json!({ "token": theirs })).await.status, StatusCode::OK);
     assert!(!get(app, "/my/agents", Some(&browser)).await.body.contains("Disconnect apps"));
 }
 
@@ -198,8 +225,8 @@ async fn not_now_and_bad_requests_send_nothing() {
     let client = register(app).await;
     let (browser, _wallet) = person(&w, "sam@example.com", "sam").await;
 
-    // Not now: the client hears access_denied, and no agent is made.
-    let body = format!("csrf={}&{}&agent=new&answer=deny", browser.csrf, query(&client));
+    // Not now: the client hears access_denied.
+    let body = format!("csrf={}&{}&answer=deny", browser.csrf, query(&client));
     let reply = post_form(app, "/oauth/authorize", Some(&browser), &body).await;
     assert!(reply.location().starts_with(&format!("{CALLBACK}?error=access_denied")), "{}", reply.location());
     assert!(app.state.store.agent_by_identity("sam+claude-code@users.dulybound.test").unwrap().is_none());
@@ -220,7 +247,7 @@ async fn not_now_and_bad_requests_send_nothing() {
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
 
     // A wrong verifier gets nothing.
-    let code = allow(app, &browser, &client, "new").await;
+    let code = allow(app, &browser, &client).await;
     let reply = token(app, &format!("grant_type=authorization_code&code={code}&code_verifier={}x&client_id={client}", &VERIFIER[1..])).await;
     assert_eq!(reply.json()["error"], "invalid_grant");
 }
@@ -244,23 +271,22 @@ async fn a_new_person_gets_a_handle_from_their_address_and_starter_credit() {
     let wallet = wallet(app, &browser).await;
     allow_dulybound(&w, &browser, &wallet, "$100.00").await;
     let before = app.paymaster.balance("sam2@users.dulybound.test");
-    let code = allow(app, &browser, &client, "new").await;
-    assert!(!code.is_empty());
+    let code = allow(app, &browser, &client).await;
+    let access = trade(app, &client, &code).await["access_token"].as_str().unwrap().to_string();
+    assert_eq!(new_agent(app, &access, None).await.status, StatusCode::OK);
     assert!(app.state.store.agent_by_identity("sam2+claude-code@users.dulybound.test").unwrap().unwrap().hosted());
     assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 1000, "$10 of test credit");
 
     // A second agent gets none.
-    allow(app, &browser, &client, "new").await;
+    new_agent(app, &access, None).await;
     assert!(app.state.store.agent_by_identity("sam2+claude-code-2@users.dulybound.test").unwrap().is_some());
     assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 1000);
 }
 
 /// A hosted agent, connected: its SDK, signed in as itself here.
 async fn hosted_agent(w: &World, browser: &Browser) -> (browserid_agent::DeviceAgent, i64) {
-    let client = register(&w.app).await;
-    let code = allow(&w.app, browser, &client, "new").await;
-    let access = trade(&w.app, &client, &code).await["access_token"].as_str().unwrap().to_string();
-    let found = internal(&w.app, MCP_SECRET, &access).await.json();
+    let (_, access) = connected(&w.app, browser).await;
+    let found = new_agent(&w.app, &access, None).await.json();
     let seed = B64.decode(found["device_key"].as_str().unwrap().strip_prefix("mldsa44:").unwrap()).unwrap();
     let key = KeyPair::from_seed(&seed).unwrap();
     (sdk_agent(w, &key, &found["credentials"]), found["agent_id"].as_i64().unwrap())

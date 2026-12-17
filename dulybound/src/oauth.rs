@@ -9,15 +9,16 @@
 //!     clients only: no client secret, PKCE instead.
 //!   * `GET /oauth/authorize`: the connect page. Signing in, choosing a
 //!     handle and allowing Dulybound come first, each on its own page and
-//!     back here. Then the person picks one of their hosted agents or a new
-//!     one, and allows; `POST /oauth/authorize` makes the agent if new,
-//!     issues a code and sends the browser back to the client.
+//!     back here. Then the person allows; `POST /oauth/authorize` issues a
+//!     code and sends the browser back to the client.
 //!   * `POST /oauth/token`: a code (with its PKCE verifier) or a refresh
 //!     token for an access token (an hour) and a refresh token (90 days, used
-//!     once). Each token names one account and one hosted agent.
+//!     once). A token is the person's: each session of the app picks which of
+//!     their agents to act as, or makes one (dulybound-mcp, `hosted.rs`).
 //!
 //! Codes and tokens are random, kept only as their sha-256. dulybound-mcp
-//! turns an access token into its agent with `hosted.rs`'s internal call.
+//! turns an access token into the person's agents with `hosted.rs`'s
+//! internal calls.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -32,7 +33,7 @@ use sha2::{Digest, Sha256};
 use tower_cookies::Cookies;
 
 use crate::error::AppError;
-use crate::hosted::{self, NotMade};
+use crate::hosted;
 use crate::manager::Standing;
 use crate::routes::{check_csrf, current_session, encode_query_value, nav_for, redirect, with_next, AppState, Shared};
 use crate::store::{OAuthCode, Session};
@@ -263,42 +264,11 @@ pub async fn authorize(State(st): State<Shared>, cookies: Cookies, Query(q): Que
 }
 
 fn choose_page(st: &AppState, session: &Session, asked: &Asked, error: &str, status: StatusCode) -> Response {
-    let handle = session.account.handle.clone().unwrap_or_default();
-    // Each agent says which apps it is already used from, so two of a like
-    // name can be told apart. The one used from this same app comes first
-    // and is picked; otherwise a new agent is.
-    let listed = hosted::hosted_agents(st, session.account.id).and_then(|agents| {
-        let mut listed = Vec::new();
-        for a in &agents {
-            let mut apps = st.store.agent_client_names(a.id)?;
-            if apps.is_empty() {
-                apps.push(a.label.clone());
-            }
-            let same = apps.iter().any(|n| *n == asked.client_name);
-            listed.push((same, json!({ "id": a.id, "display": a.display, "identity": a.identity, "apps": apps.join(", ") })));
-        }
-        Ok(listed)
-    });
-    let mut listed = match listed {
-        Ok(l) => l,
-        Err(e) => return e.into_response(),
-    };
-    listed.sort_by_key(|(same, _)| !*same);
-    let picked = listed.first().filter(|(same, _)| *same).map(|(_, a)| a["id"].clone()).unwrap_or(json!("new"));
-    let agents: Vec<Value> = listed.into_iter().map(|(_, a)| a).collect();
-    let (_, new_display, new_identity) = match hosted::next_name(st, &handle, &asked.client_name) {
-        Ok(n) => n,
-        Err(e) => return e.into_response(),
-    };
     let mut vars = Map::new();
     vars.insert("view".into(), json!("choose"));
     vars.insert("csrf".into(), json!(session.csrf));
     vars.insert("params".into(), json!(asked.params));
     vars.insert("client".into(), json!(asked.client_name));
-    vars.insert("agents".into(), json!(agents));
-    vars.insert("picked".into(), picked);
-    vars.insert("new_display".into(), json!(new_display));
-    vars.insert("new_identity".into(), json!(new_identity));
     vars.insert("error".into(), json!(error));
     let title = format!("Connect {}", asked.client_name);
     match st.views.page("pages/authorize.html", &title, nav_for(st, "agents", Some(session)), &st.config.origin, vars) {
@@ -308,7 +278,7 @@ fn choose_page(st: &AppState, session: &Session, asked: &Asked, error: &str, sta
 }
 
 // --------------------------------------------------------------------------
-// POST /oauth/authorize   (form: the carried parameters, csrf, agent, answer)
+// POST /oauth/authorize   (form: the carried parameters, csrf, answer)
 // --------------------------------------------------------------------------
 pub async fn answer(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
     let session = match current_session(&st, &cookies) {
@@ -335,37 +305,10 @@ pub async fn answer(State(st): State<Shared>, cookies: Cookies, Form(form): Form
     if !standing.manages() {
         return redirect(&with_next("/settings/allow", &here(&asked.params)));
     }
-    let agent = match form.get("agent").map(String::as_str) {
-        Some("new") | None => match hosted::make(&st, &session.account, &standing, &asked.client_name).await {
-            Ok(agent) => {
-                hosted::starter_credit(&st, &session.account, &standing).await;
-                agent
-            }
-            Err(NotMade::NotAllowed) => return redirect(&with_next("/settings/allow", &here(&asked.params))),
-            Err(NotMade::Unreachable) => {
-                return choose_page(
-                    &st,
-                    &session,
-                    &asked,
-                    "Your identity provider could not be reached to make the agent. Nothing was connected. Try again in a moment.",
-                    StatusCode::BAD_GATEWAY,
-                )
-            }
-            Err(NotMade::Failed(e)) => return e.into_response(),
-        },
-        Some(id) => {
-            let chosen = id.parse::<i64>().ok().and_then(|id| hosted::hosted_agents(&st, session.account.id).ok()?.into_iter().find(|a| a.id == id));
-            match chosen {
-                Some(agent) => agent,
-                None => return choose_page(&st, &session, &asked, "That agent can't be connected any more. Choose another.", StatusCode::CONFLICT),
-            }
-        }
-    };
     let code = new_secret();
     let issued = OAuthCode {
         client_id: form.get("client_id").cloned().unwrap_or_default(),
         account_id: session.account.id,
-        agent_id: agent.id,
         redirect_uri: asked.redirect_uri.clone(),
         challenge: asked.challenge.clone(),
         expires_at: st.now() + CODE_TTL_SECS,
@@ -384,11 +327,11 @@ fn pkce_ok(verifier: &str, challenge: &str) -> bool {
     (43..=128).contains(&verifier.len()) && URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge
 }
 
-fn issue(st: &AppState, client_id: &str, account_id: i64, agent_id: i64) -> Result<Response, AppError> {
+fn issue(st: &AppState, client_id: &str, account_id: i64) -> Result<Response, AppError> {
     let now = st.now();
     let (access, refresh) = (new_secret(), new_secret());
-    st.store.add_oauth_token(&hash(&access), "access", client_id, account_id, agent_id, now, now + ACCESS_TTL_SECS)?;
-    st.store.add_oauth_token(&hash(&refresh), "refresh", client_id, account_id, agent_id, now, now + REFRESH_TTL_SECS)?;
+    st.store.add_oauth_token(&hash(&access), "access", client_id, account_id, now, now + ACCESS_TTL_SECS)?;
+    st.store.add_oauth_token(&hash(&refresh), "refresh", client_id, account_id, now, now + REFRESH_TTL_SECS)?;
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(json!({
@@ -400,11 +343,6 @@ fn issue(st: &AppState, client_id: &str, account_id: i64, agent_id: i64) -> Resu
         })),
     )
         .into_response())
-}
-
-/// The agent a token is for may still be run: connected and hosted.
-fn agent_live(st: &AppState, agent_id: i64) -> Result<bool, AppError> {
-    Ok(st.store.agent(agent_id)?.is_some_and(|a| a.hosted() && a.state == crate::store::AGENT_CONNECTED))
 }
 
 pub async fn token(State(st): State<Shared>, headers: axum::http::HeaderMap, Form(form): Form<HashMap<String, String>>) -> Response {
@@ -441,10 +379,7 @@ fn token_inner(st: &AppState, form: &HashMap<String, String>) -> Result<Response
             if !pkce_ok(verifier, &issued.challenge) {
                 return invalid_grant("The code_verifier does not match the code_challenge.");
             }
-            if !agent_live(st, issued.agent_id)? {
-                return invalid_grant("The agent can't be run any more.");
-            }
-            issue(st, client_id, issued.account_id, issued.agent_id)
+            issue(st, client_id, issued.account_id)
         }
         Some("refresh_token") => {
             let Some(refresh) = get("refresh_token") else {
@@ -460,10 +395,7 @@ fn token_inner(st: &AppState, form: &HashMap<String, String>) -> Result<Response
             if !st.store.revoke_oauth_token(&h, now)? {
                 return invalid_grant("The refresh token was used meanwhile.");
             }
-            if !agent_live(st, live.agent_id)? {
-                return invalid_grant("The agent can't be run any more.");
-            }
-            issue(st, client_id, live.account_id, live.agent_id)
+            issue(st, client_id, live.account_id)
         }
         _ => Ok(oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", "authorization_code or refresh_token.")),
     }
