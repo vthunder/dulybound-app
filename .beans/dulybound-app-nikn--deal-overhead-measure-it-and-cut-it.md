@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-17T20:15:59Z
-updated_at: 2026-12-17T21:23:26Z
+updated_at: 2026-12-17T21:37:51Z
 ---
 
 Dan, 2026-12-17: ten minutes to summarize a short article is a lot of overhead next to one agent doing it alone. Track a metric for it and optimize over time.
@@ -23,4 +23,5 @@ Run 3 (before): paid 07:34; buyer 490 s of which 80 s in the model. Each record 
 - [ ] the indexer polls every 30 s (POLL_SECS) and the approver and Dulybound read it: shorter, or read the daemon
 - [x] browserid-pay chain client: no timeout on daemon reads (20 s reads, 60 s submits)
 - [x] dulybound-app/mcp on agreements-mcp 0.5.4 (and agreements 0.3.4)
-- [ ] run 5
+- [x] run 5: overhead 374 s (no better than run 4's 351 s); to the checked result 246 s over solo. Polling is no longer the limit: each record entry takes ~40 s from submission to its block and ~30 s more before the daemon serves it (finality). Four of the deal's steps wait on the record in turn.
+- [ ] Dan to decide: cut the record round trips on the critical path (seller trusts the paymaster's approval as it answers rather than waiting to see it on the record; the paymaster charges on the buyer's signed acknowledgement as it's handed over, posting both)

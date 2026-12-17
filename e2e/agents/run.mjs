@@ -331,13 +331,21 @@ function metrics() {
   const per = (who) => ({ wall_s: secs(who), model_api_s: Math.round((stats[who]?.api_ms || 0) / 1000), cost: +(stats[who]?.cost || 0).toFixed(3), turns: stats[who]?.turns ?? null, outcome: stats[who]?.outcome ?? null, split: split(who) });
   const buyer = per("buyer"), seller = per("seller"), solo = per("solo");
   const paid = deal?.state === "paid";
+  const st = steps();
+  // When the buyer had the work checked and accepted: what its person waits
+  // for. Paid comes after, and is the two services' business.
+  const ack = st.find((x) => x.step === "acknowledge")?.sent_s;
+  const result_s = ack != null && stats.buyer?.start ? ack - rel(stats.buyer.start) : null;
   return {
     run: stamp, via: VIA, model: stats.buyer?.model || null, url: URL_, deal: deal?.id || null, state: deal?.state || null,
     // The headline: what a deal costs over doing the job alone.
     overhead_s: paid && buyer.wall_s != null && solo.wall_s != null ? buyer.wall_s - solo.wall_s : null,
     overhead_x: paid && buyer.wall_s && solo.wall_s ? +(buyer.wall_s / solo.wall_s).toFixed(1) : null,
     overhead_cost: paid ? +(buyer.cost + seller.cost - solo.cost).toFixed(3) : null,
-    buyer, seller, solo, steps: steps(),
+    // The same, counted to the checked result instead of to payment.
+    result_s,
+    result_overhead_s: result_s != null && solo.wall_s != null ? result_s - solo.wall_s : null,
+    buyer, seller, solo, steps: st,
   };
 }
 
@@ -349,6 +357,8 @@ function metricLines(m) {
     m.overhead_s == null
       ? "No overhead counted: the deal was not paid, or an agent did not finish."
       : `**${mmss(m.overhead_s)} over doing it alone** (the buyer took ${mmss(m.buyer.wall_s)}, the solo agent ${mmss(m.solo.wall_s)}: ${m.overhead_x}×). Model cost $${(m.buyer.cost + m.seller.cost).toFixed(2)} for both sides against $${m.solo.cost.toFixed(2)} alone.`,
+    "",
+    `To the checked result (the buyer accepting the work, before payment): ${mmss(m.result_s)}, ${mmss(m.result_overhead_s)} over doing it alone.`,
     "",
     "| agent | wall | model | waiting | approval | other Dulybound | work | model API time | cost |",
     "|---|---|---|---|---|---|---|---|---|",
@@ -364,8 +374,8 @@ function metricLines(m) {
 }
 
 function trendLines(runs) {
-  const lines = ["## The last runs", "", "| run | via | state | overhead | × | buyer | solo | waiting (buyer) | approval (buyer) | extra cost |", "|---|---|---|---|---|---|---|---|---|---|"];
-  for (const r of runs) lines.push(`| ${r.run} | ${r.via} | ${r.state ?? "—"} | ${r.overhead_s ?? "—"} s | ${r.overhead_x ?? "—"} | ${r.buyer.wall_s ?? "—"} s | ${r.solo.wall_s ?? "—"} s | ${r.buyer.split.waiting} s | ${r.buyer.split.approval} s | ${r.overhead_cost == null ? "—" : `$${r.overhead_cost.toFixed(2)}`} |`);
+  const lines = ["## The last runs", "", "| run | via | state | overhead | to result | × | buyer | solo | waiting (buyer) | approval (buyer) | extra cost |", "|---|---|---|---|---|---|---|---|---|---|---|"];
+  for (const r of runs) lines.push(`| ${r.run} | ${r.via} | ${r.state ?? "—"} | ${r.overhead_s ?? "—"} s | ${r.result_overhead_s ?? "—"} s | ${r.overhead_x ?? "—"} | ${r.buyer.wall_s ?? "—"} s | ${r.solo.wall_s ?? "—"} s | ${r.buyer.split.waiting} s | ${r.buyer.split.approval} s | ${r.overhead_cost == null ? "—" : `$${r.overhead_cost.toFixed(2)}`} |`);
   lines.push("");
   return lines;
 }
