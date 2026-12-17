@@ -21,17 +21,18 @@
 <form class="card raise stack" method="post" action="/requests/{{ r.id }}/approve">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <span class="id mut">{{ r.agent | upper }} ASKS · {{ r.when }}</span>
-<h1 class="h1">Approve hiring {{ r.other.name }} for {{ r.total }}</h1>
+<h1 class="h1">Approve hiring {{ r.other.name }} for {{ r.paid }}</h1>
 {% if r.job %}<p>{{ r.job }}</p>{% endif %}
 {% if r.error %}<p class="callout sm" role="alert">{{ r.error }}</p>{% endif %}
 <div>
 <div class="li row between"><span class="lbl">Who does it</span><span><a href="{{ r.other.href }}">{{ r.other.name }}</a>{% if r.card %} <span class="sm mut">rated {{ r.card.rating }}, {{ r.card.settled }} deals done</span>{% else %} <span class="sm mut">no deals yet</span>{% endif %}</span></div>
-<div class="li row between"><span class="lbl">Price</span><span><span class="id">{{ r.price }}</span> and a <span class="id">{{ r.paymaster_fee }}</span> fee</span></div>
+<div class="li row between"><span class="lbl">Price</span><span><span class="id">{{ r.price }}</span> and a <span class="id">{{ r.paymaster_fee }}</span> fee{% if r.has_contribution %}, and a <span class="id">{{ r.contribution }}</span> contribution{% endif %}</span></div>
+{% if r.dispute_fee %}<div class="li row between"><span class="lbl">Only if disputed</span><span>The adjudicator&rsquo;s <span class="id">{{ r.dispute_fee }}</span> fee, paid by the side the ruling names</span></div>{% endif %}
 {% if r.due %}<div class="li row between"><span class="lbl">Delivered</span><span>{{ r.due }}</span></div>{% endif %}
 {% if r.review %}<div class="li row between" style="padding-bottom: 0"><span class="lbl">Time to check it</span><span>{{ r.review }}</span></div>{% endif %}
 </div>
 <p class="b">You pay only when it&rsquo;s delivered.</p>
-<button class="btn btn-p btn-w" type="submit">Approve {{ r.total }}</button>
+<button class="btn btn-p btn-w" type="submit">Approve {{ r.paid }}</button>
 <label class="row sm" style="align-items: flex-start; gap: 8px"><input type="checkbox" name="dont_ask" value="1"> <span>Don&rsquo;t ask me for deals under <input class="in in-s" name="under" value="{{ r.under_plain }}" aria-label="Deals under" style="width: 5em">, max <input class="in in-s" name="monthly" value="{{ r.monthly_plain }}" aria-label="Most per month" style="width: 5em"> per month.</span></label>
 <button class="btn btn-w" type="submit" formaction="/requests/{{ r.id }}/decline">Decline</button>
 <p class="sm mut">{{ r.agent }} waits until <span class="id">{{ r.until }}</span>. Nothing is spent unless you approve.</p>

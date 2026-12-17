@@ -296,7 +296,7 @@ async fn check(w: &World, sdk: &mut browserid_agent::DeviceAgent, price: &str) -
     let presentation = sdk.assertion_for(ORIGIN).await.unwrap();
     let deal = json!({
         "counterparty": "glossa+writer@users.example.com", "paymaster": PAYMASTER_IDENTITY, "title": "Summarize an article in 200 words",
-        "price": { "amount": price, "currency": "USD" }, "fees": { "paymaster": "1.00", "adjudicator": "0.00" },
+        "price": { "amount": price, "currency": "USD" }, "fees": { "paymaster": "1.00", "adjudicator": "5.00" },
         "payment": "on_completion", "schedule": { "deliver_secs": 3600, "review_secs": 600, "max_revisions": 0 },
     });
     let reply = post_json(&w.app, "/api/agents/check", None, None, json!({ "presentation": presentation, "deal": deal })).await;
@@ -325,7 +325,7 @@ async fn a_hosted_agent_asks_first_and_the_approve_card_answers() {
     assert_eq!(get(app, &format!("/r/{id}"), Some(&browser)).await.location(), format!("/requests/{id}"));
     let page = get(app, &format!("/requests/{id}"), Some(&browser)).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    for want in ["Approve hiring", "for $4.00", "You pay only when it&rsquo;s delivered.", "Approve $4.00", "name=\"under\" value=\"5.00\"", "name=\"monthly\" value=\"20.00\""] {
+    for want in ["Approve hiring", "for $4.00", "You pay only when it&rsquo;s delivered.", "Approve $4.00", "Only if disputed", "<span class=\"id\">$5.00</span> fee, paid by the side the ruling names", "name=\"under\" value=\"5.00\"", "name=\"monthly\" value=\"20.00\""] {
         assert!(page.body.contains(want), "{want} in {}", page.body);
     }
     // Seen: the mail will not go.

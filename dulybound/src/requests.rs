@@ -313,7 +313,14 @@ impl Seen {
         let monthly = DONT_ASK_MONTHLY.max(self.used + total);
         v["hosted"] = json!(self.agent.hosted());
         v["review"] = json!(m.schedule.map(|s| record::span(s.review_secs)).unwrap_or_default());
-        v["under_plain"] = json!(limits::decimal(round_up_5(total)));
+        // What is paid when the work is done: the adjudicator's fee only if a
+        // dispute is ruled, by the side the ruling names (the limits still
+        // count it, as the most the deal can cost).
+        v["paid"] = json!(d(total.saturating_sub(m.adjudicator_fee)));
+        v["dispute_fee"] = json!(if m.adjudicator_fee > 0 { d(m.adjudicator_fee) } else { String::new() });
+        v["has_contribution"] = json!(m.contribution > 0);
+        // The largest single deal is a price: "deals under $5" is one.
+        v["under_plain"] = json!(limits::decimal(round_up_5(m.price)));
         v["monthly_plain"] = json!(limits::decimal(monthly));
         v
     }
@@ -323,8 +330,8 @@ impl Seen {
 /// the checkbox starts at.
 pub const DONT_ASK_MONTHLY: u64 = 20_00;
 
-/// Up to the next whole $5 (a deal of $3.50 → $5.00; $5.00 → $10.00, so the
-/// deal itself fits under it).
+/// Up to the next whole $5 (a price of $3.50 → $5.00; $5.00 → $10.00, so
+/// the deal itself fits under it).
 pub fn round_up_5(cents: u64) -> u64 {
     (cents / 500 + 1) * 500
 }
