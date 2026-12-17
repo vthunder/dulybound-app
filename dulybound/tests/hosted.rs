@@ -165,6 +165,8 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     assert_eq!(internal(app, MCP_SECRET, &access3).await.json()["agent_id"], row.id);
 
     // Disconnecting on My agents withdraws every token.
+    let mine = get(app, "/my/agents", Some(&browser)).await.body;
+    assert!(mine.contains("Dulybound runs it for you, from 1 connected app") && mine.contains("Disconnect apps"), "{mine}");
     let off = post_form(app, &format!("/my/agents/{}/disconnect", row.id), Some(&browser), &format!("csrf={}", browser.csrf)).await;
     assert_eq!(off.status, StatusCode::SEE_OTHER);
     for t in [&access, &access2, &access3] {
@@ -172,6 +174,7 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
         assert_eq!(gone.status, StatusCode::UNAUTHORIZED, "{}", gone.body);
         assert_eq!(gone.json()["error"], "invalid_token");
     }
+    assert!(!get(app, "/my/agents", Some(&browser)).await.body.contains("Disconnect apps"));
 }
 
 #[tokio::test]

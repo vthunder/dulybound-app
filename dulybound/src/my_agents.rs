@@ -82,6 +82,8 @@ fn agent_card(st: &AppState, session: &Session, agent: &Agent, history: &[Histor
         "budget": crate::pay_pages::budget_vars(st, agent)?,
         "display": agent.display,
         "label": agent.label,
+        "hosted": agent.hosted(),
+        "apps": st.store.agent_clients(agent.id, st.now())?,
         "selling": selling,
         "paused": agent.paused && !cut_off,
         "cut_off": cut_off,
