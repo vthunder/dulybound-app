@@ -34,6 +34,9 @@ pub struct Config {
     /// Base URL of the indexer the public pages read the record through
     /// (browserid-pay's `crates/indexer`), no trailing slash.
     pub indexer: String,
+    /// The record's node (sbo-daemon), read only for a deal the indexer has
+    /// not caught up with yet: its preconfirmed entries.
+    pub daemon: String,
     /// The manager's identity (`manager@<site domain>`): the grantee of what a
     /// person allows Dulybound to do. Its certs are issued by this server's
     /// identity provider key, so its domain publishes the same `_browserid`
@@ -130,6 +133,7 @@ impl Config {
             cookie_name: env_or("DULYBOUND_COOKIE_NAME", "dulybound_session"),
             cookie_parent: std::env::var("DULYBOUND_COOKIE_DOMAIN").ok().map(|d| d.trim().trim_start_matches('.').to_lowercase()).filter(|d| !d.is_empty()),
             indexer: env_or("DULYBOUND_INDEXER", "https://index.dsp.fyi").trim_end_matches('/').to_string(),
+            daemon: env_or("DULYBOUND_DAEMON", "https://da.sandmill.org").trim_end_matches('/').to_string(),
             dev: std::env::var("DULYBOUND_DEV")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
@@ -330,6 +334,7 @@ mod tests {
             cookie_parent: None,
             cookie_name: "dulybound_session".into(),
             indexer: "http://indexer.invalid".into(),
+            daemon: "http://daemon.invalid".into(),
             manager_identity: format!("manager@{}", host_of_origin(origin)),
             manager_key_file: PathBuf::from("/nonexistent"),
             record_audience: "sbo+raw://record.test/".into(),

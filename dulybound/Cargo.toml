@@ -14,6 +14,8 @@ name = "dulybound"
 path = "src/main.rs"
 
 [dependencies]
+# Concurrent record reads (already in the tree through reqwest).
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # BrowserID protocol pieces, at the same pinned revision mingo uses: the
 # device-cert types the identity provider issues (core), and verification of
 # the presentation a person signs in with (rp, dnssec).

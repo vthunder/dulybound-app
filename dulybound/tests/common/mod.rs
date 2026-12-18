@@ -457,6 +457,7 @@ pub fn config(dev: bool) -> Config {
         cookie_parent: None,
         cookie_name: COOKIE.into(),
         indexer: "http://indexer.invalid".into(),
+        daemon: "http://daemon.invalid".into(),
         manager_identity: MANAGER.into(),
         manager_key_file: PathBuf::from("/nonexistent"),
         record_audience: RECORD_AUDIENCE.into(),

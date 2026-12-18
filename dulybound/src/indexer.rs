@@ -43,11 +43,21 @@ pub type IndexFuture<'a> = Pin<Box<dyn Future<Output = Result<Value, IndexError>
 pub trait Indexer: Send + Sync {
     /// `GET <path>?<query>` → the JSON body. `path` starts with `/v1/`.
     fn get<'a>(&'a self, path: &'a str, query: &'a [(&'a str, String)]) -> IndexFuture<'a>;
+
+    /// A deal the indexer has not caught up with: its proposal as the
+    /// record's node serves it, pending (preconfirmed) or not, in the shape of
+    /// `/v1/agreements/<id>`'s `results` as far as a proposal can say
+    /// (`payer`, `payee`, `paymaster`, `version`, `state: "proposed"`).
+    /// Whoever acts on it checks it again: the paymaster reads the record itself.
+    fn pending_agreement<'a>(&'a self, _id: &'a str) -> IndexFuture<'a> {
+        Box::pin(async { Err(IndexError::NotFound) })
+    }
 }
 
 /// The indexer over HTTP.
 pub struct HttpIndexer {
     base: String,
+    daemon: Option<String>,
     client: reqwest::Client,
     cache: Mutex<HashMap<String, (Instant, Value)>>,
 }
@@ -60,7 +70,13 @@ impl HttpIndexer {
             .timeout(REQUEST_TIMEOUT)
             .user_agent("dulybound")
             .build()?;
-        Ok(Self { base: base.trim_end_matches('/').to_string(), client, cache: Mutex::new(HashMap::new()) })
+        Ok(Self { base: base.trim_end_matches('/').to_string(), daemon: None, client, cache: Mutex::new(HashMap::new()) })
+    }
+
+    /// The record's node, for [`Indexer::pending_agreement`].
+    pub fn with_daemon(mut self, daemon: &str) -> Self {
+        self.daemon = Some(daemon.trim_end_matches('/').to_string()).filter(|d| !d.is_empty());
+        self
     }
 
     fn cached(&self, key: &str) -> Option<Value> {
@@ -102,6 +118,45 @@ impl Indexer for HttpIndexer {
             Ok(body)
         })
     }
+
+    fn pending_agreement<'a>(&'a self, id: &'a str) -> IndexFuture<'a> {
+        Box::pin(async move {
+            let Some(daemon) = &self.daemon else { return Err(IndexError::NotFound) };
+            let unavailable = |e: &dyn std::fmt::Display| IndexError::Unavailable(format!("daemon list for {id}: {e}"));
+            let prefix = format!("/agreements/{id}/");
+            let url = reqwest::Url::parse_with_params(&format!("{daemon}/v1/list"), [("prefix", prefix.as_str())]).map_err(|e| unavailable(&e))?;
+            let res = self.client.get(url).send().await.map_err(|e| unavailable(&e))?;
+            if !res.status().is_success() {
+                return Err(unavailable(&format!("status {}", res.status())));
+            }
+            let body: Value = res.json().await.map_err(|e| unavailable(&e))?;
+            let items = body.as_array().cloned().or_else(|| body["objects"].as_array().cloned()).unwrap_or_default();
+            proposal_row(id, &items).ok_or(IndexError::NotFound)
+        })
+    }
+}
+
+/// The proposal among the record node's objects under `/agreements/<id>/`,
+/// as the fields of an agreement row a proposal can give. Only a proposal at
+/// its proposer's own place counts.
+pub fn proposal_row(id: &str, items: &[Value]) -> Option<Value> {
+    items.iter().find_map(|o| {
+        let p = &o["value"];
+        let proposer = p["parties"]["proposer"].as_str()?;
+        if o["id"].as_str() != Some("proposal") || o["path"].as_str() != Some(&format!("/agreements/{id}/{proposer}/")) {
+            return None;
+        }
+        Some(serde_json::json!({
+            "id": id,
+            "payer": p["roles"]["payer"],
+            "payee": p["roles"]["payee"],
+            "paymaster": p["paymaster"],
+            "version": p["v"],
+            "state": "proposed",
+            "expires_at": p["expires_at"],
+            "confirmed": o["confirmed"],
+        }))
+    })
 }
 
 /// One page of a paged route.
@@ -251,5 +306,20 @@ impl<'a> Record<'a> {
     pub async fn attestations(&self, subject: &str, typ: &str) -> Result<Vec<Value>, IndexError> {
         let q = [("subject", subject.to_string()), ("type", typ.to_string())];
         Ok(self.page("/v1/attestations", &q, None).await?.rows)
+    }
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_proposal_counts_only_at_its_proposers_place() {
+        let p = json!({ "v": 2, "parties": { "proposer": "a@x.test", "acceptor": "b@x.test" }, "roles": { "payer": "a@x.test", "payee": "b@x.test" }, "paymaster": "pm@x.test", "expires_at": 9 });
+        let at = |path: &str| json!({ "path": path, "id": "proposal", "value": p, "confirmed": false });
+        let row = proposal_row("agr_1", &[at("/agreements/agr_1/b@x.test/"), at("/agreements/agr_1/a@x.test/")]).unwrap();
+        assert_eq!((row["payer"].as_str(), row["paymaster"].as_str(), row["state"].as_str(), row["version"].as_i64()), (Some("a@x.test"), Some("pm@x.test"), Some("proposed"), Some(2)));
+        assert!(proposal_row("agr_1", &[at("/agreements/agr_1/b@x.test/")]).is_none(), "someone else's place");
     }
 }

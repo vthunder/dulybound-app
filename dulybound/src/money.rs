@@ -289,8 +289,12 @@ fn ended_state(state: &str) -> bool {
 /// deal the indexer does not know yet is still open.
 pub async fn refresh_ledger(st: &AppState, account_id: i64) -> Result<(), IndexError> {
     let r = Record(&*st.indexer);
-    for c in st.store.open_approvals(account_id).map_err(|e| IndexError::Unavailable(e.to_string()))? {
-        let row = match r.agreement(&c.agreement_id).await {
+    let open = st.store.open_approvals(account_id).map_err(|e| IndexError::Unavailable(e.to_string()))?;
+    // All at once: one read each, and an account can have many open (a
+    // sequential pass made a check take 20 s on a busy test account).
+    let rows = futures_util::future::join_all(open.iter().map(|c| r.agreement(&c.agreement_id))).await;
+    for (c, row) in open.into_iter().zip(rows) {
+        let row = match row {
             Ok(row) => row,
             Err(IndexError::NotFound) => continue,
             Err(e) => return Err(e),
@@ -316,10 +320,18 @@ pub async fn refresh_ledger(st: &AppState, account_id: i64) -> Result<(), IndexE
 /// The person's ceiling now, counted from the ledger and the record. `None`
 /// when Dulybound may not pay for their deals (no usable grant).
 pub async fn ceiling_now(st: &AppState, account_id: i64, standing: &Standing) -> Result<Option<CeilingNow>, IndexError> {
+    if standing.ceiling().is_none() {
+        return Ok(None);
+    }
+    refresh_ledger(st, account_id).await?;
+    ceiling_counted(st, account_id, standing)
+}
+
+/// [`ceiling_now`] for a caller that has just brought the ledger up to date.
+fn ceiling_counted(st: &AppState, account_id: i64, standing: &Standing) -> Result<Option<CeilingNow>, IndexError> {
     let Some(granted) = standing.ceiling() else {
         return Ok(None);
     };
-    refresh_ledger(st, account_id).await?;
     let db = |e: rusqlite::Error| IndexError::Unavailable(e.to_string());
     let amount = st.store.ceiling(account_id).map_err(db)?.map_or(granted, |set| set.min(granted));
     let promised = st.store.open_approvals(account_id).map_err(db)?.iter().map(|c| c.total).sum();
@@ -641,8 +653,8 @@ async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) ->
         .json());
     }
     let now = st.now();
-    // Deals that ended with no dispute stop counting the adjudicator's fee.
-    // The ceiling below reads the record anyway, and will say if it cannot.
+    // Deals that ended with no dispute stop counting the adjudicator's fee,
+    // in the agent's limits and in the ceiling below.
     let _ = refresh_ledger(st, account.id).await;
     // The person already allowed this deal: only the ceiling is asked.
     let allowed = st.store.allowed_request_for(agent.id, None, &counterparty, money.total(), now - ALLOWED_FOR_SECS)?;
@@ -650,7 +662,7 @@ async fn check(st: &AppState, agent: &Agent, account: &Account, deal: &Value) ->
         Some(_) => Vec::new(),
         None => over_own_limits(st, agent, &money, &counterparty, now)?,
     };
-    match ceiling_now(st, account.id, &standing).await {
+    match ceiling_counted(st, account.id, &standing) {
         Ok(Some(c)) if money.total() > c.left() => over.insert(0, OVER_CEILING),
         Ok(Some(_)) => {}
         Ok(None) => return Ok(no_ceiling_refusal(listing.name()).json()),
@@ -781,7 +793,15 @@ async fn approve(st: &AppState, agent: &Agent, account: &Account, req: &Value) -
         return Ok(Outcome::Refused(bad_schedule(format!("terms.money carries payment (\"{ON_COMPLETION}\" or \"{HELD}\") and schedule."))));
     }
     // The agreement, as the record has it: this agent must be its paying side.
+    // A deal proposed and accepted moments ago is not in the indexer yet (it
+    // follows confirmed entries); the record's node already serves it, and
+    // the paymaster approves on its preconfirmed entries.
     let row = match Record(&*st.indexer).agreement(agreement).await {
+        Ok(row) => Ok(row),
+        Err(IndexError::NotFound) => st.indexer.pending_agreement(agreement).await,
+        Err(e) => Err(e),
+    };
+    let row = match row {
         Ok(row) => row,
         Err(IndexError::NotFound) => {
             return refused(
@@ -853,7 +873,7 @@ async fn approve(st: &AppState, agent: &Agent, account: &Account, req: &Value) -
         Some(_) => Vec::new(),
         None => over_own_limits(st, agent, &money, &counterparty, now)?,
     };
-    match ceiling_now(st, account.id, &standing).await {
+    match ceiling_counted(st, account.id, &standing) {
         Ok(Some(c)) if money.total() > c.left() => over.insert(0, OVER_CEILING),
         Ok(Some(_)) => {}
         Ok(None) => return Ok(Outcome::Refused(no_ceiling_refusal(listing.name()))),

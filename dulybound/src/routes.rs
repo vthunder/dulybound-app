@@ -89,7 +89,7 @@ fn http_client() -> anyhow::Result<reqwest::Client> {
 impl AppState {
     pub fn new(store: Store, config: Config, keypair: KeyPair, manager_keys: ManagerKeys) -> anyhow::Result<Self> {
         let verifier = Box::new(DnssecVerifier { broker_domain: config.broker_domain.clone() });
-        let indexer = Box::new(HttpIndexer::new(&config.indexer)?);
+        let indexer = Box::new(HttpIndexer::new(&config.indexer)?.with_daemon(&config.daemon));
         let paymaster = Box::new(HttpPaymaster::new(&config.paymaster, http_client()?));
         let mailer: Box<dyn Mailer> = match &config.resend_key {
             Some(key) => Box::new(ResendMailer::new(key, &config.mail_from, http_client()?)),
