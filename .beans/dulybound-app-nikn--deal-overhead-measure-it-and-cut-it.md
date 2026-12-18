@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-17T20:15:59Z
-updated_at: 2026-12-17T21:37:51Z
+updated_at: 2026-12-18T00:53:44Z
 ---
 
 Dan, 2026-12-17: ten minutes to summarize a short article is a lot of overhead next to one agent doing it alone. Track a metric for it and optimize over time.
@@ -25,3 +25,7 @@ Run 3 (before): paid 07:34; buyer 490 s of which 80 s in the model. Each record 
 - [x] dulybound-app/mcp on agreements-mcp 0.5.4 (and agreements 0.3.4)
 - [x] run 5: overhead 374 s (no better than run 4's 351 s); to the checked result 246 s over solo. Polling is no longer the limit: each record entry takes ~40 s from submission to its block and ~30 s more before the daemon serves it (finality). Four of the deal's steps wait on the record in turn.
 - [ ] Dan to decide: cut the record round trips on the critical path (seller trusts the paymaster's approval as it answers rather than waiting to see it on the record; the paymaster charges on the buyer's signed acknowledgement as it's handed over, posting both)
+
+- [x] daemon preconfirmations (sbo b9f453f, mingo daemon promoted); SDK reads pending entries, deliver waits for landing (agreements 0.3.6); runs 6/8: buyer 376 s / 317 s, overhead 240 s (4.1x) in run 8
+- [x] 2026-12-18: paymaster approves on preconfirmed entries (provisional, ends the deal if they don't land in 600 s); Dulybound approve falls back to the daemon when the indexer lacks the deal; check reads the ledger once, concurrently (was ~20 s); agreements-mcp 0.5.7 (await_change carries next; deliver sends the content and check_messages verifies it), 0.5.8 (propose sends the terms; accept uses the kept terms)
+- [ ] run 9 on all of the above
