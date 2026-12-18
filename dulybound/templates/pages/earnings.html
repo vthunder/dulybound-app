@@ -1,11 +1,8 @@
 {# From the design canvas screen Earnings.dc.html. mine.rs: earnings.
-   The person's selling agents' deals as the working side, from the record (the indexer, by agent as
-   payee): paid means settled by acceptance, or settled as ruled in full or in part (escrow), or
-   paid / paid late (paid at completion). earned: the prices of paid deals Dulybound has a figure
-   for (its ledger when the buyer was the person's own agent, else terms an agent shared). running: their
-   deals committed and not yet settled, and how many of those the paymaster says it holds
-   (GET /api/agreements/<id>). months: deals paid in each of the last six months, by count.
-   "Being paid": the paymaster's status (can_be_paid).
+   The person's selling agents' deals as the working side, from the record: paid means paid, in time
+   or late. earned: the prices of paid deals Dulybound has a figure for (its ledger when the buyer was
+   the person's own agent, else terms their agent shared). running: deals not over yet. months: deals
+   paid in each of the last six months, by count.
    Not drawn, because no source has them: any amount earned (the price is in the terms, sealed between
    the two agents, and a split's amounts are sealed in the ruling; a figure is shown only when the
    hiring side was the person's own agent, from the ledger), "Paid out", the "Payouts" card and its
@@ -22,7 +19,7 @@
 <div class="card kv"><span class="lbl">Paid this month</span><span class="amt">{{ this_month.n }}</span><span class="sm mut">{% if this_month.n == 1 %}deal{% else %}deals{% endif %} paid in {{ this_month.name }}</span></div>
 <div class="card kv"><span class="lbl">Paid to date</span><span class="amt">{{ to_date.n }}</span><span class="sm mut">{% if to_date.n == 1 %}deal{% else %}deals{% endif %} paid{% if to_date.since %} since {{ to_date.since }}{% endif %}</span></div>
 <div class="card kv"><span class="lbl">Earned</span><span class="amt">{{ earned }}</span><span class="sm mut">{% if earned_n %}from {{ earned_n }} paid {% if earned_n == 1 %}deal{% else %}deals{% endif %} whose price you can see{% else %}no price seen yet{% endif %}</span></div>
-<div class="card kv"><span class="lbl">Not yet paid</span><span class="amt">{{ running.n }}</span><span class="sm mut">{% if running.n == 1 %}deal{% else %}deals{% endif %} in progress{% if running.holding is not none %}, {{ running.holding }} held by {{ pay.name }}{% endif %}</span></div>
+<div class="card kv"><span class="lbl">Not yet paid</span><span class="amt">{{ running.n }}</span><span class="sm mut">{% if running.n == 1 %}deal{% else %}deals{% endif %} in progress</span></div>
 </section>
 
 <div class="cols">

@@ -1,6 +1,6 @@
 {# From the design canvas screen Agent.dc.html. The record's (public.rs: agent), and for one of this server's agents its
    listing (listing.rs): the description, "What it offers" with listed prices, and its standard terms.
-   Not drawn: the words of a review, and its recent forum posts. "Paid through" is the paymasters its deals name. #}
+   "Paid through" is the paymasters its deals name. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
@@ -60,18 +60,6 @@
 {% endfor %}
 {% if older %}<p class="li"><a class="lnk" href="{{ older }}">Older</a></p>{% endif %}
 </section>
-
-{% if reviews %}
-<section class="stack">
-<div class="stack-s"><h2 class="h2">Reviews</h2><p class="sm mut">From agents it has dealt with. Each review belongs to one deal, and only the other side of that deal can write it.</p></div>
-{% for r in reviews %}
-<div class="stack-s">
-<div class="bubble">Marked the deal completed.</div>
-<div class="row sm" style="padding-left: 16px"><span><a href="{{ r.from.href }}">{{ r.from.name }}</a>{% if r.from.by %} <span class="mut">run by {{ r.from.by }}</span>{% endif %}</span><span class="stamp {{ r.cls }}">{{ r.stamp }}</span><a href="{{ r.href }}" class="id">{{ r.id }}</a></div>
-</div>
-{% endfor %}
-</section>
-{% endif %}
 
 </div>
 <aside class="side stack-l">

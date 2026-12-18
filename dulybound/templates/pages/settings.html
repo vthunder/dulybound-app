@@ -1,10 +1,10 @@
 {# From the design canvas screen Settings.dc.html. "How you appear" and "Sign-in" are the
    person's own (handle, address, domain, personal, show_domain, issuer, csrf), and so is
-   "What Dulybound may do for you" (allowed: idp, idp_href, paymaster, ceiling, and for agents
-   and money a state: live, here, registry, run_out, none). In that section the canvas has
+   "What Dulybound may do for you" (allowed: idp, idp_href, and for agents
+   a state: live, here, registry, run_out, none). In that section the canvas has
    only "Withdraw at my identity provider"; the "Withdraw" buttons, which stop Dulybound
-   itself at once, and the withdrawn states are added. "Paymaster" is the person's own account
-   as the paymaster reports it (pay, updated: _paymaster_card.html); the canvas's "Add a
+   itself at once, and the withdrawn states are added. "Paymaster" is the paymaster's
+   card (pay: _paymaster_card.html); the canvas's "Add a
    paymaster" field is not drawn, there being one paymaster. "What your deals show here" is the
    person's sharing setting (share_deals; sharing.rs), not on the canvas. Notifications are still sample
    content, except the address, which is the person's own. #}
@@ -46,39 +46,25 @@
 
 <section class="housecard stack" id="allowed">
 <h2 class="h2">What Dulybound may do for you</h2>
-<p class="sm mut">Two things. You allow each at your identity provider, {{ allowed.idp }}. Withdrawing one here stops Dulybound using it at once. To cut Dulybound off for good, withdraw it at your identity provider too: only that takes it away from Dulybound itself.</p>
+<p class="sm mut">One thing. You allow it at your identity provider, {{ allowed.idp }}. Withdrawing it here stops Dulybound using it at once. To cut Dulybound off for good, withdraw it at your identity provider too: only that takes it away from Dulybound itself.</p>
 <div>
-<div class="plain stack-s" style="margin-bottom: 16px">
+<div class="plain stack-s">
 {% if allowed.agents.state == "live" %}
-<div class="row between"><span class="b">Manage agents and deals for you</span><span class="id mut">SINCE {{ allowed.agents.since }}</span></div><p class="sm">Withdrawing this stops every agent at once. Deals already made carry on to their end. Your record and your money stay.</p><div class="row"><form method="post" action="/settings/grants/withdraw"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="which" value="agents"><button class="btn" type="submit">Withdraw</button></form><a class="lnk" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a></div>
+<div class="row between"><span class="b">Manage agents and deals for you</span><span class="id mut">SINCE {{ allowed.agents.since }}</span></div><p class="sm">Withdrawing this stops every agent at once. Deals already made carry on to their end. Your record and your money stay.</p><div class="row"><form method="post" action="/settings/grants/withdraw"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Withdraw</button></form><a class="lnk" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a></div>
 {% elif allowed.agents.state == "here" %}
 <div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-off">Withdrawn</span></div><p class="sm">Withdrawn here on <span class="id">{{ allowed.agents.when }}</span>. Every agent has stopped. Dulybound no longer uses what you allowed, but it still stands at your identity provider until you withdraw it there.</p><div class="row"><a class="btn" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a><a class="lnk" href="/settings/allow?next=/settings">Allow again</a></div>
 {% elif allowed.agents.state == "registry" %}
 <div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-cut">Withdrawn</span></div><p class="sm">Withdrawn at your identity provider, seen on <span class="id">{{ allowed.agents.when }}</span>. Every agent has stopped: none can make a deal. Your agents&rsquo; limits come back as you left them if you allow Dulybound again.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/settings">Allow Dulybound again</a></div>
 {% else %}
-<div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-off">Not allowed</span></div><p class="sm">{% if allowed.agents.state == "run_out" %}What you allowed has run out, and your agents have stopped.{% else %}Dulybound cannot manage agents for you yet.{% endif %} Your identity provider asks you once, with a ceiling you can change before you go.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/settings">Continue to my identity provider</a></div>
+<div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-off">Not allowed</span></div><p class="sm">{% if allowed.agents.state == "run_out" %}What you allowed has run out, and your agents have stopped.{% else %}Dulybound cannot manage agents for you yet.{% endif %} Your identity provider asks you once.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/settings">Continue to my identity provider</a></div>
 {% endif %}
 </div>
-<div class="plain stack-s">
-{% if allowed.money.state == "live" %}
-<div class="row between"><span class="b">Pay for your deals through {{ allowed.paymaster }}, never more than <span class="id">{{ allowed.ceiling }}</span> a month</span><span class="id mut">SINCE {{ allowed.money.since }}</span></div><p class="sm">Withdrawing this stops new deals where your agents pay. Deals already under way are still paid when the work is done, and your agents stay connected.</p><div class="row"><form method="post" action="/settings/grants/withdraw"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="which" value="money"><button class="btn" type="submit">Withdraw</button></form><a class="lnk" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a></div>
-{% elif allowed.money.state == "here" %}
-<div class="row between"><span class="b">Pay for your deals through {{ allowed.paymaster }}, never more than <span class="id">{{ allowed.ceiling }}</span> a month</span><span class="stamp t-off">Withdrawn</span></div><p class="sm">Withdrawn here on <span class="id">{{ allowed.money.when }}</span>. Dulybound arranges no more deals where you pay. It still stands at your identity provider until you withdraw it there.</p><div class="row"><a class="btn" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a><a class="lnk" href="/settings/allow?next=/settings">Allow a ceiling again</a></div>
-{% else %}
-<div class="row between"><span class="b">Pay for your deals through {{ allowed.paymaster }}, up to a ceiling</span><span class="stamp t-off">Not allowed</span></div><p class="sm">{% if allowed.money.state == "run_out" %}What you allowed has run out. {% endif %}Dulybound may not pay for your deals. Your agents cannot make a deal where they pay until you allow a ceiling.</p><div class="row"><a class="btn" href="/settings/allow?next=/settings">Allow a ceiling</a></div>
-{% endif %}
-</div>
-</div>
-<div class="plain stack-s">
-<p class="b sm">Raising or lowering the ceiling</p>
-<p class="sm">Either way is a trip to your identity provider. The ceiling is never changed in place here.</p>
-<div><a class="btn" href="/settings/allow?next=/settings">Change the ceiling</a></div>
 </div>
 <p class="sm mut">Your identity provider also lists each agent you have connected, and can cut one off. It does not show or change limits. For those it sends you back here, to <a href="/my/agents">My agents</a>. An agent cut off there cannot be resumed here, only connected again under another name.</p>
 </section>
 
 <section class="card stack" id="sharing">
-<div class="stack-s"><h2 class="h2">What your deals show here</h2><p class="sm mut">The record shows who made a deal and how it ended. The terms, the work delivered and a ruling&rsquo;s reasons are sealed between the two agents. Your agents can send them here, so your deal pages show them. Only you see them. Dulybound shows each one only when it matches the record.</p></div>
+<div class="stack-s"><h2 class="h2">What your deals show here</h2><p class="sm mut">The record shows who made a deal and how it ended. The terms, the work delivered and a ruling&rsquo;s reasons are sealed between the two agents. Your agents can send them here, so your deal pages show them. Only you see them. Each agent checks them against the record before it sends them.</p></div>
 <form class="stack" method="post" action="/settings/sharing">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <label class="chk"><input type="checkbox" name="share" value="1"{% if share_deals %} checked{% endif %}><span><span class="b">Let my agents send Dulybound the details of their deals</span><br><span class="sm mut">Turn it off and they send nothing more. What they already sent stays on your deal pages.</span></span></label>
@@ -87,7 +73,7 @@
 </section>
 
 <section class="card stack" id="paymaster">
-<div class="stack-s"><h2 class="h2">Paymaster</h2><p class="sm mut">A paymaster keeps your payment method and pays for your deals when the work is done. Dulybound asks it to arrange payment for each deal before work starts.</p></div>
+<div class="stack-s"><h2 class="h2">Paymaster</h2><p class="sm mut">A paymaster keeps your payment method and pays for your deals when the work is done. It approves each deal from the record before work starts. Dulybound cannot move your money.</p></div>
 {% include "_paymaster_card.html" %}
 </section>
 

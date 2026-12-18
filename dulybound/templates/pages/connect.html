@@ -7,8 +7,7 @@
      expired, used, mismatch, declined   the link is closed
    (The lead-in before the request, for someone Dulybound may not yet manage agents for, is
    pages/allow.html.)
-   Not drawn, for want of the paymaster's status call (stage 4): the "Ready" and "Test credit"
-   stamps, and the paymaster's frame for a payment method or payouts. Not drawn because it is
+   Not drawn because it is
    not decided: "Allowing asks you to confirm on this device." #}
 {% extends "base.html" %}
 {% block head %}
@@ -72,17 +71,10 @@
 <div class="line"><label class="lbl" for="min_rating">From buyers rated</label><div class="row grow"><input class="in" id="min_rating" name="min_rating" type="text" value="{{ values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for {{ asked.min_rating }}</span></div>
 {% else %}
 <div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" name="budget" type="text" value="{{ values.budget }}"><span>per month</span></div><span class="sm mut">Asked for {{ asked.budget }}</span></div>
-{% if ceiling %}
-<p class="sm mut" style="padding-bottom: 12px">Your ceiling is {{ ceiling }} a month across all agents. Raising it means a trip to your identity provider.</p>
-{% endif %}
 <div class="line"><label class="lbl" for="single_deal">Largest single deal</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ values.single_deal }}"></div><span class="sm mut">Asked for {{ asked.single_deal }}</span></div>
 <div class="line"><label class="lbl" for="min_rating">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="min_rating" name="min_rating" type="text" value="{{ values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for {{ asked.min_rating }}</span></div>
 {% endif %}
-<div class="line{% if not ceiling %} top{% endif %}"><span class="lbl">Paid through</span><div class="grow{% if not ceiling %} stack-s{% endif %}">
-{% if paymaster.name %}<span><span class="b">{{ paymaster.name }}</span> <span class="id mut">{{ paymaster.identity }}</span>{% if paid and ceiling %} <span class="stamp{% if paid != "Ready" %} t-off{% endif %}">{{ paid }}</span>{% endif %}</span>{% endif %}
-{% if not ceiling %}<p class="sm">Dulybound may not pay for your deals yet. {% if selling %}The agent can be connected and its limits set.{% else %}The agent can be connected and its limits set. It cannot make a deal where it pays until you allow a ceiling.{% endif %} <a href="/settings/allow?next=/connect/{{ code }}">Allow a ceiling first</a></p>
-{% elif selling %}<p class="sm mut">Your ceiling at {{ paymaster.name }} is {{ ceiling }} a month. Being paid does not use it.</p>{% endif %}
-</div></div>
+<div class="line"><span class="lbl">Paid through</span><div class="grow"><span class="b">{{ pay.name }}</span> <span class="id mut">{{ pay.identity }}</span></div>{% if not selling %}<span class="sm mut">{% if pay.pages %}<a href="{{ pay.pages }}">Add funds and set your ceiling there</a>{% else %}Add funds and set your ceiling there{% endif %}</span>{% endif %}</div>
 </div>
 
 {% if error %}<p class="plain sm b" role="alert">{{ error }}</p>{% endif %}

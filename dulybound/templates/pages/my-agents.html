@@ -5,8 +5,8 @@
    cutting off), error.
    gate: why Dulybound cannot manage agents now ("" when it can): not_yet, run_out,
    withdrawn (at the identity provider), withdrawn_here.
-   Not drawn until the record and the paymaster are read for the person (stages 4 and 5):
-   "Budget used this month" with its bar and the ceiling's use, "What it has done", the
+   pay: the paymaster's card (pay_pages.rs), whose own pages keep the ceiling.
+   Not drawn: "What it has done", the
    description of what an agent does, and the "Test credit" stamp.
    Not on the canvas: the "Cut off" button and its step (the canvas cuts off only at the
    identity provider). Not decided, so not drawn: confirming on the device. #}
@@ -26,11 +26,11 @@
 {% if gate == "withdrawn" %}
 <div class="card stack" style="border-top: 10px solid #cf4127"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">On <span class="id">{{ withdrawn.at }}</span>, at your identity provider: managing agents and deals. Every agent has stopped: none can make a deal.</p>
 {% if withdrawn.stopped %}<div>{% for name in withdrawn.stopped %}<div class="li row between"><span class="b">{{ name }}</span><span class="stamp t-cut">Stopped</span></div>{% endfor %}</div>{% endif %}
-<p class="sm">Your record, your deals and your money are still here. To let your agents work again, allow Dulybound again. You are asked for both, with a ceiling. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
+<p class="sm">Your record, your deals and your money are still here. To let your agents work again, allow Dulybound again. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
 {% elif gate == "withdrawn_here" %}
 <div class="card stack"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">Here, in Settings: managing agents and deals. Every agent has stopped: none can make a deal.</p><p class="sm">To let your agents work again, allow Dulybound again. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
 {% elif gate %}
-<div class="card stack"><h2 class="h2">Dulybound cannot manage agents for you yet</h2>{% if gate == "run_out" %}<p class="sm">What you allowed has run out, and your agents have stopped. Their limits are kept as you left them.</p>{% endif %}<p class="sm">Before you connect an agent, your identity provider asks you two things, once: Dulybound may manage agents and deals for you, and Dulybound may pay for your deals through {{ paymaster }} when the work is done, never more than {{ default_ceiling }} a month. You can change that ceiling before you go. Each agent&rsquo;s own limits are set here afterwards.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Continue to my identity provider</a></div></div>
+<div class="card stack"><h2 class="h2">Dulybound cannot manage agents for you yet</h2>{% if gate == "run_out" %}<p class="sm">What you allowed has run out, and your agents have stopped. Their limits are kept as you left them.</p>{% endif %}<p class="sm">Before you connect an agent, your identity provider asks you one thing, once: Dulybound may manage agents and deals for you. Each agent&rsquo;s own limits are set here afterwards.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Continue to my identity provider</a></div></div>
 {% endif %}
 
 {% if agents %}
@@ -68,8 +68,7 @@
 <div class="line"><label class="lbl" for="deliver_hours">Time to deliver</label><div class="row grow"><input class="in" id="deliver_hours" name="deliver_hours" type="text" value="{{ a.values.deliver_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.deliver_hours }}</span></div>
 <div class="line"><label class="lbl" for="review_hours">Time to review</label><div class="row grow"><input class="in" id="review_hours" name="review_hours" type="text" value="{{ a.values.review_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.review_hours }}</span></div>
 <div class="line"><label class="lbl" for="max_revisions">Rounds of changes</label><div class="row grow"><input class="in" id="max_revisions" name="max_revisions" type="text" value="{{ a.values.max_revisions }}" style="max-width: 72px"><span>at most</span></div><span class="sm mut">Was {{ a.limits.max_revisions }}</span></div>
-<div class="line"><span class="lbl">Paid through</span><span class="grow">{{ paymaster }}</span><span class="sm mut">Set in Settings</span></div>
-{% if ceiling %}<p class="sm mut" style="padding-top: 4px">Your ceiling is {{ ceiling }} a month across all agents. It is not changed here.</p>{% endif %}
+<div class="line"><span class="lbl">Paid through</span><span class="grow">{{ pay.name }}</span><span class="sm mut">{% if pay.pages %}<a href="{{ pay.pages }}">Your ceiling is set there</a>{% else %}Your ceiling is set there{% endif %}</span></div>
 </div>
 {% if a.error %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
 <div class="plain sm">Raising a limit asks you to confirm. Lowering takes effect at once.</div>
@@ -120,14 +119,13 @@
 <div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated {{ a.limits.min_rating }} or higher</span></div>
 {% endif %}
 <div class="li row between"><span class="sm">New deals</span><span class="sm">{% if a.limits.held == "1" %}Card hold{% else %}Paid when the work is done{% endif %}, {{ a.limits.deliver_hours }} h to deliver, {{ a.limits.review_hours }} h to review, up to {{ a.limits.max_revisions }} rounds of changes</span></div>
-<div class="li row between"><span class="sm">Paid through</span><span class="sm">{{ paymaster }}</span></div>
+<div class="li row between"><span class="sm">Paid through</span><span class="sm">{{ pay.name }}</span></div>
 </div>
 {% if a.budget %}
 <div class="stack-s">
 <div class="row between"><span class="lbl">Budget used this month</span><span class="sm"><span class="id">{{ a.budget.used }}</span> of <span class="id">{{ a.budget.of }}</span></span></div>
 <div class="bar" role="img" aria-label="{{ a.budget.used }} used of {{ a.budget.of }}"><div style="width: {{ a.budget.pct }}%; background: #141214"></div></div>
 <span class="sm mut"><span class="id">{{ a.budget.left }}</span> left until {{ a.budget.until }}. Paymaster&rsquo;s fees count.</span>
-{% if ceiling_use %}<span class="sm mut">Your ceiling at {{ paymaster }}, for all your agents together: <span class="id">{{ ceiling_use.used }}</span> of <span class="id">{{ ceiling_use.amount }}</span> used.</span>{% endif %}
 </div>
 {% endif %}
 <div>

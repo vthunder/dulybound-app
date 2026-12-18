@@ -1,25 +1,22 @@
 //! The person's own views: Overview, My deals, one deal (the private view),
 //! Money and Earnings.
 //!
-//! Three sources, and nothing else:
+//! Two sources, and nothing else:
 //!
-//!   * the record, through the indexer: `/v1/agreements?party=<handle>&role=grantor`
-//!     is every agreement any of the person's agents proposed or signed, since
-//!     each writes with the person as its grantor; `/v1/agents?grantor=` counts
-//!     them by state; `/v1/agreements/:id` is one of them;
+//!   * the record, through the index: `/v1/agreements?party=<handle>&role=grantor`
+//!     is every deal of the person's agents; `/v1/agents?grantor=` counts them
+//!     by state; `/v1/agreements/:id` is one of them. A deal is on the public
+//!     record from its approval on;
 //!   * Dulybound's own tables: the agents, the ledger of what the hiring
-//!     agents committed through Dulybound (`commitments`: price, the two
-//!     fees, the contribution), and the requests put to the person;
-//!   * the paymaster: the account's status (the ceiling) and, for one deal,
-//!     `GET /api/agreements/<id>` (`{ id, state, outcome, refused? }`: whether
-//!     it holds the money and how it settled, with no amounts).
+//!     agents signed for through Dulybound (`commitments`: price, the two
+//!     fees, the contribution), the requests put to the person, and what
+//!     their agents shared of their deals (`sharing.rs`).
 //!
 //! The terms of a deal, the delivered work, what each side said in a
-//! dispute and a sealed ruling's reasons and amounts are between the two
-//! agents. Dulybound holds none of them, and the private view says so in
-//! the place the canvas draws each. Where the canvas shows a figure none of
-//! the sources has (a balance, test credit, payouts, receipts, what a selling
-//! agent was paid), the page leaves it out.
+//! dispute and a ruling's reasons and amounts are between the two agents.
+//! Dulybound has them only if the person's own agent shared them; otherwise
+//! the private view says so in the place the canvas draws each. The balance
+//! and payouts are at the paymaster, and linked.
 
 use std::collections::{HashMap, HashSet};
 
@@ -34,7 +31,7 @@ use tower_cookies::Cookies;
 use crate::error::AppError;
 use crate::indexer::Record;
 use crate::limits;
-use crate::paymaster::PayError;
+use crate::paymaster::month_of;
 use crate::public::{self, Fail, UNAVAILABLE};
 use crate::record::{self, count, text, time, Names, Services, Sides, Stage, STAGES, V2_STATES};
 use crate::routes::{nav_for, path_and_query, person, AppState, Shared};
@@ -52,15 +49,9 @@ const PAID_LISTED: usize = 10;
 const MONTHS_SHOWN: usize = 6;
 /// The most the indexer gives in one page.
 const INDEXER_MAX: u32 = 200;
-/// How many deals in progress Earnings asks the paymaster about.
-const PAYMASTER_ASKED: usize = 20;
-
-/// The states in which the paymaster holds an escrow deal's money:
-/// committed and not yet settled (v1).
-const HELD_STATES: &str = "committed,disputed,opened,ruled";
 /// The states of a deal a selling agent is working on or has been paid
 /// for: escrow's, and paid at completion's (agreement-v2).
-const WORKING_STATES: &str = "committed,disputed,opened,ruled,settled,approved,delivered,changes,paid,failed,unpaid";
+const WORKING_STATES: &str = "approved,disputed,ruled,paid,settled,failed,unpaid";
 
 type Vars = Map<String, Value>;
 /// What a page built: its template, its title and its variables.
@@ -122,6 +113,7 @@ fn plural(n: usize, one: &str, many: &str) -> String {
 // --------------------------------------------------------------------------
 
 struct Mine {
+    account_id: i64,
     handle: String,
     /// `handle@<handle domain>`: the account every agent's entries name as grantor.
     grantor: String,
@@ -135,10 +127,13 @@ impl Mine {
     fn load(st: &AppState, session: &Session) -> Result<Self, AppError> {
         let handle = session.account.handle.clone().unwrap_or_default();
         Ok(Self {
+            account_id: session.account.id,
             grantor: format!("{handle}@{}", st.config.handle_domain),
             handle,
             agents: st.store.all_agents(session.account.id)?,
-            ledger: st.store.commitments(session.account.id)?,
+            // Deals on the record before this one (version 1 was escrow) are not
+            // in the index.
+            ledger: st.store.commitments(session.account.id)?.into_iter().filter(|c| c.version == 2).collect(),
         })
     }
 
@@ -278,24 +273,26 @@ fn by_identity(rows: Vec<Value>) -> HashMap<String, Value> {
 
 fn open_deals(row: Option<&Value>) -> i64 {
     let Some(row) = row else { return 0 };
-    ["accepted", "committed", "disputed", "opened", "ruled", "approved", "delivered", "changes", "failed", "unpaid"]
+    ["disputed", "ruled", "approved", "failed", "unpaid"]
         .iter()
         .map(|s| count(row, &format!("/agreements/by_status/{s}")))
         .sum()
 }
 
-/// Committed to escrow deals the paymaster still holds (v1): the ledger's
-/// totals for the agreements the record shows held.
-fn held(mine: &Mine, held_rows: &[Value]) -> u64 {
-    let ids: HashSet<&str> = held_rows.iter().map(|r| text(r, "id")).collect();
-    mine.ledger.iter().filter(|c| c.version == 1 && ids.contains(c.agreement_id.as_str())).map(|c| c.total).sum()
+/// What the person's agents signed for and has not been paid yet, and what was
+/// paid this calendar month.
+fn promised_and_paid(mine: &Mine, now: i64) -> (u64, u64) {
+    let (from, until) = month_of(now);
+    let promised = mine.ledger.iter().filter(|c| c.paid_at.is_none() && c.ended_at.is_none()).map(|c| c.total).sum();
+    let paid = mine.ledger.iter().filter(|c| c.paid_at.is_some_and(|t| t >= from && t < until)).map(Commitment::counted).sum();
+    (promised, paid)
 }
 
 // --------------------------------------------------------------------------
 // GET /overview
 // An account with no agent has nothing to show yet: the canvas's
 // OverviewEmpty. Otherwise the canvas's Overview, from the person's open
-// requests, their deals on the record, their agents and the paymaster.
+// requests, their deals on the record and their agents.
 // --------------------------------------------------------------------------
 pub async fn overview(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> Response {
     let session = match person(&st, &cookies, path_and_query(&uri)) {
@@ -308,6 +305,9 @@ pub async fn overview(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
 
 async fn overview_vars(st: &AppState, session: &Session) -> Built {
     let screen = screens::by_route("/overview");
+    if let Err(e) = crate::money::refresh_ledger(st, session.account.id).await {
+        tracing::warn!("the ledger could not be brought up to date: {e:?}");
+    }
     let mine = Mine::load(st, session)?;
     // What waits for the person's answer.
     let requests = crate::requests::open_cards(st, session.account.id)?;
@@ -316,13 +316,12 @@ async fn overview_vars(st: &AppState, session: &Session) -> Built {
         return Ok(("design/new-account.html", screen.title.into(), vars(json!({ "requests": requests }))));
     }
     let r = rec(st);
-    let (recent, holding, seen, services) = tokio::join!(
+    let (recent, seen, services) = tokio::join!(
         r.agreements(&mine.grantor, Some("grantor"), None, OVERVIEW_READ, None),
-        r.agreements(&mine.grantor, Some("grantor"), Some(HELD_STATES), INDEXER_MAX, None),
         r.agents(&mine.grantor),
         public::adjudicator_names(st),
     );
-    let (recent, holding, seen, services) = (recent?, holding?, by_identity(seen?), services?);
+    let (recent, seen, services) = (recent?, by_identity(seen?), services?);
     let cx = Cx { st, mine: &mine, names: names(st), services, account_id: session.account.id };
 
     let given = public::numbers(st, &recent.rows)?;
@@ -359,7 +358,7 @@ async fn overview_vars(st: &AppState, session: &Session) -> Built {
                     parts.push(format!("Rating {}", score.round() as i64));
                 }
             }
-            parts.push(format!("{} settled", row.map(|r| count(r, "/agreements/by_status/settled")).unwrap_or(0)));
+            parts.push(format!("{} settled", row.map(record::completed).unwrap_or(0)));
         } else {
             let budget = crate::pay_pages::budget_vars(st, agent)?;
             if !budget.is_null() {
@@ -377,6 +376,7 @@ async fn overview_vars(st: &AppState, session: &Session) -> Built {
         }));
     }
 
+    let (promised, paid) = promised_and_paid(&mine, st.now());
     Ok((
         "pages/overview.html",
         screen.title.into(),
@@ -385,13 +385,9 @@ async fn overview_vars(st: &AppState, session: &Session) -> Built {
             "attention": attention,
             "deals": deals,
             "agents": agents,
-            "held": limits::dollars(held(&mine, &holding.rows)),
-            "any_held": held(&mine, &holding.rows) > 0,
-            "ceiling": crate::pay_pages::ceiling_vars(st, session.account.id).await?,
-            "pay": crate::pay_pages::card_vars(st, session).await?,
-            "allowed": crate::my_agents::allowed_vars(st, session).await?,
-            "csrf": session.csrf,
-            "updated": false,
+            "promised": limits::dollars(promised),
+            "paid": limits::dollars(paid),
+            "pay": crate::pay_pages::card_vars(st).await,
         })),
     ))
 }
@@ -532,7 +528,7 @@ async fn deals_vars(st: &AppState, session: &Session, q: &DealsQuery) -> Built {
 // --------------------------------------------------------------------------
 // GET /my/deals/:n
 // One deal, as its owner sees it: the record's entries and timeline, what
-// the person's agent committed through Dulybound, the paymaster's account of
+// the person's agent signed for through Dulybound, what their agent shared of
 // it, the requests about it, and the ruling's public outcome. Only for a deal
 // one of the person's agents is party to: any other number is the 404 page.
 // --------------------------------------------------------------------------
@@ -545,31 +541,19 @@ pub async fn my_deal(State(st): State<Shared>, cookies: Cookies, uri: Uri, Path(
     respond(&st, &session, "/my/deals/:n", built)
 }
 
-/// What the paymaster's `GET /api/agreements/<id>` says, in words.
-fn paymaster_line(view: &Value) -> String {
-    let refused = text(view, "refused");
-    let line = match (text(view, "state"), text(view, "outcome")) {
-        // Paid at completion (agreement-v2).
-        ("approved" | "delivered" | "changes", _) => "It arranged payment for this deal. It charges the buyer when the work is accepted.",
-        ("paid", _) => "It charged the buyer and paid the working side.",
-        ("failed", _) => "The charge failed. It tries again, and has asked the buyer to pay.",
-        ("unpaid", _) => "The charge failed and was not paid within 7 days: it is a debt.",
-        ("ended", _) => "Nothing was charged: the work was not delivered.",
-        ("refunded", _) => "It refunded the buyer after the ruling.",
-        ("settled", _) if text(view, "outcome").is_empty() => "The debt was paid.",
-        // Escrow (v1).
-        ("committed", _) => "It holds the money for this deal.",
-        ("disputed", _) => "It holds the money while the dispute is decided.",
-        ("settled", "acknowledged") => "It has paid out: the work was accepted.",
-        ("settled", "ruled") => "It has paid out as the adjudicator ruled.",
-        ("settled", "abandoned") => "It closed the deal: nobody finished it.",
-        ("settled", _) => "It has paid out.",
-        _ => "It knows the deal.",
-    };
-    if refused.is_empty() {
-        line.to_string()
-    } else {
-        format!("{line} It has not carried out the ruling on the record ({refused}).")
+/// What the paymaster has done for the deal, as the record shows it.
+fn paymaster_line(row: &Value) -> &'static str {
+    match text(row, "state") {
+        "approved" => "It approved this deal. It charges the buyer when the work is accepted.",
+        "disputed" => "It charges nothing until the adjudicator rules.",
+        "ruled" => "It pays as the adjudicator ruled.",
+        "paid" => "It charged the buyer and paid the working side.",
+        "failed" => "The charge failed. It tries again when the buyer has added funds.",
+        "unpaid" => "The charge failed and was not paid in time: it is a debt.",
+        "ended" => "Nothing was charged: the work was not delivered.",
+        "refunded" => "Nothing is paid to the working side, as the adjudicator ruled.",
+        "settled" => "The debt was paid.",
+        _ => "It has not approved this deal.",
     }
 }
 
@@ -585,7 +569,6 @@ fn request_state(request: &Request) -> &'static str {
 
 fn request_kind(request: &Request) -> &'static str {
     match request.kind.as_str() {
-        "over_ceiling" => "Over your ceiling",
         "over_budget" => "Over its budget",
         _ => "Over its limit",
     }
@@ -607,24 +590,8 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
     let stage = record::stage(&row);
     let commitment = mine.committed(&id).cloned();
 
-    // The paymaster's account of the deal: asked only of the one Dulybound uses.
-    let listing = st.paymaster.listing().await.ok();
-    let pm_name = crate::my_agents::paymaster_name(st).await;
-    let deal_paymaster = text(&row, "paymaster");
-    let pm_line = match &listing {
-        Some(l) if l.identity == deal_paymaster => match st.paymaster.agreement(&id).await {
-            Ok(view) => paymaster_line(&view),
-            Err(PayError::Refused { status: 404, .. }) => "It holds nothing for this deal.".to_string(),
-            Err(e) => {
-                tracing::warn!("the paymaster's view of {id} could not be read: {e:?}");
-                "It could not be asked just now.".to_string()
-            }
-        },
-        Some(_) if !deal_paymaster.is_empty() => {
-            format!("This deal is paid through {deal_paymaster}, which Dulybound does not ask.")
-        }
-        _ => "It could not be asked just now.".to_string(),
-    };
+    let services_of = rec(st).providers("paymasters").await.map(|rows| Services::from_rows(&rows)).unwrap_or_default();
+    let pm_name = services_of.name(&names, text(&row, "paymaster"));
 
     // What the person's agent committed here, from Dulybound's ledger.
     let money = commitment.as_ref().map(|c| {
@@ -637,56 +604,27 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
         if c.contribution > 0 {
             lines.push(json!({ "label": "Contribution", "amount": limits::dollars(c.contribution) }));
         }
-        if c.version == 2 {
-            // Paid at completion: the price went to the working side once paid.
-            let paid = matches!(text(&row, "state"), "paid" | "settled");
-            let how = match (c.held, c.hold_expires_at) {
-                (true, Some(t)) => format!("A card hold covers it until {}.", record::day_time(Some(t))),
-                (true, None) => "A card hold covers it.".to_string(),
-                _ => "Paid when the work is done.".to_string(),
-            };
-            return json!({
-                "v2": true,
-                "lines": lines,
-                "total": limits::dollars(c.total),
-                "price": limits::dollars(c.price),
-                "fee": limits::dollars(c.paymaster_fee),
-                "when": record::full(Some(c.at)),
-                "by": by,
-                "how": how,
-                "paid": paid.then(|| json!({ "to": sides.payee.name, "amount": limits::dollars(c.price) })),
-                "returned": Value::Null,
-            });
-        }
-        // Settled by acknowledgement, the paymaster pays the price to the
-        // working side and returns the adjudicator's fee (agreement-v1, "look").
-        let settled_ack = stage == Stage::Settled && text(&row, "settled_outcome") == "acknowledged";
+        // The price went to the working side once paid.
+        let paid = matches!(text(&row, "state"), "paid" | "settled");
         json!({
-            "v2": false,
-            "how": "",
             "lines": lines,
             "total": limits::dollars(c.total),
             "price": limits::dollars(c.price),
             "fee": limits::dollars(c.paymaster_fee),
             "when": record::full(Some(c.at)),
             "by": by,
-            "paid": settled_ack.then(|| json!({ "to": sides.payee.name, "amount": limits::dollars(c.price) })),
-            "returned": (settled_ack && c.adjudicator_fee > 0).then(|| limits::dollars(c.adjudicator_fee)),
+            "how": if c.held { "A card hold covers it." } else { "Paid when the work is done." },
+            "paid": paid.then(|| json!({ "to": sides.payee.name, "amount": limits::dollars(c.price) })),
         })
     });
 
-    // What either party's agent shared about this deal, as far as it
-    // matches the record (sharing.rs). The rest is shown as sealed.
-    let shares = st.store.shares(&id)?;
-    let parties = [text(&row, "proposer"), text(&row, "acceptor")];
-    let opened = crate::sharing::open(&row, &parties, |agent_id| st.store.agent(agent_id).ok().flatten().map(|a| a.identity), &shares);
-    // A public proposal's terms are on the record.
-    let terms = opened.terms.clone().or_else(|| row.get("terms").filter(|t| t.is_object()).cloned());
+    // What the person's own agent shared of this deal (sharing.rs). The rest
+    // is shown as sealed.
+    let opened = crate::sharing::open(st, session.account.id, &id)?;
+    let terms = opened.terms.clone();
     let terms_view = terms.as_ref().map(|t| terms_vars(t, &sides));
     let sealed = json!({
         "off": !session.account.share_deals,
-        "mismatch": opened.mismatch,
-        "waiting": opened.waiting,
     });
 
     let signed = record::signed(&row);
@@ -695,48 +633,42 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
     } else {
         format!("PROPOSED · {}", record::day_time(time(&row, "proposal_time")).to_uppercase())
     };
-    // Every delivery on the record, with its content when an agent shared it.
-    let deliveries: Vec<Value> = record::evidence(&row)
+    // The deliveries and the dispute, as the person's agent read them.
+    let by_name = |e: &Value| sides.side(text(e, "by")).map(|w| w.name.clone()).unwrap_or_else(|| text(e, "by").to_string());
+    let words = |v: &Value| match v {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        other => Some(serde_json::to_string_pretty(other).unwrap_or_default()),
+    };
+    let deliveries: Vec<Value> = opened
+        .entries
+        .iter()
         .filter(|e| text(e, "kind") == "delivery")
-        .map(|e| {
-            let by = sides.side(text(e, "by")).map(|w| w.name.clone()).unwrap_or_else(|| text(e, "by").to_string());
-            let content = opened.deliveries.get(text(e, "id")).map(|c| match c {
-                Value::String(s) => s.clone(),
-                other => serde_json::to_string_pretty(other).unwrap_or_default(),
-            });
-            json!({ "when": format!("DELIVERED · {}", record::day_time(time(e, "time")).to_uppercase()), "by": by, "content": content })
-        })
+        .map(|e| json!({ "when": format!("DELIVERED · {}", record::day_time(time(e, "time")).to_uppercase()), "by": by_name(e), "content": words(&e["content"]) }))
         .collect();
     let delivered = deliveries.last().cloned();
-
-    // The dispute: who said what, and when. On a private deal what each
-    // side said is sealed to the two of them and the adjudicator, and shows
-    // here once either side's agent shares it; on a public one it is clear.
-    let said: Vec<Value> = record::evidence(&row)
+    let said: Vec<Value> = opened
+        .entries
+        .iter()
         .filter(|e| matches!(text(e, "kind"), "dispute" | "response"))
         .map(|e| {
-            let by = text(e, "by");
-            let hiring = by == sides.payer.identity;
-            let who = sides.side(by).map(|w| w.name.clone()).unwrap_or_else(|| by.to_string());
+            let hiring = text(e, "by") == sides.payer.identity;
             json!({
                 "side": if hiring { "Hiring" } else { "Working" },
                 "cls": if hiring { "t-hiring" } else { "t-working" },
-                "who": format!("What {who}\u{2019}s side said"),
+                "who": format!("What {}\u{2019}s side said", by_name(e)),
                 "when": record::day_time(time(e, "time")).to_uppercase(),
-                "note": opened.statements.get(text(e, "id")).cloned().or_else(|| e.get("note").and_then(Value::as_str).map(String::from)),
+                "note": words(&e["note"]),
             })
         })
         .collect();
     let dispute = record::first_evidence(&row, "dispute")
         .map(|d| json!({ "when": format!("DISPUTED · {}", record::day_time(time(d, "time")).to_uppercase()), "said": said }));
 
-    // The ruling: its outcome is public. A ruling written in the clear (the
-    // record's first version) also carries its reasons and a split's amounts,
-    // and the public ruling page shows them; a sealed one opens only with the
-    // deal's private terms, which Dulybound does not hold.
-    let ruling = row.get("ruling").filter(|r| r.is_object()).map(|ruling| {
-        // A sealed ruling as the person's agent opened it and shared it.
-        let ruling = opened.ruling.as_ref().unwrap_or(ruling);
+    // The ruling: its outcome is public, its reasons and a split's amounts are
+    // the parties', and show here if the person's agent shared them.
+    let ruling = row.get("ruling").filter(|r| r.is_object()).map(|public| {
+        let ruling = opened.entries.iter().rev().find(|e| text(e, "kind") == "ruling").unwrap_or(public);
         let words = record::outcome_words(record::ruling_outcome(&row)).unwrap_or("");
         let reasons = ruling.get("reasoning").and_then(Value::as_str).map(str::trim).unwrap_or("");
         let amount = |key: &str| ruling.pointer(&format!("/split/{key}")).and_then(Value::as_str).unwrap_or("").to_string();
@@ -819,7 +751,7 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
             },
             "hiring": party(&sides.payer),
             "working": party(&sides.payee),
-            "paymaster": { "name": pm_name, "line": pm_line },
+            "paymaster": { "name": pm_name, "line": paymaster_line(&row) },
             "money": money,
             "terms_when": terms_when,
             "terms": terms_view,
@@ -874,16 +806,12 @@ fn terms_vars(terms: &Value, sides: &Sides) -> Value {
 
 // --------------------------------------------------------------------------
 // GET /money?page=
-// What the person's agents committed through Dulybound and what came back,
-// from its ledger and the record; the ceiling from the paymaster.
+// What the person's agents signed for through Dulybound and what it came to,
+// from its ledger and the record.
 // --------------------------------------------------------------------------
 #[derive(Deserialize, Default)]
 pub struct MoneyQuery {
     pub page: Option<usize>,
-    /// Back from adding test credit: how it went.
-    pub fund: Option<String>,
-    /// Back from changing the ceiling.
-    pub ceiling: Option<String>,
 }
 
 pub async fn money(State(st): State<Shared>, cookies: Cookies, uri: Uri, Query(q): Query<MoneyQuery>) -> Response {
@@ -891,23 +819,19 @@ pub async fn money(State(st): State<Shared>, cookies: Cookies, uri: Uri, Query(q
         Ok(s) => s,
         Err(away) => return away,
     };
-    let built = money_vars(&st, &session, q.page.unwrap_or(1).max(1), &q).await;
+    let built = money_vars(&st, &session, q.page.unwrap_or(1).max(1)).await;
     respond(&st, &session, "/money", built)
 }
 
-/// The record's rows for every agreement in the ledger: the person's deals
-/// the paymaster holds or has settled, in two calls, and any other one by itself.
+/// The record's rows for every deal in the ledger: the person's latest in one
+/// call, and any other one by itself.
 async fn ledger_rows(st: &AppState, mine: &Mine) -> Result<HashMap<String, Value>, Fail> {
     let mut rows = HashMap::new();
     if mine.ledger.is_empty() {
         return Ok(rows);
     }
     let r = rec(st);
-    let (holding, settled) = tokio::join!(
-        r.agreements(&mine.grantor, Some("grantor"), Some(HELD_STATES), INDEXER_MAX, None),
-        r.agreements(&mine.grantor, Some("grantor"), Some("settled"), INDEXER_MAX, None),
-    );
-    for row in holding?.rows.into_iter().chain(settled?.rows) {
+    for row in r.agreements(&mine.grantor, Some("grantor"), None, INDEXER_MAX, None).await?.rows {
         rows.insert(text(&row, "id").to_string(), row);
     }
     for c in &mine.ledger {
@@ -940,7 +864,7 @@ fn numbers_of(st: &AppState, ids: &[&str], rows: &HashMap<String, Value>) -> Res
     Ok(out)
 }
 
-async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQuery) -> Built {
+async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
     // The ledger is brought up to date with the record first (paid, ended).
     if let Err(e) = crate::money::refresh_ledger(st, session.account.id).await {
         tracing::warn!("the ledger could not be brought up to date: {e:?}");
@@ -953,7 +877,6 @@ async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQ
     let services = if mine.ledger.is_empty() { Services::default() } else { public::adjudicator_names(st).await? };
 
     let mut moves: Vec<(i64, Value)> = Vec::new();
-    let (mut held, mut committed, mut returned) = (0u64, 0u64, 0u64);
     for c in &mine.ledger {
         let shown = record::deal_number(numbers[&c.agreement_id]);
         let row = rows.get(&c.agreement_id);
@@ -974,8 +897,6 @@ async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQ
                 limits::dollars(c.adjudicator_fee),
             )
         };
-        if c.version == 2 {
-            // Paid at completion: approved, then paid when the work is done.
             let (what, at) = match (c.paid_at, c.ended_at) {
                 (Some(at), _) => (format!("Paid for deal {shown}"), at),
                 (None, Some(at)) => (format!("Deal {shown} ended, nothing charged"), at),
@@ -995,40 +916,6 @@ async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQ
                     "href": format!("/my/deals/{shown}"),
                 }),
             ));
-            continue;
-        }
-        committed += c.total;
-        if row.is_some_and(|row| !matches!(record::stage(row), Stage::Settled)) {
-            held += c.total;
-        }
-        moves.push((
-            c.at,
-            json!({
-                "when": upper_day(Some(c.at)),
-                "what": format!("Committed to deal {shown}"),
-                "note": match &story { Some(s) => format!("{s} {fees}"), None => fees.clone() },
-                "amount": format!("\u{2212}{}", limits::dollars(c.total)),
-                "href": format!("/my/deals/{shown}"),
-            }),
-        ));
-        // Settled by acknowledgement: the adjudicator's fee comes back
-        // (agreement-v1, "look"). How a ruling divided the money is sealed.
-        if let Some(row) = row.filter(|row| record::stage(row) == Stage::Settled && text(row, "settled_outcome") == "acknowledged") {
-            if c.adjudicator_fee > 0 {
-                let at = time(row, "settled_time").unwrap_or(c.at);
-                returned += c.adjudicator_fee;
-                moves.push((
-                    at,
-                    json!({
-                        "when": upper_day(Some(at)),
-                        "what": format!("Returned from deal {shown}"),
-                        "note": "Delivered and accepted, so the adjudicator\u{2019}s fee came back.",
-                        "amount": format!("+{}", limits::dollars(c.adjudicator_fee)),
-                        "href": format!("/my/deals/{shown}"),
-                    }),
-                ));
-            }
-        }
     }
     moves.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let more = moves.len() > page * MOVES_PAGE;
@@ -1037,41 +924,9 @@ async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQ
         return Err(Fail::NotFound);
     }
 
-    // What the paymaster says of the account (pay:read): the balance and
-    // what needs the person. Its words are shown escaped, and nothing it
-    // sends is followed as a link.
-    let standing = crate::manager::Standing::load(st, session.account.id)?;
-    let status = match crate::money::pay_account(st, session.account.id, &standing).await {
-        crate::money::PayAccount::Known(status) => Some(status),
-        _ => None,
-    };
-    let needs: Vec<Value> = status
-        .iter()
-        .flat_map(|s| s.needs.iter())
-        .map(|n| {
-            let deal = n.agreement.as_deref().filter(|a| mine.committed(a).is_some()).and_then(|a| numbers.get(a)).map(|n| format!("/my/deals/{}", record::deal_number(*n)));
-            json!({ "kind": n.kind, "words": crate::pay_pages::need_words(n), "deal": deal })
-        })
-        .collect();
-    let listing = st.paymaster.listing().await.ok();
-    let may_fund = listing.as_ref().is_some_and(|l| l.may_fund()) && standing.money().is_some_and(|g| g.carries(crate::manager::PAY_FUND));
-    let fund_said = match said.fund.as_deref() {
-        Some("done") => "Test credit added.",
-        Some("wait") => "One at a time: try again in a minute.",
-        Some("most") => "That would go past the most test credit the paymaster gives.",
-        Some("bad") => "Type an amount, like 50.00.",
-        Some("not_allowed") => "Allow Dulybound again to add test credit.",
-        Some("down") => "The paymaster is not answering. Try again in a moment.",
-        Some("refused") => "The paymaster did not add test credit.",
-        _ => "",
-    };
-    let ceiling_said = match said.ceiling.as_deref() {
-        Some("done") => "Ceiling changed.",
-        Some("bad") => "Type an amount, like 100.00.",
-        _ => "",
-    };
     let earned = earned_total(st, &mine).await.ok();
 
+    let (promised, paid) = promised_and_paid(&mine, st.now());
     Ok((
         "pages/money.html",
         screens::by_route("/money").title.into(),
@@ -1079,23 +934,10 @@ async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQ
             "moves": shown_moves,
             "first_page": page == 1,
             "earlier": more.then(|| format!("/money?page={}", page + 1)),
-            "held": limits::dollars(held),
-            "any_held": held > 0 || committed > 0,
-            "committed": limits::dollars(committed),
-            "returned": limits::dollars(returned),
-            "since": mine.ledger.last().map(|c| record::day_year(Some(c.at))).unwrap_or_default(),
-            "balance": status.as_ref().and_then(|s| s.balance).map(limits::dollars),
-            "can_pay": status.as_ref().map(|s| s.can_pay),
-            "needs": needs,
             "earned": earned.map(limits::dollars),
-            "may_fund": may_fund,
-            "fund_said": fund_said,
-            "ceiling_said": ceiling_said,
-            "ceiling": crate::pay_pages::ceiling_vars(st, session.account.id).await?,
-            "pay": crate::pay_pages::card_vars(st, session).await?,
-            "allowed": crate::my_agents::allowed_vars(st, session).await?,
-            "csrf": session.csrf,
-            "updated": false,
+            "promised": limits::dollars(promised),
+            "paid": limits::dollars(paid),
+            "pay": crate::pay_pages::card_vars(st).await,
         })),
     ))
 }
@@ -1103,9 +945,9 @@ async fn money_vars(st: &AppState, session: &Session, page: usize, said: &MoneyQ
 // --------------------------------------------------------------------------
 // GET /earnings
 // The selling side: the deals the person's selling agents were hired for,
-// from the record (which the paymaster writes when it pays), and what the
-// paymaster holds for those still running. How much each was paid is in the
-// terms, sealed between the two agents: Dulybound has no figure for it.
+// from the record, where the paymaster writes when it pays. How much each was
+// paid is in the terms: there is a figure when one of the person's agents
+// shared them.
 // --------------------------------------------------------------------------
 pub async fn earnings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> Response {
     let session = match person(&st, &cookies, path_and_query(&uri)) {
@@ -1116,19 +958,9 @@ pub async fn earnings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
     respond(&st, &session, "/earnings", built)
 }
 
-/// The working side was paid: accepted and paid, or paid in full or in
-/// part as ruled; for a deal paid at completion, `paid` or `settled` (a
-/// late payment), unless the ruling refunded the buyer.
+/// The working side was paid, in time or late.
 fn paid(row: &Value) -> bool {
-    if record::is_v2(row) {
-        return matches!(text(row, "state"), "paid" | "settled");
-    }
-    record::stage(row) == Stage::Settled
-        && match text(row, "settled_outcome") {
-            "acknowledged" => true,
-            "ruled" => matches!(record::ruling_outcome(row), "payee" | "split"),
-            _ => false,
-        }
+    matches!(text(row, "state"), "paid" | "settled")
 }
 
 /// When the working side was paid: the record's time of payment, else of
@@ -1138,17 +970,14 @@ fn paid_time(row: &Value) -> Option<i64> {
 }
 
 /// The price of a paid deal, when Dulybound has a figure: its own ledger
-/// (the buyer was the person's agent), else terms one of the two agents
-/// shared that match the record.
+/// (the buyer was the person's agent), else the terms the person's agent
+/// shared.
 fn price_seen(st: &AppState, mine: &Mine, row: &Value) -> Option<u64> {
     let id = text(row, "id");
     if let Some(c) = mine.committed(id) {
         return Some(c.price);
     }
-    let shares = st.store.shares(id).ok()?;
-    let parties = [text(row, "proposer"), text(row, "acceptor")];
-    let opened = crate::sharing::open(row, &parties, |agent_id| st.store.agent(agent_id).ok().flatten().map(|a| a.identity), &shares);
-    let terms = opened.terms.or_else(|| row.get("terms").filter(|t| t.is_object()).cloned())?;
+    let terms = crate::sharing::open(st, mine.account_id, id).ok()?.terms?;
     limits::parse_money(terms.pointer("/price/amount")?.as_str()?)
 }
 
@@ -1186,21 +1015,26 @@ async fn selling_rows(st: &AppState, selling: &[&Agent]) -> Result<Vec<Value>, F
     Ok(rows)
 }
 
+/// The person's agents that work for others, and their deals: those connected
+/// to sell, and any an app runs that has (one of those does both).
+async fn sellers<'a>(st: &AppState, mine: &'a Mine) -> Result<(Vec<&'a Agent>, Vec<Value>), Fail> {
+    let may: Vec<&Agent> = mine.agents.iter().filter(|a| a.kind == limits::SELLING || a.hosted()).collect();
+    let rows = selling_rows(st, &may).await?;
+    let sold = |a: &Agent| rows.iter().any(|r| text(r, "payee").eq_ignore_ascii_case(&a.identity));
+    let selling = may.into_iter().filter(|a| a.kind == limits::SELLING || sold(a)).collect();
+    Ok((selling, rows))
+}
+
 /// Earned by the person's selling agents: the prices Dulybound has a figure
 /// for, of their paid deals.
 async fn earned_total(st: &AppState, mine: &Mine) -> Result<u64, Fail> {
-    let selling: Vec<&Agent> = mine.agents.iter().filter(|a| a.kind == limits::SELLING).collect();
-    if selling.is_empty() {
-        return Ok(0);
-    }
-    let rows = selling_rows(st, &selling).await?;
+    let (_, rows) = sellers(st, mine).await?;
     Ok(rows.iter().filter(|r| paid(r)).filter_map(|r| price_seen(st, mine, r)).sum())
 }
 
 async fn earnings_vars(st: &AppState, session: &Session) -> Built {
     let mine = Mine::load(st, session)?;
-    let selling: Vec<&Agent> = mine.agents.iter().filter(|a| a.kind == limits::SELLING).collect();
-    let rows = selling_rows(st, &selling).await?;
+    let (selling, rows) = sellers(st, &mine).await?;
     let services = if selling.is_empty() { Services::default() } else { public::adjudicator_names(st).await? };
     let names = names(st);
     let now = st.now();
@@ -1210,25 +1044,6 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
     let running: Vec<&Value> = rows.iter().filter(|r| record::stage(r) != Stage::Settled).collect();
     let prices: Vec<u64> = paid_rows.iter().filter_map(|r| price_seen(st, &mine, r)).collect();
     let earned: u64 = prices.iter().sum();
-
-    // The paymaster's own account of the deals still running: how many it holds.
-    let listing = st.paymaster.listing().await.ok();
-    let mut holding = None;
-    if let Some(listing) = &listing {
-        let mut n = 0;
-        let mut answered = false;
-        for row in running.iter().filter(|r| text(r, "paymaster") == listing.identity).take(PAYMASTER_ASKED) {
-            if let Ok(view) = st.paymaster.agreement(text(row, "id")).await {
-                answered = true;
-                if matches!(text(&view, "state"), "committed" | "disputed") {
-                    n += 1;
-                }
-            }
-        }
-        if answered {
-            holding = Some(n);
-        }
-    }
 
     // Deals paid in each of the last months, this one last.
     let (this_month, _) = month_back(now, 0);
@@ -1291,7 +1106,7 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
         [one] => deals_href("", &one.name),
         _ => "/my/deals".to_string(),
     };
-    let pay = crate::pay_pages::card_vars(st, session).await?;
+    let pay = crate::pay_pages::card_vars(st).await;
     Ok((
         "pages/earnings.html",
         screens::by_route("/earnings").title.into(),
@@ -1304,7 +1119,7 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
                 "n": paid_rows.len(),
                 "since": first_paid.map(|t| month_name(t, if t >= month_back(now, 11).0 { "%B" } else { "%B %Y" })).unwrap_or_default(),
             },
-            "running": { "n": running.len(), "holding": holding },
+            "running": { "n": running.len() },
             "earned": limits::dollars(earned),
             "earned_n": prices.len(),
             "months": months,

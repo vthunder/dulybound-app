@@ -1,17 +1,13 @@
 //! The manager: `manager@<site domain>`, in the BrowserID-ng "managed
 //! agents" protocol (protocol §7.7, registry-api-v1 §5.7).
 //!
-//! A person allows Dulybound two things, once, at their own wallet:
+//! A person allows Dulybound one thing, once, at their own wallet: to manage
+//! agents for them. It is a grant carrying `manage:agents` at the record and
+//! one at the relay, beside the scopes agents are passed. Dulybound holds
+//! nothing at the paymaster: who pays, and how much at most, is between the
+//! person and it.
 //!
-//!   * to manage agents for them: a grant carrying `manage:agents` at the
-//!     record and one at the relay, beside the scopes agents are passed;
-//!   * to pay for their deals when the work is done, never more than their
-//!     ceiling a month: a plain grant at the paymaster (`pay:charge` with the
-//!     ceiling as its cap, `pay:read`, and `pay:fund` where the paymaster
-//!     offers test credit; agreement-v2, "The grant"). This one is not
-//!     passed on: the manager presents it itself.
-//!
-//! With the first, Dulybound connects agents with no further trip: it
+//! With it, Dulybound connects agents with no further trip: it
 //! registers each at the person's registry (the host of the grant's
 //! `status.uri`) and signs it a 24-hour agent record per audience, with its
 //! config key. An agent holds, per audience, the five objects of
@@ -26,47 +22,23 @@
 use browserid_agent::manager::{Manager, RecordRequest};
 use browserid_agent::AgentError;
 use browserid_core::chain::{AgentRegistration, MANAGE_AGENTS};
-use browserid_core::device::{AccessCert, AccessPresentation, DeviceCert, HolderMatcher, Warrant, DEVICE_CERT_VALIDITY_DAYS, TYP_WARRANT_V2};
+use browserid_core::device::{DeviceCert, HolderMatcher, Warrant, DEVICE_CERT_VALIDITY_DAYS, TYP_WARRANT_V2};
 use browserid_core::identity::identity_eq;
-use browserid_core::{Assertion, Cap, Holder, KeyPair, Purpose, ScopeEntry, ScopeParams};
+use browserid_core::{Holder, Purpose, ScopeEntry};
 use serde_json::{json, Value};
 
 use crate::error::AppError;
-use crate::limits;
 use crate::routes::AppState;
 use crate::store::{Agent, Grant, GrantRequest};
 
 /// The manager's holder: every grant to it binds to exactly this one.
 pub const MANAGER_HOLDER: &str = "svc.dulybound-manager";
 
-/// Ask for approvals, place holds, charge on completion (agreement-v2). Its
-/// cap is the person's ceiling: a backstop at the paymaster.
-pub const PAY_CHARGE: &str = "pay:charge";
-/// The account's status: balance, what needs the person, the cap's use.
-pub const PAY_READ: &str = "pay:read";
-/// Add test credit, on a paymaster that offers it.
-pub const PAY_FUND: &str = "pay:fund";
-/// The ceiling counts by the calendar month.
-pub const CEILING_WINDOW: &str = "P1M";
-pub const CURRENCY: &str = "USD";
-/// The ceiling the lead-in proposes.
-pub const DEFAULT_CEILING_CENTS: u64 = 100_00;
-
-/// What an agent may write to the record, as browserid-pay's SDK asks for it
-/// today (`sdk/agreements/src/agreements.mjs`, `CHAIN_SCOPES`; agreement-v1
-/// "The grant"), with one difference: the SDK asks for `path:/u/<agent>/**`,
-/// its own namespace. An agent record may carry only scope strings its
-/// manager grant carries (core `check_narrowing`), and the grant is signed
-/// before any agent has a name, so the grant carries `path:/u/**` and so does
-/// every agent record. The record's own policy still keeps each writer to
-/// its own `/u/<identity>/`.
-pub const RECORD_SCOPES: &[&str] = &["action:post", "path:/agreements/**", "path:/u/**", "path:/communities/**"];
-/// What an agent may do at the relay (`sdk/agreements-mcp/server.mjs`).
+/// What an agent may do at the record: write its entries, and read its own
+/// deals with everything in them.
+pub const RECORD_SCOPES: &[&str] = &["record:write", "record:read"];
+/// What an agent may do at the relay.
 pub const RELAY_SCOPES: &[&str] = &["message"];
-
-// The paymaster's client lives in `paymaster.rs`; these names stay here for
-// the code that came before it.
-pub use crate::paymaster::{HttpPaymaster, ListingFuture, Paymaster, PaymasterListing};
 
 // --------------------------------------------------------------------------
 // The manager itself
@@ -96,8 +68,7 @@ fn manager_certs(st: &AppState) -> Result<(String, String), AppError> {
     Ok((cert(Purpose::Authentication, &st.manager_keys.auth)?, cert(Purpose::Authorization, &st.manager_keys.config)?))
 }
 
-/// A [`Manager`] holding these grants (the ones at the record and the relay;
-/// any other is skipped: the paymaster's is not one a manager passes on).
+/// A [`Manager`] holding these grants.
 pub fn manager_with(st: &AppState, grants: &[&Grant]) -> Result<Manager, AppError> {
     let (auth_cert, config_cert) = manager_certs(st)?;
     let mut manager = Manager::for_identity(
@@ -131,12 +102,11 @@ fn passed_on(st: &AppState, audience: &str) -> &'static [&'static str] {
 // What a person has allowed
 // --------------------------------------------------------------------------
 
-/// A person's three grants, as Dulybound holds them.
+/// A person's two grants, as Dulybound holds them.
 #[derive(Debug, Clone, Default)]
 pub struct Standing {
     pub record: Option<Grant>,
     pub relay: Option<Grant>,
-    pub paymaster: Option<Grant>,
 }
 
 impl Standing {
@@ -147,8 +117,6 @@ impl Standing {
                 standing.record = Some(grant);
             } else if grant.audience == st.config.relay_audience {
                 standing.relay = Some(grant);
-            } else if grant.audience == st.config.paymaster {
-                standing.paymaster = Some(grant);
             }
         }
         Ok(standing)
@@ -170,24 +138,6 @@ impl Standing {
     /// Dulybound may manage agents for this person now.
     pub fn manages(&self) -> bool {
         self.manager_grants().is_some()
-    }
-
-    /// The paymaster grant, when it can be used now. One with the retired
-    /// escrow scopes (`pay:setup`, `pay:commit`) cannot: the paymaster
-    /// refuses them, and the person is asked again.
-    pub fn money(&self) -> Option<&Grant> {
-        self.paymaster.as_ref().filter(|g| g.live(Self::now()) && g.carries(PAY_CHARGE))
-    }
-
-    /// Dulybound holds a paymaster grant in the retired escrow scopes.
-    pub fn money_retired(&self) -> bool {
-        self.paymaster.as_ref().is_some_and(|g| g.live(Self::now()) && !g.carries(PAY_CHARGE))
-    }
-
-    /// The cap of the grant, in cents, when Dulybound may pay now: the most
-    /// the person's ceiling may be without a new trip to the wallet.
-    pub fn ceiling(&self) -> Option<u64> {
-        self.money().and_then(|g| g.cap.as_ref()).and_then(|c| c["amount"].as_str()).and_then(limits::parse_money)
     }
 
     /// Where the manager grants were withdrawn, if they were: `here` or `registry`.
@@ -219,36 +169,23 @@ pub fn account_page(registry: &str) -> String {
 // The trip to the wallet: one request at the broker
 // --------------------------------------------------------------------------
 
-/// What to ask for: the manager grants (unless held and usable), and the
-/// paymaster grant with this ceiling. `fund`: the paymaster may offer test
-/// credit, so `pay:fund` is asked for too.
-pub fn grants_to_ask(st: &AppState, standing: &Standing, ceiling_cents: u64, fund: bool) -> Vec<Value> {
+/// What to ask for: the two manager grants, or nothing when both are held
+/// and usable.
+pub fn grants_to_ask(st: &AppState, standing: &Standing) -> Vec<Value> {
+    if standing.manages() {
+        return Vec::new();
+    }
     let with_marker = |scopes: &[&str]| -> Vec<Value> {
         std::iter::once(MANAGE_AGENTS).chain(scopes.iter().copied()).map(|s| json!(s)).collect()
     };
-    let mut grants = Vec::new();
-    if !standing.manages() {
-        grants.push(json!({ "audience": st.config.record_audience, "scopes": with_marker(RECORD_SCOPES) }));
-        grants.push(json!({ "audience": st.config.relay_audience, "scopes": with_marker(RELAY_SCOPES) }));
-    }
-    let mut pay = vec![
-        json!({ "scope": PAY_CHARGE, "cap": { "amount": limits::decimal(ceiling_cents), "currency": CURRENCY, "window": CEILING_WINDOW } }),
-        json!(PAY_READ),
-    ];
-    if fund {
-        pay.push(json!(PAY_FUND));
-    }
-    grants.push(json!({ "audience": st.config.paymaster, "scopes": pay }));
-    grants
+    vec![
+        json!({ "audience": st.config.record_audience, "scopes": with_marker(RECORD_SCOPES) }),
+        json!({ "audience": st.config.relay_audience, "scopes": with_marker(RELAY_SCOPES) }),
+    ]
 }
 
 /// The words the wallet shows beside the request.
-pub fn ask_message(paymaster: &str, ceiling_cents: u64) -> String {
-    format!(
-        "Let Dulybound manage your agents and pay for your deals through {paymaster} when the work is done, never more than {} a month.",
-        limits::dollars(ceiling_cents)
-    )
-}
+pub const ASK_MESSAGE: &str = "Let Dulybound manage your agents: they make deals and send messages in your name, within the limits you set.";
 
 /// File the request at the broker (`POST /agent-provision/request`, as
 /// mingo's poster does): the person's handle identity is the grantor, the
@@ -379,30 +316,18 @@ pub fn accept_grants(
             return Err("warrant: does not cover the manager's holder".into());
         }
         let carries = |scope: &str| claims.scopes.iter().any(|s| s.scope() == scope);
-        let cap = if audience == &st.config.paymaster {
-            // The ceiling is what the wallet signed, not what was typed here.
-            let cap = claims.scopes.iter().find(|s| s.scope() == PAY_CHARGE).and_then(|s| s.params()).and_then(|p| p.cap.clone());
-            let cap = cap.ok_or("paymaster grant: no ceiling")?;
-            if !carries(PAY_READ) || carries(MANAGE_AGENTS) {
-                return Err("paymaster grant: not the scopes asked for".into());
-            }
-            Some(json!({ "amount": cap.amount, "currency": cap.currency, "window": cap.window }))
-        } else {
-            // A manager grant must be one that can be passed on, with every
-            // scope the agents need.
-            manager_with(st, &[])
-                .map_err(|_| "manager certs".to_string())?
-                .add_grant(warrant_jws, cert_jws)
-                .map_err(|e| e.to_string())?;
-            if let Some(missing) = passed_on(st, audience).iter().find(|s| !carries(s)) {
-                return Err(format!("manager grant: lacks {missing}"));
-            }
-            None
-        };
-        keep.push((audience, pair, cap, claims.exp));
+        // It must be one that can be passed on, with every scope the agents need.
+        manager_with(st, &[])
+            .map_err(|_| "manager certs".to_string())?
+            .add_grant(warrant_jws, cert_jws)
+            .map_err(|e| e.to_string())?;
+        if let Some(missing) = passed_on(st, audience).iter().find(|s| !carries(s)) {
+            return Err(format!("manager grant: lacks {missing}"));
+        }
+        keep.push((audience, pair, claims.exp));
     }
-    for (audience, pair, cap, exp) in keep {
-        st.store.put_grant(account_id, audience, pair, cap.as_ref(), exp).map_err(|e| e.to_string())?;
+    for (audience, pair, exp) in keep {
+        st.store.put_grant(account_id, audience, pair, None, exp).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -514,46 +439,6 @@ pub fn sign_in_grant(st: &AppState, agent: &Agent) -> Result<(String, i64), AppE
 }
 
 // --------------------------------------------------------------------------
-// Presenting the person's grant at the paymaster
-// --------------------------------------------------------------------------
-
-/// How long the access cert of one presentation lasts. It is made for one
-/// call and thrown away.
-const PRESENTATION_ACCESS_MINUTES: i64 = 10;
-const PRESENTATION_ASSERTION_MINUTES: i64 = 5;
-
-/// The person's grant at the paymaster, presented by the manager: the four
-/// objects `access_cert~assertion~grant~config_cert` (agreement-v1, "The
-/// grant"), the assertion addressed to the paymaster's origin.
-///
-/// The access cert is over a key made for this one presentation, issued here
-/// by the identity provider key, as the manager's two device certs are: this
-/// server is the manager's own issuer, so nothing is minted over the network.
-pub fn paymaster_presentation(st: &AppState, grant: &Grant) -> Result<String, AppError> {
-    let (grant_jws, cert_jws) = grant.pair.split_once('~').ok_or_else(|| AppError::Internal("stored grant is not a pair".into()))?;
-    let access_key = KeyPair::generate();
-    let access_cert = AccessCert::create(
-        st.config.manager_domain(),
-        &st.config.manager_identity,
-        Holder::new(MANAGER_HOLDER).map_err(|e| internal("manager holder", e))?,
-        &access_key.public_key(),
-        chrono::Duration::minutes(PRESENTATION_ACCESS_MINUTES),
-        &st.keypair,
-        None,
-    )
-    .map_err(|e| internal("access cert", e))?;
-    let assertion = Assertion::create(&grant.audience, chrono::Duration::minutes(PRESENTATION_ASSERTION_MINUTES), &access_key)
-        .map_err(|e| internal("assertion", e))?;
-    Ok(AccessPresentation {
-        access_cert,
-        assertion,
-        warrant: Warrant::parse(grant_jws).map_err(|e| internal("stored grant", e))?,
-        config_cert: DeviceCert::parse(cert_jws).map_err(|e| internal("stored config cert", e))?,
-    }
-    .encode())
-}
-
-// --------------------------------------------------------------------------
 // Confirming on the device
 // --------------------------------------------------------------------------
 
@@ -568,18 +453,6 @@ pub fn paymaster_presentation(st: &AppState, grant: &Grant) -> Result<String, Ap
 /// and return `Err` to stop the change.
 pub fn device_confirmation(_account_id: i64, _what: &str) -> Result<(), AppError> {
     Ok(())
-}
-
-/// A `pay:charge` entry, as a grant carries the ceiling (tests).
-pub fn ceiling_scope(cents: u64) -> ScopeEntry {
-    ScopeEntry::Parameterized(ScopeParams {
-        scope: PAY_CHARGE.into(),
-        mode: None,
-        cap: Some(Cap { amount: limits::decimal(cents), currency: CURRENCY.into(), window: Some(CEILING_WINDOW.into()) }),
-        counterparties: None,
-        max_duration: None,
-        min_reputation: None,
-    })
 }
 
 #[cfg(test)]

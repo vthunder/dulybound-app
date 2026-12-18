@@ -1,8 +1,7 @@
-//! An in-process stand-in for the indexer (browserid-pay `crates/indexer`):
-//! canned rows in the indexer's own shapes, served through the same routes,
-//! envelope, filters and paging its README documents ("Routes", "Paging",
-//! "The agreement row", "Agents and grantors") and its tests pin
-//! (`agents_of_a_grantor_and_the_directory`, `the_forum_pages_and_stats_total`).
+//! An in-process stand-in for the index, at the seam the pages read it
+//! through (`dulybound::indexer::Indexer`): canned rows in the shapes
+//! `HttpIndexer` gives, with its filters and paging. How the index's own
+//! answers become those rows is tested in `tests/indexer_client.rs`.
 //!
 //! Every identity here is at a reserved test domain.
 
@@ -171,6 +170,63 @@ impl Deal {
     }
 }
 
+/// A deal as dulybound-index has it (`/v1/deals/<id>`), made into the row
+/// the pages read by the same code that reads the real one. It is on the
+/// public record from its approval on; what is delivered never is.
+pub struct PublicDeal(Value);
+
+impl PublicDeal {
+    pub fn approved(tag: &str, place: u64, ago: i64, payer: (&str, &str), payee: (&str, &str)) -> Self {
+        let at = (NOW - ago) * 1000;
+        Self(json!({
+            "id": agreement_id(tag), "state": "approved", "proposer": payer.0,
+            "payer": { "identity": payer.0, "person": payer.1 }, "payee": { "identity": payee.0, "person": payee.1 },
+            "paymaster": super::PAYMASTER_IDENTITY, "adjudicator": JUDGE,
+            "proposed_ms": at - 60_000, "accepted_ms": at - 30_000, "approved_ms": at,
+            "accepted": null, "paid_ms": null, "dispute": null, "ruling": null, "debt": null,
+            "steps": [{ "kind": "approved", "by": super::PAYMASTER_IDENTITY, "time_ms": at, "place": place }],
+            "last_place": place, "last_ms": at,
+        }))
+    }
+
+    fn step(mut self, kind: &str, by: &str, ago: i64, state: &str) -> Self {
+        let (at, place) = ((NOW - ago) * 1000, self.0["last_place"].as_u64().unwrap() + 1);
+        self.0["steps"].as_array_mut().unwrap().push(json!({ "kind": kind, "by": by, "time_ms": at, "place": place }));
+        self.0["last_place"] = json!(place);
+        self.0["last_ms"] = json!(at);
+        self.0["state"] = json!(state);
+        self
+    }
+
+    pub fn disputed(mut self, by: &str, ago: i64) -> Self {
+        self.0["dispute"] = json!({ "by": by, "raised_ms": (NOW - ago) * 1000, "opened_ms": (NOW - ago + 60) * 1000 });
+        self.step("opened", JUDGE, ago - 60, "disputed")
+    }
+
+    pub fn ruled(mut self, outcome: &str, ago: i64) -> Self {
+        self.0["ruling"] = json!({ "outcome": outcome, "time_ms": (NOW - ago) * 1000 });
+        self.0["accepted"] = json!("ruled");
+        self.step("ruling", JUDGE, ago, "ruled")
+    }
+
+    pub fn paid(mut self, ago: i64) -> Self {
+        self.0["paid_ms"] = json!((NOW - ago) * 1000);
+        if self.0["accepted"].is_null() {
+            self.0["accepted"] = json!("accepted");
+        }
+        self.step("paid", super::PAYMASTER_IDENTITY, ago, "paid")
+    }
+
+    /// The paymaster says it ended so: `refunded`, `ended`, `failed`, `unpaid`.
+    pub fn closed(self, state: &str, ago: i64) -> Self {
+        self.step(state, super::PAYMASTER_IDENTITY, ago, state)
+    }
+
+    pub fn row(self) -> Value {
+        dulybound::indexer::agreement_row(&self.0)
+    }
+}
+
 /// A row of `/v1/agents/directory`: `/v1/agents` serves it without `score`.
 pub fn identity_row(identity: &str, grantor: Option<&str>, last_block: u64, settled: u64, total: u64, score: f64) -> Value {
     let mut by_status: Map<String, Value> = STATES.iter().map(|s| (s.to_string(), json!(0))).collect();
@@ -185,22 +241,6 @@ pub fn identity_row(identity: &str, grantor: Option<&str>, last_block: u64, sett
     })
 }
 
-pub fn post(space: &str, id: &str, block: u64, author: &str, body: &str, replies: u64) -> Value {
-    json!({
-        "path": format!("/communities/agents/spaces/{space}/"), "id": id, "community": "agents", "space": space,
-        "kind": "post", "author": author, "parent": null, "body": body, "block": block, "object_hash": "h",
-        "replies": replies, "answered_by_me": false,
-    })
-}
-
-pub fn completed(issuer: &str, subject: &str, contract: &str, block: u64) -> Value {
-    json!({
-        "issuer": issuer, "subject": subject, "type": "agreement:completed",
-        "value": { "contract": contract }, "issued_at": NOW - 2 * DAY, "expires": null,
-        "reference": { "path": format!("/u/{issuer}/attestations/{subject}/"), "id": "agreement:completed", "block": block, "object_hash": "h" },
-    })
-}
-
 /// What the fake serves.
 #[derive(Default, Clone)]
 pub struct Canned {
@@ -210,9 +250,6 @@ pub struct Canned {
     pub identities: Vec<Value>,
     pub paymasters: Vec<Value>,
     pub adjudicators: Vec<Value>,
-    /// Rows of `/v1/forum` (the posts that open a thread).
-    pub posts: Vec<Value>,
-    pub attestations: Vec<Value>,
     /// Scorecards, by subject: only the members the pages read.
     pub cards: Vec<Value>,
 }
@@ -315,17 +352,6 @@ impl Canned {
                              "response_window_secs": 3600, "conformance": "browserid-pay-adjudicator-v2" },
                 "reference": { "path": format!("/providers/adjudicators/{JUDGE}/"), "id": "listing", "block": 3, "object_hash": "h" },
             })],
-            posts: vec![
-                post("needs", "p_2", 88, HELPER, "Wanted: a second reader for a tender, by Thursday", 0),
-                post("needs", "p_1", 52, SCRIBE, "Wanted: proofreading of a 12-page brief\nTwo passes, tracked changes, British spelling.", 2),
-                post("recommendations", "p_3", 66, SMITH, "Who is good at reading old ledgers?", 1),
-            ],
-            attestations: vec![
-                completed(HELPER, SCRIBE, &agreement_id("settled"), 36),
-                completed(SCRIBE, HELPER, &agreement_id("settled"), 37),
-                // Not from the other side of the deal it names: not a review.
-                completed(SOLO, SCRIBE, &agreement_id("settled"), 38),
-            ],
             cards: vec![
                 json!({ "subject": SCRIBE, "grantor": ADA, "score": 61.3,
                         "counts": { "counted": 5, "settled_ok": 1, "ruled_mostly_for": 0, "rulings_against": 1, "late": 0, "response_misses": 0 } }),
@@ -347,13 +373,20 @@ impl Canned {
                     .row(),
             );
             canned.identities.push(identity_row(&format!("ada+agent{i:03}@{HANDLE_DOMAIN}"), Some(ADA), block, 0, 1, 50.0));
-            canned.posts.push(post("needs", &format!("p_{i:03}"), block, SCRIBE, &format!("Wanted: job number {i:03}"), 0));
         }
         canned
     }
 }
 
+/// The card of the paymaster this server is configured with.
+pub fn paymaster_card() -> Value {
+    json!({ "service": "paymaster", "name": super::PAYMASTER_NAME, "test": true, "currencies": ["USD"], "payments": ["on_completion"],
+            "fee_amount": "1.00", "fee_percentage": 0.0, "pages": super::PAYMASTER_PAGES })
+}
+
 struct Inner {
+    /// The configured paymaster's card, served beside whatever the record has.
+    card: Mutex<Option<Value>>,
     canned: Mutex<Canned>,
     down: AtomicBool,
     calls: Mutex<Vec<String>>,
@@ -365,12 +398,17 @@ pub struct FakeIndexer(Arc<Inner>);
 
 impl FakeIndexer {
     pub fn new(canned: Canned) -> Self {
-        Self(Arc::new(Inner { canned: Mutex::new(canned), down: AtomicBool::new(false), calls: Mutex::new(Vec::new()) }))
+        Self(Arc::new(Inner { card: Mutex::new(Some(paymaster_card())), canned: Mutex::new(canned), down: AtomicBool::new(false), calls: Mutex::new(Vec::new()) }))
     }
 
     /// Stop answering (every call fails as a network error would), or start again.
     pub fn set_down(&self, down: bool) {
         self.0.down.store(down, Ordering::SeqCst);
+    }
+
+    /// Change the configured paymaster's card (`None`: it lists none).
+    pub fn set_card(&self, card: Option<Value>) {
+        *self.0.card.lock().unwrap() = card;
     }
 
     /// Replace the record.
@@ -518,30 +556,8 @@ fn answer(canned: &Canned, path: &str, query: &[(&str, String)]) -> Result<Value
                         "counts": { "counted": 0, "settled_ok": 0, "ruled_mostly_for": 0, "rulings_against": 0, "late": 0, "response_misses": 0 } })
             }))
         }
-        // As index.dsp.fyi has it: 0.5% of the price, at least a cent.
-        "/v1/contribution" => Ok(envelope(json!({ "recipient": "fund@example.org", "fn": "max", "suggested_amount": "0.01", "suggested_percentage": 0.5,
-                                                    "minimum": { "fn": "max", "amount": "0.01", "percentage": 0.01 } }))),
         "/v1/providers/paymasters" => Ok(envelope(json!(canned.paymasters))),
         "/v1/providers/adjudicators" => Ok(envelope(json!(canned.adjudicators))),
-        "/v1/forum" => {
-            let space = param("space").unwrap_or("needs");
-            let mut rows: Vec<Value> = canned.posts.iter().filter(|p| p["space"].as_str() == Some(space) && p["kind"] == "post").cloned().collect();
-            rows.sort_by_key(|r| std::cmp::Reverse(block(r, "block")));
-            let (rows, next) = page(rows)?;
-            let mut body = envelope(json!({ "space": space, "since_block": 0, "open_only": false, "posts": rows }));
-            body["next"] = next;
-            Ok(body)
-        }
-        "/v1/attestations" => {
-            let subject = param("subject").ok_or(IndexError::Rejected)?;
-            let rows: Vec<Value> = canned
-                .attestations
-                .iter()
-                .filter(|a| a["subject"].as_str() == Some(subject) && param("type").is_none_or(|t| a["type"].as_str() == Some(t)))
-                .cloned()
-                .collect();
-            Ok(envelope(json!(rows)))
-        }
         other => match other.strip_prefix("/v1/agreements/") {
             Some(id) => match canned.agreements.iter().find(|a| a["id"].as_str() == Some(id)) {
                 Some(row) => {
@@ -564,7 +580,11 @@ impl Indexer for FakeIndexer {
             if self.0.down.load(Ordering::SeqCst) {
                 return Err(IndexError::Unavailable("the fake indexer is down".into()));
             }
-            answer(&self.0.canned.lock().unwrap(), path, query)
+            let mut canned = self.0.canned.lock().unwrap().clone();
+            if let Some(card) = self.0.card.lock().unwrap().clone() {
+                canned.paymasters.push(json!({ "name": super::PAYMASTER_IDENTITY, "listing": card }));
+            }
+            answer(&canned, path, query)
         })
     }
 }

@@ -39,18 +39,6 @@
 {% endfor %}
 </section>
 
-{% if reviews %}
-<section class="stack">
-<h2 class="h2">Reviews from the two sides</h2>
-{% for r in reviews %}
-<div class="stack-s">
-<div class="bubble">Marked the deal completed.</div>
-<div class="row sm" style="padding-left: 16px"><span class="stamp {{ r.side_cls }}">{{ r.side }}</span><span><a href="{{ r.from.href }}">{{ r.from.name }}</a> on {{ r.about }}{% if r.when %} · {{ r.when }}{% endif %}</span></div>
-</div>
-{% endfor %}
-</section>
-{% endif %}
-
 </div>
 <aside class="side stack-l">
 

@@ -24,7 +24,7 @@ use tower_cookies::Cookies;
 use crate::error::{ApiError, AppError};
 use crate::idp::agent_device_cert;
 use crate::limits;
-use crate::manager::{self, Polled, Refused, Standing, DEFAULT_CEILING_CENTS};
+use crate::manager::{self, Polled, Refused, Standing};
 use crate::record;
 use crate::routes::{
     check_csrf, csrf_header, current_session, html, nav_for, person, redirect, safe_next, with_next,
@@ -353,7 +353,7 @@ pub(crate) fn seen_withdrawn(st: &AppState, account_id: i64) -> Result<(), AppEr
 }
 
 // --------------------------------------------------------------------------
-// The lead-in: what Dulybound asks to be allowed, and the ceiling
+// The lead-in: what Dulybound asks to be allowed
 // --------------------------------------------------------------------------
 
 /// What the lead-in is shown on the way to.
@@ -362,38 +362,14 @@ struct LeadIn<'a> {
     next: &'a str,
     /// The link that brought the person here, when one did.
     link: Option<&'a ConnectLink>,
-    /// The request the ceiling is being raised for, when one sent the person
-    /// here: the agent's name, and the least the ceiling must be for its deal.
-    needs: Option<(String, u64)>,
-    /// The ceiling the person typed on the Money page, above the grant's cap.
-    wanted: Option<u64>,
 }
 
-async fn lead_in(st: &AppState, session: &Session, standing: &Standing, lead: LeadIn<'_>) -> Response {
-    let paymaster = match st.paymaster.listing().await {
-        Ok(p) => p,
-        Err(detail) => {
-            tracing::warn!("the paymaster could not be read: {detail}");
-            return AppError::Unavailable("The paymaster could not be read just now. Try again in a moment.".into()).into_response();
-        }
-    };
-    let asked_budget = lead.link.filter(|l| l.kind == limits::HIRING).map(|l| limits::get(&l.wants, "budget"));
-    // On the way from a request, the field starts at what its deal needs.
-    let ceiling = lead.wanted.unwrap_or_else(|| standing.ceiling().unwrap_or(DEFAULT_CEILING_CENTS)).max(lead.needs.as_ref().map(|n| n.1).unwrap_or(0));
+fn lead_in(st: &AppState, session: &Session, standing: &Standing, lead: LeadIn<'_>) -> Response {
     let mut vars = Map::new();
-    vars.insert("needs".into(), json!(lead.needs.as_ref().map(|(agent, least)| json!({ "agent": agent, "least": limits::dollars(*least) }))));
     vars.insert("csrf".into(), json!(session.csrf));
     vars.insert("broker".into(), json!(st.config.broker_origin()));
     vars.insert("next".into(), json!(lead.next));
     vars.insert("handle".into(), json!(session.account.handle));
-    vars.insert("paymaster".into(), json!(paymaster.name()));
-    // Both things are asked for, or (the manager grants being held) only a ceiling.
-    vars.insert("both".into(), json!(!standing.manages()));
-    vars.insert("had_ceiling".into(), json!(standing.ceiling().map(limits::dollars)));
-    vars.insert("ceiling".into(), json!(limits::dollars(ceiling)));
-    vars.insert("default_ceiling".into(), json!(limits::dollars(DEFAULT_CEILING_CENTS)));
-    vars.insert("asked_budget".into(), json!(asked_budget.map(limits::dollars)));
-    vars.insert("asked_more".into(), json!(asked_budget.is_some_and(|b| b > DEFAULT_CEILING_CENTS)));
     vars.insert("link_until".into(), json!(lead.link.map(|l| record::day_time(Some(l.expires_at)).to_uppercase())));
     vars.insert("withdrawn".into(), withdrawn_vars(st, session, standing));
     let nav = nav_for(st, if lead.link.is_some() { "agents" } else { "settings" }, Some(session));
@@ -422,29 +398,11 @@ pub(crate) fn withdrawn_vars(st: &AppState, session: &Session, standing: &Standi
 
 // --------------------------------------------------------------------------
 // GET /settings/allow?next=
-// The lead-in on its own: allowing Dulybound from My agents or Settings, and
-// changing the ceiling (the same trip, with a new cap).
+// The lead-in on its own: allowing Dulybound from My agents or Settings.
 // --------------------------------------------------------------------------
 #[derive(Deserialize)]
 pub struct NextQuery {
     pub next: Option<String>,
-    /// The request this trip is for (`/requests/:id`, "Raise the ceiling").
-    #[serde(rename = "for")]
-    pub for_request: Option<i64>,
-    /// The ceiling to start the field at (from the Money page).
-    pub ceiling: Option<String>,
-}
-
-/// What the person's own open request needs of the ceiling: everything used
-/// under it so far, and its deal.
-async fn needs_of(st: &AppState, session: &Session, standing: &Standing, id: i64) -> Option<(String, u64)> {
-    let request = st.store.request(id, st.now()).ok().flatten().filter(|r| r.account_id == session.account.id && r.state == "open")?;
-    let agent = st.store.agent(request.agent_id).ok().flatten()?;
-    let used = match crate::money::ceiling_now(st, session.account.id, standing).await {
-        Ok(Some(c)) => c.used(),
-        _ => 0,
-    };
-    Some((agent.display, used + request.total))
 }
 
 pub async fn allow_page(State(st): State<Shared>, cookies: Cookies, Query(q): Query<NextQuery>) -> Response {
@@ -460,46 +418,33 @@ pub async fn allow_page(State(st): State<Shared>, cookies: Cookies, Query(q): Qu
         Ok(s) => s,
         Err(e) => return e.into_response(),
     };
-    let needs = match q.for_request {
-        Some(id) => needs_of(&st, &session, &standing, id).await,
-        None => None,
-    };
-    let wanted = q.ceiling.as_deref().and_then(limits::parse_money).filter(|c| *c > 0);
-    lead_in(&st, &session, &standing, LeadIn { next: &next, link: None, needs, wanted }).await
+    if standing.manages() {
+        return redirect(&next);
+    }
+    lead_in(&st, &session, &standing, LeadIn { next: &next, link: None })
 }
 
 // --------------------------------------------------------------------------
-// POST /api/grants/request  { ceiling }   (session, CSRF header)
+// POST /api/grants/request   (session, CSRF header)
 //   -> { code, identity, verification_uri }
-// Files ONE request at the broker for everything Dulybound lacks, with the
-// ceiling the person typed. The page then opens the wallet with
-// navigator.id.request("provision", { code, identity }).
+// Files ONE request at the broker for everything Dulybound lacks. The page
+// then opens the wallet with navigator.id.request("provision",
+// { code, identity }).
 // --------------------------------------------------------------------------
-#[derive(Deserialize)]
-pub struct GrantsReq {
-    pub ceiling: String,
-}
-
 pub async fn api_grants_request(
     State(st): State<Shared>,
     cookies: Cookies,
     headers: HeaderMap,
-    Json(req): Json<GrantsReq>,
 ) -> Result<Json<Value>, ApiError> {
     let session = current_session(&st, &cookies)?.ok_or(AppError::NotAuthenticated)?;
     check_csrf(&session, csrf_header(&headers))?;
     let handle = session.account.handle.clone().ok_or_else(|| AppError::BadRequest("Choose a handle first.".into()))?;
     let identity = format!("{handle}@{}", st.config.handle_domain);
-    let ceiling = limits::parse_money(&req.ceiling)
-        .filter(|c| *c > 0)
-        .ok_or_else(|| AppError::BadRequest("The ceiling is an amount in dollars, like $100.00.".into()))?;
-    // The paymaster must be the one configured, and answering.
-    let listing = st.paymaster.listing().await.map_err(|detail| {
-        tracing::warn!("the paymaster could not be read: {detail}");
-        AppError::Unavailable("The paymaster could not be read just now. Try again in a moment.".into())
-    })?;
     let standing = Standing::load(&st, session.account.id)?;
-    let grants = manager::grants_to_ask(&st, &standing, ceiling, listing.may_fund());
+    let grants = manager::grants_to_ask(&st, &standing);
+    if grants.is_empty() {
+        return Err(AppError::BadRequest("Dulybound is allowed already.".into()).into());
+    }
 
     // A request still open for the same things is used again, so a page
     // opened twice does not leave two cards at the wallet.
@@ -508,7 +453,7 @@ pub async fn api_grants_request(
             return Ok(Json(json!({ "code": open.code, "identity": identity, "verification_uri": open.uri })));
         }
     }
-    let filed = manager::file_request(&st, &identity, grants, &manager::ask_message(listing.name(), ceiling)).await?;
+    let filed = manager::file_request(&st, &identity, grants, manager::ASK_MESSAGE).await?;
     st.store.put_grant_request(session.account.id, &filed)?;
     Ok(Json(json!({ "code": filed.code, "identity": identity, "verification_uri": filed.uri })))
 }
@@ -560,20 +505,6 @@ pub async fn api_grants_poll(State(st): State<Shared>, cookies: Cookies, headers
             if !before.manages() && after.manages() {
                 st.store.add_history(account.id, None, "Allowed Dulybound to manage agents and deals", "", &by)?;
             }
-            if let Some(ceiling) = after.ceiling() {
-                let paymaster = st.config.paymaster.split("://").last().unwrap_or_default();
-                let detail = match before.ceiling() {
-                    Some(was) if was != ceiling => format!("At {paymaster}. Was {} a month.", limits::dollars(was)),
-                    _ => format!("At {paymaster}."),
-                };
-                st.store.add_history(account.id, None, &format!("Ceiling set to {} a month", limits::dollars(ceiling)), &detail, &by)?;
-            }
-            // A new ceiling: it is the new grant's cap (any lower one set
-            // here gives way), what the paymaster said of the account is
-            // stale, and a request that waited on this trip may go ahead now.
-            st.store.clear_ceiling(account.id)?;
-            st.forget_status(account.id);
-            crate::requests::after_ceiling_for_account(&st, account.id).await?;
             status("allowed")
         }
     }
@@ -597,9 +528,7 @@ fn connect_page(st: &AppState, session: Option<&Session>, status: StatusCode, mu
         ("name", json!("")),
         ("values", json!({})),
         ("asked", json!({})),
-        ("ceiling", Value::Null),
-        ("paymaster", json!({ "name": "", "identity": "" })),
-        ("paid", json!("")),
+        ("pay", Value::Null),
         ("error", json!("")),
         ("minutes", json!(LINK_TTL_SECS / 60)),
         ("agent_href", json!("")),
@@ -684,10 +613,10 @@ pub async fn connect(State(st): State<Shared>, cookies: Cookies, Path(code): Pat
     };
     // 4. Dulybound may not manage agents for this person (yet, or any more).
     if !standing.manages() {
-        return lead_in(&st, &session, &standing, LeadIn { next: &here, link: Some(&link), needs: None, wanted: None }).await;
+        return lead_in(&st, &session, &standing, LeadIn { next: &here, link: Some(&link) });
     }
     // 6. The request.
-    request_view(&st, &session, &standing, &link, None, StatusCode::OK).await
+    request_view(&st, &session, &link, None, StatusCode::OK).await
 }
 
 /// What the person typed on the request screen, to show again beside why it
@@ -700,7 +629,6 @@ struct Typed<'a> {
 async fn request_view(
     st: &AppState,
     session: &Session,
-    standing: &Standing,
     link: &ConnectLink,
     typed: Option<Typed<'_>>,
     status: StatusCode,
@@ -728,14 +656,7 @@ async fn request_view(
     vars.insert("values".into(), values);
     vars.insert("asked".into(), asked);
     vars.insert("error".into(), json!(error));
-    vars.insert("ceiling".into(), json!(standing.ceiling().map(limits::dollars)));
-    // The paymaster is named when it can be read; the request does not wait on it.
-    if let Ok(p) = st.paymaster.listing().await {
-        vars.insert("paymaster".into(), json!({ "name": p.name(), "identity": p.identity }));
-    }
-    // "Ready", or what the person's account at the paymaster still lacks.
-    let paid = crate::pay_pages::paid_through_stamp(st, session.account.id, standing, link.kind == limits::SELLING).await;
-    vars.insert("paid".into(), json!(paid));
+    vars.insert("pay".into(), crate::pay_pages::card_vars(st).await);
     connect_page(st, Some(session), status, vars)
 }
 
@@ -806,7 +727,7 @@ pub async fn allow(
     // Shown again with what was typed, and why it was not taken.
     macro_rules! again {
         ($status:expr, $error:expr) => {
-            return request_view(&st, &session, &standing, &link, Some(Typed { form: &form, error: $error }), $status).await
+            return request_view(&st, &session, &link, Some(Typed { form: &form, error: $error }), $status).await
         };
     }
     if form.get("matches").map(String::as_str) != Some("1") {

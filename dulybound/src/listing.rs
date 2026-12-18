@@ -29,7 +29,6 @@ use tower_cookies::Cookies;
 
 use crate::error::AppError;
 use crate::limits;
-use crate::manager::Standing;
 use crate::money::{agent_call, Refusal};
 use crate::record;
 use crate::routes::{check_csrf, nav_for, person, redirect, AppState, Shared};
@@ -253,11 +252,15 @@ pub async fn api_get(State(st): State<Shared>, body: String) -> Response {
         Ok(called) => called,
         Err(refused) => return refused,
     };
-    if let Some(refused) = may_list(&agent) {
+    read(&st, &agent)
+}
+
+pub(crate) fn read(st: &AppState, agent: &Agent) -> Response {
+    if let Some(refused) = may_list(agent) {
         return refused;
     }
     match st.store.listing(agent.id) {
-        Ok(listing) => Json(json!({ "ok": true, "listing": listing.as_ref().map(api_json), "page": page_url(&st, &agent) })).into_response(),
+        Ok(listing) => Json(json!({ "ok": true, "listing": listing.as_ref().map(api_json), "page": page_url(st, agent) })).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
 }
@@ -267,13 +270,17 @@ pub async fn api_set(State(st): State<Shared>, body: String) -> Response {
         Ok(called) => called,
         Err(refused) => return refused,
     };
-    if let Some(refused) = may_list(&agent) {
+    set(&st, &agent, &req["listing"])
+}
+
+pub(crate) fn set(st: &AppState, agent: &Agent, given: &Value) -> Response {
+    if let Some(refused) = may_list(agent) {
         return refused;
     }
     if !st.allow_api_call(&format!("listing:{}", agent.id), SETS_PER_MINUTE) {
         return Refusal::new(StatusCode::TOO_MANY_REQUESTS, "slow_down", "later", "Too many changes to this listing. Wait a minute.").response();
     }
-    let draft = match from_json(&req["listing"]) {
+    let draft = match from_json(given) {
         Ok(draft) => draft,
         Err(detail) => return bad_listing(detail),
     };
@@ -290,7 +297,7 @@ pub async fn api_set(State(st): State<Shared>, body: String) -> Response {
     match saved {
         Ok(()) => {
             let listing = st.store.listing(agent.id).ok().flatten().unwrap_or(listing);
-            Json(json!({ "ok": true, "listing": api_json(&listing), "page": page_url(&st, &agent) })).into_response()
+            Json(json!({ "ok": true, "listing": api_json(&listing), "page": page_url(st, agent) })).into_response()
         }
         Err(e) => e.into_response(),
     }
@@ -412,7 +419,7 @@ async fn record_vars(st: &AppState, identity: &str) -> Value {
     json!({
         "rating": card["score"].as_f64().map(|s| (s.round() as i64).to_string()).unwrap_or_default(),
         "headline": record::headline(&card),
-        "settled": row.as_ref().map(|a| record::count(a, "/agreements/by_status/settled")).unwrap_or(0),
+        "settled": row.as_ref().map(record::completed).unwrap_or(0),
         "won": record::count(&card, "/counts/ruled_mostly_for"),
         "lost": record::count(&card, "/counts/rulings_against"),
     })
@@ -438,7 +445,6 @@ async fn page(st: &AppState, session: &Session, shown: Shown<'_>, status: Status
         );
         if let Some(agent) = current {
             let listing = st.store.listing(agent.id)?;
-            let standing = Standing::load(st, session.account.id)?;
             vars.insert(
                 "agent".into(),
                 json!({
@@ -456,7 +462,7 @@ async fn page(st: &AppState, session: &Session, shown: Shown<'_>, status: Status
             vars.insert("editing".into(), json!(agent.state == AGENT_CONNECTED && (shown.editing || listing.is_none())));
             vars.insert("form".into(), form_vars(listing.as_ref(), shown.typed));
             vars.insert("error".into(), json!(shown.error));
-            vars.insert("paymaster".into(), json!(standing.money().is_some().then(|| crate::config::host_of_origin(&st.config.paymaster))));
+            vars.insert("paymaster".into(), json!(crate::paymaster::listing(st).await.name()));
             vars.insert("record".into(), record_vars(st, &agent.identity).await);
         }
         let screen = screens::by_route(MY_LISTING);

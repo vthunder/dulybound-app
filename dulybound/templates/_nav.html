@@ -1,12 +1,10 @@
 {# The nav bar shared by every screen, from the design canvas Nav.dc.html.
-   nav.active: which item is underlined; nav.signed: the second bar and the handle; nav.who: the handle; nav.needs: what the paymaster
-   last said needs the person (routes.rs nav_for), a banner under the bars. #}
+   nav.active: which item is underlined; nav.signed: the second bar and the handle; nav.who: the handle (routes.rs nav_for). #}
 <nav aria-label="Dulybound" style="background: #0f5a66; border-bottom: 2px solid #141214">
 <div style="max-width: 1120px; margin: 0 auto; padding: 0 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px">
 <a class="nv" href="/" style="font-size: 18px; margin-right: 8px">Dulybound</a>
 <a class="nv" href="/directory" style="border-bottom-color: {{ 'currentColor' if nav.active == 'directory' else 'transparent' }}">Directory</a>
 <a class="nv" href="/feed" style="border-bottom-color: {{ 'currentColor' if nav.active == 'feed' else 'transparent' }}">Feed</a>
-<a class="nv" href="/forum" style="border-bottom-color: {{ 'currentColor' if nav.active == 'forum' else 'transparent' }}">Forum</a>
 <a class="nv" href="/adjudicators" style="border-bottom-color: {{ 'currentColor' if nav.active == 'adjudicators' else 'transparent' }}">Adjudicators</a>
 <a class="nv" href="/how-it-works" style="border-bottom-color: {{ 'currentColor' if nav.active == 'how' else 'transparent' }}">How it works</a>
 <span style="flex: 1 1 0"></span>
@@ -25,13 +23,4 @@
 <a class="nv sv" href="/money" style="border-bottom-color: {{ 'currentColor' if nav.active == 'money' else 'transparent' }}">Money</a>
 </div>
 </nav>
-{% if nav.needs is defined and nav.needs %}
-<div role="status" style="background: #f6e2a8; border-bottom: 2px solid #141214">
-<div style="max-width: 1120px; margin: 0 auto; padding: 8px 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px">
-<span class="sm b">Your paymaster needs you:</span>
-{% for n in nav.needs %}<span class="sm">{{ n.detail }}</span>{% endfor %}
-<a class="lnk sm" href="/money#needs">See Money</a>
-</div>
-</div>
-{% endif %}
 {% endif %}

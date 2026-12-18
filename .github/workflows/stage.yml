@@ -27,7 +27,6 @@ permissions:
 
 env:
   IMAGE: ghcr.io/vthunder/dulybound-app/dulybound
-  MCP_IMAGE: ghcr.io/vthunder/dulybound-app/dulybound-mcp
 
 jobs:
   build-and-stage:
@@ -92,63 +91,3 @@ jobs:
             sleep 2
           done
           echo "::error::https://staging.dulybound.org/healthz did not answer"; exit 1
-
-  # dulybound-mcp (the hosted connector) → dulybound-mcp-staging,
-  # mcp-staging.dulybound.org (sandmill-infra apps/hobby/dulybound-mcp-staging.conf).
-  mcp-build-and-stage:
-    if: github.repository == 'vthunder/dulybound-app'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
-      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
-        with:
-          context: .
-          file: deploy/dulybound-mcp/Dockerfile
-          platforms: linux/amd64
-          push: true
-          tags: |
-            ${{ env.MCP_IMAGE }}:${{ github.sha }}
-            ${{ env.MCP_IMAGE }}:staging
-          labels: org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: type=gha,scope=dulybound-mcp
-          cache-to: type=gha,mode=max,scope=dulybound-mcp
-      - name: Join the tailnet (the host's SSH is not reachable from the internet)
-        if: ${{ vars.DOKKU_HOST != '' }}
-        uses: tailscale/github-action@064b10558093f38325e838ddea35486bdc6b1d5c # v4
-        with:
-          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
-          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
-          tags: tag:ci
-          version: 1.106.3
-          ping: ${{ vars.DOKKU_HOST }}
-      - name: Deploy to staging
-        if: ${{ vars.DOKKU_HOST != '' }}
-        env:
-          DOKKU_SSH_KEY: ${{ secrets.DOKKU_SSH_KEY }}
-          DOKKU_HOST: ${{ vars.DOKKU_HOST }}
-          DOKKU_KNOWN_HOSTS: ${{ vars.DOKKU_KNOWN_HOSTS }}
-        run: |
-          mkdir -p ~/.ssh
-          echo "$DOKKU_SSH_KEY" > ~/.ssh/dokku_key
-          chmod 600 ~/.ssh/dokku_key
-          echo "$DOKKU_KNOWN_HOSTS" > ~/.ssh/known_hosts
-          out=$(ssh -i ~/.ssh/dokku_key -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=rsa-sha2-512 \
-            "dokku@$DOKKU_HOST" git:from-image dulybound-mcp-staging "$MCP_IMAGE:$GITHUB_SHA" 2>&1) \
-            || { echo "$out" | grep -q "No changes detected" \
-                 && echo "no-op: image digest unchanged (already deployed)" \
-                 || { echo "$out" | tail -30; exit 1; }; }
-          echo "$out" | tail -5
-      - name: Staging answers
-        if: ${{ vars.DOKKU_HOST != '' }}
-        run: |
-          for i in $(seq 1 30); do
-            curl -sf -o /dev/null https://mcp-staging.dulybound.org/healthz && { echo "mcp-staging.dulybound.org answers"; exit 0; }
-            sleep 2
-          done
-          echo "::error::https://mcp-staging.dulybound.org/healthz did not answer"; exit 1

@@ -1,9 +1,7 @@
-{# From the design canvas screens OverLimit.dc.html (the request), OverLimitFlow.dc.html (after
-   answering: allowed, allowed and raised, declined, expired) and OverCeiling.dc.html (a deal over
-   the ceiling; over the ceiling and over the agent's limit; back on the request).
+{# From the design canvas screens OverLimit.dc.html (the request) and OverLimitFlow.dc.html (after
+   answering: allowed, allowed and raised, declined, expired).
    r: the request as it stands now (requests.rs, Seen::vars). r.view: open, allowed, declined,
-   expired. For an open one r.mode: limit (over a limit of the agent's own), ceiling (over the
-   ceiling: nothing can be allowed until it is raised), fits (it now fits everything).
+   expired. For an open one r.mode: limit (over a limit of the agent's own) or fits (it now fits).
    Added to the canvas, as its corrections of 2026-12-12 ask: a line each for the adjudicator's
    fee and the contribution, and "no money moved". Added because the figure can be edited: the
    field under "Allow and raise the limit".
@@ -42,13 +40,10 @@
 <section class="card raise stack">
 <div class="row between"><span class="id mut">REQUEST · {{ r.when }}</span><span class="stamp">Needs your answer</span></div>
 <h1 class="h1">{{ r.title }}</h1>
-{% if r.mode == "ceiling" %}
-{% if r.also_own %}<p class="sm">The ceiling comes first, because no deal goes past it.</p>
-{% else %}<p class="sm">The deal is inside {{ r.agent }}&rsquo;s own limits. It is over your monthly ceiling, which covers all your agents together.</p>{% endif %}
-{% elif r.mode == "limit" %}
+{% if r.mode == "limit" %}
 <p>The deal is <span class="id">{{ r.price }}</span>.{% if r.over_limit %} {{ r.agent }}&rsquo;s largest single deal is <span class="id">{{ r.single_deal }}</span>.{% endif %}{% if r.over_budget %} It is over what is left of this month&rsquo;s budget.{% else %} It fits this month&rsquo;s budget.{% endif %}</p>
 {% else %}
-<p>The deal is <span class="id">{{ r.price }}</span>. It now fits {{ r.agent }}&rsquo;s limits and your ceiling. {{ r.agent }} is still waiting for your answer.</p>
+<p>The deal is <span class="id">{{ r.price }}</span>. It now fits {{ r.agent }}&rsquo;s limits. {{ r.agent }} is still waiting for your answer.</p>
 {% endif %}
 {% if r.error %}<p class="callout sm" role="alert">{{ r.error }}</p>{% endif %}
 
@@ -74,42 +69,12 @@
 </div>
 {% endif %}
 
-{% if r.mode == "ceiling" %}
-{% if r.also_own %}
-<div>
-<div class="li row between"><span class="sm">This deal, with its fees and the contribution</span><span class="id">{{ r.total }}</span></div>
-{% if r.over_limit %}<div class="li row between"><span class="sm">{{ r.agent }}&rsquo;s largest single deal</span><span class="sm"><span class="id">{{ r.single_deal }}</span>, so <span class="id">{{ r.over_limit_by }}</span> over</span></div>{% endif %}
-{% if r.over_budget %}<div class="li row between"><span class="sm">{{ r.agent }}&rsquo;s budget this month</span><span class="sm"><span class="id">{{ r.left }}</span> left, so <span class="id">{{ r.over_budget_by }}</span> over</span></div>{% endif %}
-{% if r.ceiling %}<div class="li row between" style="padding-bottom: 0"><span class="sm">Your monthly ceiling</span><span class="sm"><span class="id">{{ r.ceiling.left }}</span> left, so <span class="id">{{ r.ceiling.over_by }}</span> over</span></div>{% endif %}
-</div>
-{% endif %}
-{% if r.ceiling %}
-<div class="stack-s">
-<div class="row between"><span class="b">Your monthly ceiling</span><span class="sm"><span class="id">{{ r.ceiling.used }}</span> of <span class="id">{{ r.ceiling.amount }}</span> used</span></div>
-<div class="bar" role="img" aria-label="{{ r.ceiling.used }} used of {{ r.ceiling.amount }}, this deal {{ r.total }}, {{ r.ceiling.over_by }} over"><div style="width: {{ r.ceiling.used_pct }}%; background: #141214"></div><div style="width: {{ r.ceiling.deal_pct }}%; background: #cf4127"></div></div>
-<div class="row sm" style="gap: 4px 16px"><span><span class="id">{{ r.ceiling.left }}</span> left</span><span><span class="id">{{ r.total }}</span> this deal</span><span class="b"><span class="id">{{ r.ceiling.over_by }}</span> over</span></div>
-{% if r.ceiling.resets %}<p class="sm mut">Counts again from {{ r.ceiling.resets }}.</p>{% endif %}
-</div>
-{% else %}
-<p class="sm">This deal is over your monthly ceiling. Its figures cannot be counted just now.</p>
-{% endif %}
-<div class="callout sm">This cannot be allowed until the ceiling is raised. Raising it past what you allowed is a trip to your identity provider. No money moved.</div>
-<div class="stack-s">
-<form method="post" action="/requests/{{ r.id }}/decline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-w" type="submit">Decline</button></form>
-<form method="post" action="/requests/{{ r.id }}/ceiling"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-p btn-w" type="submit">Raise the ceiling</button></form>
-</div>
-{% if r.also_own %}<p class="sm mut">After the ceiling is raised you come back here to decide about {{ r.agent }}&rsquo;s own limit: Decline, Allow this one, or Allow and raise the limit.</p>
-{% elif r.raising %}<p class="sm mut">You went to raise the ceiling and it has not changed yet. The request is still open, with the same two actions.</p>{% endif %}
-<p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">{{ r.agent }} waits until <span class="id">{{ r.until }}</span>. After that the request closes and the deal is refused for the ceiling.</p>
-
-{% else %}
 <div class="stack-s">
 <h2 class="h2">{{ r.agent }}&rsquo;s budget</h2>
 <div class="row between"><span class="sm">Used this month</span><span class="sm"><span class="id">{{ r.used }}</span> of <span class="id">{{ r.budget }}</span></span></div>
 <div class="bar" role="img" aria-label="{{ r.used }} used, this deal {{ r.total }}, {{ r.left_after }} left of {{ r.budget }}"><div style="width: {{ r.used_pct }}%; background: #141214"></div><div style="width: {{ r.deal_pct }}%; background: #f4c531"></div></div>
 <div class="row sm" style="gap: 4px 16px"><span><span class="id">{{ r.used }}</span> used (black)</span><span><span class="id">{{ r.total }}</span> this deal with its fees and the contribution (yellow)</span>{% if r.over_budget %}<span class="b"><span class="id">{{ r.over_budget_by }}</span> over</span>{% else %}<span><span class="id">{{ r.left_after }}</span> left after it</span>{% endif %}</div>
 <p class="sm mut">The budget counts by the calendar month and starts again on {{ r.month_ends }}.</p>
-{% if r.ceiling %}<p class="sm mut">Your ceiling at {{ r.paymaster }}, for all your agents together: <span class="id">{{ r.ceiling.after }}</span> of <span class="id">{{ r.ceiling.amount }}</span> after this deal. Allowing one deal over {{ r.agent }}&rsquo;s limit still counts toward it.</p>{% endif %}
 {% if r.over_limit %}<div class="callout sm"><span class="b">Over one limit: largest single deal.</span> The limit is <span class="id">{{ r.single_deal }}</span>. This deal is <span class="id">{{ r.over_limit_by }}</span> over it.</div>{% endif %}
 {% if r.over_budget %}<div class="callout sm"><span class="b">Over one limit: the budget.</span> <span class="id">{{ r.left }}</span> of <span class="id">{{ r.budget }}</span> is left this month. This deal is <span class="id">{{ r.over_budget_by }}</span> over it.</div>{% endif %}
 </div>
@@ -128,34 +93,24 @@
 </div>
 
 <p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">{{ r.agent }} waits for your answer until <span class="id">{{ r.until }}</span>. After that the request closes and nothing is spent.</p>
-{% endif %}
 </section>
 
 {% elif r.view == "allowed" %}
 <section class="card stack-s">
-{% if r.answer == "ceiling" %}
-<div class="row between"><h1 class="h2">{% if r.ceiling %}Your ceiling is now {{ r.ceiling.amount }}{% else %}Your ceiling was raised{% endif %}</h1>{% if r.committed %}<span class="stamp s-committed">Under way</span>{% else %}<span class="stamp">Allowed</span>{% endif %}</div>
-<p class="sm">{{ r.agent }}&rsquo;s deal with {{ r.other.name }} now fits, and it was already inside {{ r.agent }}&rsquo;s own limits, so there is nothing more to answer. {{ r.agent }} has carried on.</p>
-{% if r.ceiling %}<p class="sm mut"><span class="id">{{ r.ceiling.used }}</span> of <span class="id">{{ r.ceiling.amount }}</span> used.{% if r.ceiling.resets %} Counts again from {{ r.ceiling.resets }}.{% endif %}</p>{% endif %}
-{% elif r.answer == "raise" %}
-<div class="row between"><h1 class="h2">Allowed, limit raised</h1>{% if r.committed %}<span class="stamp s-committed">Under way</span>{% else %}<span class="stamp">Allowed</span>{% endif %}</div>
+{% if r.answer == "raise" %}
+<div class="row between"><h1 class="h2">Allowed, limit raised</h1>{% if r.signed %}<span class="stamp s-committed">Under way</span>{% else %}<span class="stamp">Allowed</span>{% endif %}</div>
 <p class="sm">{{ r.agent }} may make this deal with {{ r.other.name }} for <span class="id">{{ r.price }}</span>. Its largest single deal is now <span class="id">{{ r.single_deal }}</span>, and its budget <span class="id">{{ r.budget }}</span> a month.</p>
 <p class="sm">The change is recorded in {{ r.agent }}&rsquo;s history. You can lower it again at any time.</p>
 <a class="lnk" href="/my/agents">See {{ r.agent }}&rsquo;s limits</a>
-{% elif r.answer == "fits" %}
-<div class="row between"><h1 class="h2">No longer over the limit</h1>{% if r.committed %}<span class="stamp s-committed">Under way</span>{% else %}<span class="stamp">Allowed</span>{% endif %}</div>
-<p class="sm">{{ r.agent }}&rsquo;s deal with {{ r.other.name }} for <span class="id">{{ r.price }}</span> came inside its limits before you answered, so {{ r.agent }} went ahead.</p>
 {% else %}
-<div class="row between"><h1 class="h2">Allowed</h1>{% if r.committed %}<span class="stamp s-committed">Under way</span>{% else %}<span class="stamp">Allowed</span>{% endif %}</div>
+<div class="row between"><h1 class="h2">Allowed</h1>{% if r.signed %}<span class="stamp s-committed">Under way</span>{% else %}<span class="stamp">Allowed</span>{% endif %}</div>
 <p class="sm">{{ r.agent }} may make this deal with {{ r.other.name }} for <span class="id">{{ r.price }}</span>. Its limits are unchanged: largest single deal stays <span class="id">{{ r.single_deal }}</span>.</p>
 {% endif %}
-{% if r.committed %}
-<p class="sm">{{ r.agent }} has been told and carries on. <span class="id">{{ r.left }}</span> of this month&rsquo;s budget is left. It is paid when the work is done. The <span class="id">{{ r.total }}</span> counts toward your ceiling like any other deal.</p>
+{% if r.signed %}
+<p class="sm">{{ r.agent }} has been told and carries on. <span class="id">{{ r.left }}</span> of this month&rsquo;s budget is left. It is paid when the work is done.</p>
 <a class="lnk" href="/my/deals">See the deal</a>
-{% elif r.not_committed %}
-<p class="callout sm">Payment for the deal could not be arranged yet. {{ r.not_committed }} {{ r.agent }} has been told, and may try again until a day after your answer.</p>
 {% else %}
-<p class="sm">{{ r.agent }} has been told. It asked before signing, so nothing is arranged yet. Once both sides sign, payment is arranged, paid when the work is done, and the <span class="id">{{ r.total }}</span> counts toward your ceiling like any other deal.</p>
+<p class="sm">{{ r.agent }} has been told. Nothing is signed yet. Once both sides sign, {{ r.paymaster }} approves the deal, and it is paid when the work is done.</p>
 {% endif %}
 <p class="id mut">REQUEST · {{ r.when }} · ANSWERED {{ r.answered }}</p>
 </section>
@@ -179,7 +134,7 @@
 {% else %}
 <section class="plain stack-s">
 <div class="row between"><h1 class="h2">This request has closed</h1><span class="stamp t-off">Expired</span></div>
-<p class="sm">It waited a day for an answer and closed on <span class="id">{{ r.until }}</span>. {% if r.kind == "over_ceiling" %}{{ r.agent }}&rsquo;s deal with {{ r.other.name }} was refused for the ceiling. No money moved.{% else %}No deal was made and no money moved.{% endif %}</p>
+<p class="sm">It waited a day for an answer and closed on <span class="id">{{ r.until }}</span>. No deal was made and no money moved.</p>
 <p class="sm mut">If {{ r.agent }} still wants the deal, it will ask again.</p>
 <a class="lnk" href="/overview">Back to my overview</a>
 </section>

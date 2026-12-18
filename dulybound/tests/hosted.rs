@@ -127,7 +127,7 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     let lead = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&fresh)).await;
     assert!(lead.location().starts_with("/settings/allow?next=%2Foauth%2Fauthorize"), "{}", lead.location());
     let wallet = wallet(app, &fresh).await;
-    allow_dulybound(&w, &fresh, &wallet, "$100.00").await;
+    allow_dulybound(&w, &fresh, &wallet).await;
     let browser = fresh;
 
     // The page names the client; no agent is picked here.
@@ -253,7 +253,7 @@ async fn not_now_and_bad_requests_send_nothing() {
 }
 
 #[tokio::test]
-async fn a_new_person_gets_a_handle_from_their_address_and_starter_credit() {
+async fn a_new_person_gets_a_handle_from_their_address() {
     let w = world().await;
     let app = &w.app;
     let client = register(app).await;
@@ -269,18 +269,15 @@ async fn a_new_person_gets_a_handle_from_their_address_and_starter_credit() {
     assert!(!account.show_domain, "the address stays private");
 
     let wallet = wallet(app, &browser).await;
-    allow_dulybound(&w, &browser, &wallet, "$100.00").await;
-    let before = app.paymaster.balance("sam2@users.dulybound.test");
+    allow_dulybound(&w, &browser, &wallet).await;
     let code = allow(app, &browser, &client).await;
     let access = trade(app, &client, &code).await["access_token"].as_str().unwrap().to_string();
     assert_eq!(new_agent(app, &access, None).await.status, StatusCode::OK);
     assert!(app.state.store.agent_by_identity("sam2+claude-code@users.dulybound.test").unwrap().unwrap().hosted());
-    assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 10_000, "$100 of test credit");
 
-    // A second agent gets none.
+    // A second agent gets the next name.
     new_agent(app, &access, None).await;
     assert!(app.state.store.agent_by_identity("sam2+claude-code-2@users.dulybound.test").unwrap().is_some());
-    assert_eq!(app.paymaster.balance("sam2@users.dulybound.test"), before + 10_000);
 }
 
 /// A hosted agent, connected: its SDK, signed in as itself here.
@@ -325,9 +322,8 @@ async fn a_hosted_agent_asks_first_and_the_approve_card_answers() {
     assert_eq!(get(app, &format!("/r/{id}"), Some(&browser)).await.location(), format!("/requests/{id}"));
     let page = get(app, &format!("/requests/{id}"), Some(&browser)).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-    // $3.00, the paymaster's $1.00 and the record's contribution (0.5%, at
-    // least a cent: $0.02), as the proposal will carry it.
-    for want in ["Approve hiring", "for $4.02", "You pay only when it&rsquo;s delivered.", "Approve $4.02", "Only if disputed", "<span class=\"id\">$5.00</span> fee, paid by the side the ruling names", "name=\"under\" value=\"5.00\"", "name=\"monthly\" value=\"20.00\""] {
+    // $3.00 and the paymaster's $1.00; the adjudicator's only if disputed.
+    for want in ["Approve hiring", "for $4.00", "You pay only when it&rsquo;s delivered.", "Approve $4.00", "Only if disputed", "<span class=\"id\">$5.00</span> fee, paid by the side the ruling names", "name=\"under\" value=\"5.00\"", "name=\"monthly\" value=\"20.00\""] {
         assert!(page.body.contains(want), "{want} in {}", page.body);
     }
     // Seen: the mail will not go.
@@ -347,4 +343,68 @@ async fn a_hosted_agent_asks_first_and_the_approve_card_answers() {
     // The next small deal needs no answer.
     let next = check(&w, &mut sdk, "4.00").await;
     assert_eq!(next["ok"], true, "{next}");
+}
+
+/// What the MCP server asks for the agents whose keys Dulybound keeps: the
+/// same answers as the agents' own calls, named by identity.
+#[tokio::test]
+async fn the_mcp_server_asks_for_hosted_agents_only() {
+    let w = world().await;
+    let app = &w.app;
+    let (browser, _wallet) = person(&w, "sam@example.com", "sam").await;
+    let (_, agent_id) = hosted_agent(&w, &browser).await;
+    let identity = app.state.store.agent(agent_id).unwrap().unwrap().identity;
+    let money = |price: &str| {
+        json!({ "v": 2, "price": { "amount": price, "currency": "USD" }, "fees": { "paymaster": "1.00", "adjudicator": "5.00" },
+                "payment": "on_completion", "schedule": { "deliver_secs": 3600, "review_secs": 600, "max_revisions": 0 } })
+    };
+    let deal = |price: &str, role: &str| {
+        let mut d = money(price);
+        d["counterparty"] = json!("glossa+writer@users.example.com");
+        d["paymaster"] = json!(PAYMASTER_IDENTITY);
+        d["title"] = json!("Summarize an article");
+        d["role"] = json!(role);
+        d
+    };
+    let ask = |call: &'static str, body: Value| async move { internal(app, MCP_SECRET, call, body).await };
+
+    // Working costs nothing: no question. Hiring asks the person, once.
+    assert_eq!(ask("check", json!({ "identity": identity, "deal": deal("3.00", "payee") })).await.json()["ok"], true);
+    let asked = ask("check", json!({ "identity": identity, "deal": deal("3.00", "payer") })).await.json();
+    assert_eq!((asked["ok"].clone(), asked["new"].clone()), (json!(false), json!(true)), "{asked}");
+    let id = asked["asked"].as_i64().unwrap();
+    let again = ask("check", json!({ "identity": identity, "deal": deal("3.00", "payer") })).await.json();
+    assert_eq!((again["asked"].clone(), again["new"].clone()), (json!(id), json!(false)));
+    post_form(app, &format!("/requests/{id}/approve"), Some(&browser), &format!("csrf={}", browser.csrf)).await;
+    assert_eq!(ask("check", json!({ "identity": identity, "deal": deal("3.00", "payer") })).await.json()["ok"], true);
+
+    // Signed: in the ledger, under the person's answer.
+    let agreement = common::record::agreement_id("mcp");
+    let body = json!({ "identity": identity, "deal": agreement, "counterparty": "glossa+writer@users.example.com", "money": money("3.00") });
+    assert_eq!(ask("signed", body).await.status, StatusCode::OK);
+    let row = app.state.store.commitment(agent_id, &agreement).unwrap().unwrap();
+    assert_eq!((row.price, row.request_id), (300, Some(id)));
+
+    // Shared, and shown to its person alone.
+    let share = json!({ "identity": identity, "deal": agreement, "terms": { "title": "Summarize an article" },
+                        "entries": [{ "n": 4, "kind": "delivery", "by": "glossa+writer@users.example.com", "time": 1_796_900_000, "content": "A summary." }] });
+    assert_eq!(ask("share", share.clone()).await.status, StatusCode::OK);
+    let account = app.state.store.account_by_handle("sam").unwrap().unwrap().id;
+    let kept = app.state.store.shares(account, &agreement).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].entries[0]["content"], "A summary.");
+
+    // The listing, read and set.
+    let listing = ask("listing", json!({ "identity": identity })).await;
+    assert_eq!(listing.status, StatusCode::OK, "{}", listing.body);
+
+    // Not without the secret; not for an agent that keeps its own key, nor one unknown.
+    assert_eq!(internal(app, "wrong-secret-wrong-secret-wrong-sec", "check", json!({ "identity": identity })).await.status, StatusCode::UNAUTHORIZED);
+    let (_, own) = connect(&w, &browser, "Scout").await;
+    for identity in [own["identity"].clone(), json!("nobody@users.dulybound.test")] {
+        for call in ["check", "signed", "share", "listing"] {
+            let reply = ask(call, json!({ "identity": identity, "deal": deal("3.00", "payer") })).await;
+            assert_eq!(reply.status, StatusCode::NOT_FOUND, "{call}: {}", reply.body);
+        }
+    }
 }

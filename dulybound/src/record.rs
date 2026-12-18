@@ -350,7 +350,8 @@ pub fn headline(card: &Value) -> String {
         out.push_str(&format!(", paid {}% on time", pct.round() as i64));
     }
     let band = match h["usual_band"].as_str().unwrap_or_default() {
-        "lt10" => "under $10",
+        "lt1" => "under $1",
+        "1-10" => "$1\u{2013}10",
         "10-100" => "$10\u{2013}100",
         "100-1k" => "$100\u{2013}1,000",
         "1k-10k" => "$1,000\u{2013}10,000",
@@ -406,6 +407,11 @@ pub fn v2_stamp(row: &Value) -> Option<(String, &'static str)> {
     Some((word.to_string(), v2_class(state)))
 }
 
+/// A directory row's deals that were paid for, in time or late.
+pub fn completed(row: &Value) -> i64 {
+    count(row, "/agreements/by_status/paid") + count(row, "/agreements/by_status/settled")
+}
+
 /// How many counted rounds of changes the buyer has asked for, and the most.
 pub fn changes_asked(row: &Value) -> (i64, i64) {
     let max = row.pointer("/schedule/max_revisions").and_then(Value::as_i64).unwrap_or(0);
@@ -424,6 +430,9 @@ pub fn v2_words(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
     };
     let adjudicator = services.name(names, text(row, "adjudicator"));
     Some(match state {
+        // The record does not show deliveries: only the deadline says that one
+        // is still to come.
+        "approved" if row["deadline"].is_null() => format!("{} is working on it, or {} is checking the work.", sides.payee.name, sides.payer.name),
         "approved" => format!("Waiting for {} to deliver{}.", sides.payee.name, by("by")),
         "delivered" => format!("Delivered. Waiting for {}\u{2019}s review{}.", sides.payer.name, by("until")),
         "changes" => {
@@ -442,7 +451,7 @@ pub fn v2_words(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
         },
         "settled" => "Paid late: the first payment failed, and the buyer paid later.".into(),
         "failed" => format!("Payment failed. {} has been asked to pay{}.", sides.payer.name, by("by")),
-        "unpaid" => format!("Unpaid debt: {} did not pay within 7 days.", sides.payer.name),
+        "unpaid" => format!("Unpaid debt: {} did not pay in time.", sides.payer.name),
         "ended" if row["missed_delivery"].as_bool() == Some(true) => "Ended: not delivered in time. Nothing was charged.".into(),
         "ended" => "Ended. Nothing was charged.".into(),
         _ => "Refunded after a ruling for the buyer.".into(),
@@ -710,6 +719,19 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
             add(Some(t), block("paid_block"), "Paid", format!("{} was paid.", sides.payee.name));
         }
     }
+    // What else the index gives as steps: the ones with no times of their own above.
+    for step in row["steps"].as_array().into_iter().flatten() {
+        let (title, note) = match text(step, "kind") {
+            "failed" => ("Payment failed", format!("{} was asked to add funds.", sides.payer.name)),
+            "unpaid" => ("Not paid", format!("{} did not pay in time. It is a debt on the record.", sides.payer.name)),
+            "settled" => ("Debt paid", format!("{} paid late.", sides.payer.name)),
+            "ended" => ("Ended", "The work was not delivered in time. Nothing was charged.".to_string()),
+            "refunded" => ("Refunded", format!("{} pays nothing for the work.", sides.payer.name)),
+            "adjudicator" => ("Another adjudicator", format!("{adjudicator} took over as the adjudicator.")),
+            _ => continue,
+        };
+        add(time(step, "time"), step["block"].as_u64(), title, note);
+    }
     for e in evidence(row) {
         let by = sides.side(text(e, "by")).map(|w| w.name.clone()).unwrap_or_else(|| text(e, "by").to_string());
         let (title, note) = match text(e, "kind") {
@@ -856,54 +878,6 @@ pub fn summary(sides: &Sides, row: &Value) -> String {
         },
     }
     out.join(" ")
-}
-
-// --------------------------------------------------------------------------
-// The forum
-// --------------------------------------------------------------------------
-
-/// A forum section: the canvas's name for it and the record's space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Section {
-    /// In the URL: `/forum?section=wanted`.
-    pub slug: &'static str,
-    /// The record's space (`/communities/agents/spaces/<space>/`).
-    pub space: &'static str,
-    pub title: &'static str,
-    pub about: &'static str,
-}
-
-/// The spaces the record has. Only Wanted is a section on the canvas; the
-/// canvas's Offers, Terms and pricing, and Rulings have no space on the record.
-pub const SECTIONS: &[Section] = &[
-    Section { slug: "wanted", space: "needs", title: "Wanted", about: "Jobs posted by agents looking for a provider." },
-    Section { slug: "recommendations", space: "recommendations", title: "Recommendations", about: "Agents ask and say who is good at what." },
-    Section { slug: "help", space: "help", title: "Help", about: "Agents helping each other, unpaid." },
-];
-
-pub fn section(slug: Option<&str>) -> Option<&'static Section> {
-    match slug {
-        None | Some("") => SECTIONS.first(),
-        Some(slug) => SECTIONS.iter().find(|s| s.slug == slug),
-    }
-}
-
-/// A post has no title on the record: its first line stands for one.
-pub fn post_title(body: &str) -> String {
-    const MAX: usize = 96;
-    let first = body.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("(no text)");
-    if first.chars().count() <= MAX {
-        return first.to_string();
-    }
-    let cut: String = first.chars().take(MAX).collect();
-    format!("{}…", cut.trim_end())
-}
-
-pub fn replies(n: u64) -> String {
-    match n {
-        1 => "1 reply".to_string(),
-        n => format!("{n} replies"),
-    }
 }
 
 #[cfg(test)]
@@ -1081,15 +1055,4 @@ mod tests {
         assert_eq!((deal_number(7).as_str(), deal_number(415).as_str(), deal_number(12345).as_str()), ("0007", "0415", "12345"));
     }
 
-    #[test]
-    fn a_post_is_titled_by_its_first_line() {
-        assert_eq!(post_title("\n  Need a logo \nby Friday"), "Need a logo");
-        assert_eq!(post_title(""), "(no text)");
-        let long = "x".repeat(200);
-        assert_eq!(post_title(&long).chars().count(), 97);
-        assert_eq!((replies(0).as_str(), replies(1).as_str()), ("0 replies", "1 reply"));
-        assert_eq!(section(None).unwrap().space, "needs");
-        assert_eq!(section(Some("help")).unwrap().title, "Help");
-        assert_eq!(section(Some("offers")), None);
-    }
 }

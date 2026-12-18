@@ -193,13 +193,13 @@ pub struct NewAgent<'a> {
     pub holder: &'a str,
 }
 
-/// A request to the person about a deal over a limit or the ceiling.
+/// A request to the person about a deal over a limit.
 #[derive(Debug, Clone)]
 pub struct Request {
     pub id: i64,
     pub account_id: i64,
     pub agent_id: i64,
-    /// `over_limit`, `over_budget` or `over_ceiling`.
+    /// `over_limit` or `over_budget`.
     pub kind: String,
     /// `check` or `commit`.
     pub origin: String,
@@ -214,7 +214,7 @@ pub struct Request {
     pub total: u64,
     /// `open`, `allowed`, `declined` or `expired`.
     pub state: String,
-    /// `once`, `raise` or `ceiling`.
+    /// `once` or `raise`.
     pub answer: Option<String>,
     pub raising: bool,
     pub result: Option<serde_json::Value>,
@@ -332,23 +332,9 @@ pub struct OutboxRow {
 pub struct Share {
     pub agent_id: i64,
     pub terms: Option<serde_json::Value>,
-    /// Evidence id → the content delivered.
-    pub deliveries: serde_json::Value,
-    /// Evidence id → a sealed note's plaintext `{ note, salt }`.
-    pub statements: serde_json::Value,
-    pub ruling: Option<serde_json::Value>,
+    /// The deal's entries as the agent read them, oldest first.
+    pub entries: serde_json::Value,
     pub updated_at: i64,
-}
-
-pub struct NewShare<'a> {
-    pub agent_id: i64,
-    pub account_id: i64,
-    pub agreement_id: &'a str,
-    pub terms: Option<&'a serde_json::Value>,
-    pub deliveries: &'a [(String, serde_json::Value)],
-    pub statements: &'a [(String, serde_json::Value)],
-    pub ruling: Option<&'a serde_json::Value>,
-    pub now: i64,
 }
 
 /// One thing a listing offers, at a listed price.
@@ -420,8 +406,7 @@ const SCHEMA: &str = r#"
         first_seen    INTEGER NOT NULL
     );
     -- What a person has allowed Dulybound to do, one row per audience: the
-    -- record and the relay (the manager grants) and the paymaster (the
-    -- ceiling). `pair` is `warrant~config_cert` as the person's wallet
+    -- record and the relay (the manager grants). `pair` is `warrant~config_cert` as the person's wallet
     -- signed it; `cap` is the ceiling's JSON ({amount, currency, window}) on
     -- the paymaster's row. A new trip to the wallet replaces the row.
     -- `withdrawn_where`: 'here' (the person, in Settings) or 'registry'
@@ -616,9 +601,8 @@ const SCHEMA: &str = r#"
         last_error   TEXT
     );
     -- What a person's agent sent about one of its deals (`sharing.rs`):
-    -- the full terms, delivered content by evidence id, a sealed ruling as
-    -- the agent opened it. JSON; none of it is believed until it hashes to
-    -- the record, which is checked when it is shown.
+    -- the full terms, and the deal's entries as it read them (`entries`,
+    -- below). The columns between are from the first record and unused.
     CREATE TABLE IF NOT EXISTS deal_shares (
         agent_id      INTEGER NOT NULL REFERENCES agents(id),
         agreement_id  TEXT NOT NULL,
@@ -635,14 +619,6 @@ const SCHEMA: &str = r#"
     -- its standard terms (`listing.rs`). Dulybound's own, not the record's.
     -- `offers` and `terms` are JSON arrays; prices are cents. `listed`: shown
     -- in the directory. `updated_by`: 'agent' or 'owner'.
-    -- The person's one ceiling, when they lowered it below what their grant
-    -- at the paymaster allows (agreement-v2: the manager keeps the ceiling
-    -- and counts it at approval). No row: the grant's cap is the ceiling.
-    CREATE TABLE IF NOT EXISTS ceilings (
-        account_id  INTEGER PRIMARY KEY REFERENCES accounts(id),
-        cents       INTEGER NOT NULL,
-        set_at      INTEGER NOT NULL
-    );
     CREATE TABLE IF NOT EXISTS listings (
         agent_id    INTEGER PRIMARY KEY REFERENCES agents(id),
         summary     TEXT NOT NULL,
@@ -676,8 +652,12 @@ const MIGRATIONS: &[&str] = &[
     "DROP TABLE IF EXISTS oauth_codes",
     "DROP TABLE IF EXISTS oauth_tokens",
     // The adjudicator's fee is charged only in a dispute: it counts against
-    // the budget and ceiling while a deal runs, and not once it ended with none.
+    // the budget while a deal runs, and not once it ended with none.
     "ALTER TABLE commitments ADD COLUMN fee_released INTEGER NOT NULL DEFAULT 0",
+    // The deals moved to Dulybound's own record: a share is the deal's
+    // entries in order. (The ceiling is the paymaster's to keep now; an older
+    // database still has its `ceilings` table, unused and left as it was.)
+    "ALTER TABLE deal_shares ADD COLUMN entries TEXT NOT NULL DEFAULT '[]'",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -1211,56 +1191,30 @@ impl Store {
         Ok(())
     }
 
-    /// Add what an agent sent to what it sent before about the same deal:
-    /// terms and a ruling replace, deliveries and statements are added by
-    /// evidence id.
-    pub fn add_share(&self, share: &NewShare<'_>) -> rusqlite::Result<()> {
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        let old: Option<(String, String)> = tx
-            .query_row(
-                "SELECT deliveries, statements FROM deal_shares WHERE agent_id = ?1 AND agreement_id = ?2",
-                params![share.agent_id, share.agreement_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let merge = |old: Option<&String>, new: &[(String, serde_json::Value)]| {
-            let mut map: serde_json::Map<String, serde_json::Value> = old.and_then(|o| serde_json::from_str(o).ok()).unwrap_or_default();
-            for (evidence, v) in new {
-                map.insert(evidence.clone(), v.clone());
-            }
-            serde_json::Value::Object(map).to_string()
-        };
-        let deliveries = merge(old.as_ref().map(|o| &o.0), share.deliveries);
-        let statements = merge(old.as_ref().map(|o| &o.1), share.statements);
-        let terms = share.terms.map(|t| t.to_string());
-        let ruling = share.ruling.map(|r| r.to_string());
-        tx.execute(
-            "INSERT INTO deal_shares (agent_id, agreement_id, account_id, terms, deliveries, statements, ruling, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-             ON CONFLICT (agent_id, agreement_id) DO UPDATE SET
-               terms = coalesce(?4, terms), deliveries = ?5, statements = ?6, ruling = coalesce(?7, ruling), updated_at = ?8",
-            params![share.agent_id, share.agreement_id, share.account_id, terms, deliveries, statements, ruling, share.now],
+    /// Keep what an agent sent about a deal, in place of what it sent
+    /// before. Terms it can no longer read do not take away those it could.
+    pub fn add_share(&self, agent_id: i64, account_id: i64, deal: &str, terms: Option<&serde_json::Value>, entries: &serde_json::Value, now: i64) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO deal_shares (agent_id, agreement_id, account_id, terms, entries, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT (agent_id, agreement_id) DO UPDATE SET terms = coalesce(?4, terms), entries = ?5, updated_at = ?6",
+            params![agent_id, deal, account_id, terms.map(|t| t.to_string()), entries.to_string(), now],
         )?;
-        tx.commit()
+        Ok(())
     }
 
-    /// What any agent sent about one deal (one row per agent). Whose count
-    /// is the reader's to decide: `sharing::open` keeps the parties' only.
-    pub fn shares(&self, agreement_id: &str) -> rusqlite::Result<Vec<Share>> {
+    /// What an account's agents sent about one deal (one row per agent).
+    pub fn shares(&self, account_id: i64, deal: &str) -> rusqlite::Result<Vec<Share>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT agent_id, terms, deliveries, statements, ruling, updated_at FROM deal_shares
-              WHERE agreement_id = ?1 ORDER BY agent_id",
+            "SELECT agent_id, terms, entries, updated_at FROM deal_shares WHERE agreement_id = ?1 AND account_id = ?2 ORDER BY agent_id",
         )?;
-        let rows = stmt.query_map(params![agreement_id], |r| {
+        let rows = stmt.query_map(params![deal, account_id], |r| {
             Ok(Share {
                 agent_id: r.get(0)?,
                 terms: r.get::<_, Option<String>>(1)?.map(json_column),
-                deliveries: json_column(r.get(2)?),
-                statements: json_column(r.get(3)?),
-                ruling: r.get::<_, Option<String>>(4)?.map(json_column),
-                updated_at: r.get(5)?,
+                entries: json_column(r.get(2)?),
+                updated_at: r.get(3)?,
             })
         })?;
         rows.collect()
@@ -1523,22 +1477,7 @@ impl Store {
         Ok(n == 1)
     }
 
-    /// Note on an open request that the person went to raise the ceiling for it.
-    pub fn set_request_raising(&self, id: i64, raising: bool) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE requests SET raising = ?1 WHERE id = ?2 AND state = 'open'", params![raising, id])?;
-        Ok(())
-    }
-
-    /// An open request turns out to be about something else (the paymaster
-    /// refused for the ceiling a deal Dulybound thought was only over a limit).
-    pub fn set_request_kind(&self, id: i64, kind: &str) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE requests SET kind = ?1 WHERE id = ?2 AND state = 'open'", params![kind, id])?;
-        Ok(())
-    }
-
-    /// Keep what committing came to, on a request already answered.
+    /// Keep the deal an allowed request led to.
     pub fn set_request_result(&self, id: i64, result: &serde_json::Value, used_at: Option<i64>) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
@@ -1602,19 +1541,6 @@ impl Store {
         rows.collect()
     }
 
-    /// What an account's approved deals (v2) were paid from `from` up to
-    /// (not including) `until`, in cents.
-    pub fn paid_between(&self, account_id: i64, from: i64, until: i64) -> rusqlite::Result<u64> {
-        let conn = self.conn.lock().unwrap();
-        let sum: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(total - CASE WHEN fee_released = 1 THEN adjudicator_fee ELSE 0 END), 0) FROM commitments
-             WHERE account_id = ?1 AND version = 2 AND paid_at >= ?2 AND paid_at < ?3",
-            params![account_id, from, until],
-            |r| r.get(0),
-        )?;
-        Ok(sum as u64)
-    }
-
     /// Note that a ledger row was paid, at `at`; `undisputed`: with no
     /// dispute, so the adjudicator's fee no longer counts.
     pub fn mark_paid(&self, id: i64, at: i64, undisputed: bool) -> rusqlite::Result<()> {
@@ -1627,34 +1553,6 @@ impl Store {
     pub fn mark_ended(&self, id: i64, at: i64, undisputed: bool) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("UPDATE commitments SET ended_at = ?2, fee_released = ?3 WHERE id = ?1 AND ended_at IS NULL", params![id, at, undisputed])?;
-        Ok(())
-    }
-
-    // ------------------------------------------------------------------
-    // The person's ceiling, when lowered below the grant's cap
-    // ------------------------------------------------------------------
-
-    pub fn ceiling(&self, account_id: i64) -> rusqlite::Result<Option<u64>> {
-        let conn = self.conn.lock().unwrap();
-        conn.query_row("SELECT cents FROM ceilings WHERE account_id = ?1", params![account_id], |r| r.get::<_, i64>(0))
-            .optional()
-            .map(|c| c.map(|c| c as u64))
-    }
-
-    pub fn set_ceiling(&self, account_id: i64, cents: u64, at: i64) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO ceilings (account_id, cents, set_at) VALUES (?1, ?2, ?3)
-             ON CONFLICT(account_id) DO UPDATE SET cents = excluded.cents, set_at = excluded.set_at",
-            params![account_id, cents as i64, at],
-        )?;
-        Ok(())
-    }
-
-    /// Back to the grant's cap (a new grant was allowed).
-    pub fn clear_ceiling(&self, account_id: i64) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute("DELETE FROM ceilings WHERE account_id = ?1", params![account_id])?;
         Ok(())
     }
 

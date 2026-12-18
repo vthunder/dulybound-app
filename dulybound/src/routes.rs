@@ -20,7 +20,6 @@ use crate::error::{ApiError, AppError};
 use crate::handles::{is_personal_mail_domain, normalize_handle};
 use crate::indexer::{HttpIndexer, Indexer};
 use crate::mail::{LogMailer, Mailer, ResendMailer};
-use crate::paymaster::{AccountStatus, HttpPaymaster, Paymaster};
 use crate::screens::{self, Screen};
 use crate::store::{HandleOutcome, Session, Store};
 use crate::verify::{DnssecVerifier, PresentationVerifier};
@@ -35,10 +34,6 @@ pub const HANDLE_CHECKS_PER_MINUTE: u32 = 60;
 const HOME_SIGNED_IN: &str = "/overview";
 const WELCOME_HANDLE: &str = "/welcome/handle";
 
-/// How long the paymaster's answer about an account is reused: long enough
-/// that one page, or an agent asking twice, makes one call.
-const STATUS_KEPT: Duration = Duration::from_secs(20);
-
 pub struct AppState {
     pub config: Config,
     pub store: Store,
@@ -51,9 +46,6 @@ pub struct AppState {
     pub indexer: Box<dyn Indexer>,
     /// The manager's two keys (`manager.rs`). Its certs are issued by `keypair`.
     pub manager_keys: ManagerKeys,
-    /// The paymaster: its account of itself, and the calls made with a
-    /// person's grant (`paymaster.rs`).
-    pub paymaster: Box<dyn Paymaster>,
     /// Sends what is in the outbox (`mail.rs`).
     pub mailer: Box<dyn Mailer>,
     /// Wakes the outbox's background task when there is new mail.
@@ -61,11 +53,6 @@ pub struct AppState {
     /// The time, for everything about money: budgets by calendar month,
     /// when a request closes, the outbox. Tests move it.
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
-    /// Account id → the paymaster's status for it, kept for a few seconds.
-    statuses: Mutex<HashMap<i64, (Instant, AccountStatus)>>,
-    /// Account id → what the paymaster last said needs the person: the
-    /// banner on every signed-in page, as of the last time it was asked.
-    needs: Mutex<HashMap<i64, Vec<crate::paymaster::Need>>>,
     /// For the calls to the broker (the request for a person's grants).
     pub http: reqwest::Client,
     /// Session id → (start of the current minute, checks made in it).
@@ -76,8 +63,8 @@ pub struct AppState {
 
 pub type Shared = Arc<AppState>;
 
-/// The client for this server's own calls out (the broker, the paymaster's
-/// document). No proxy from the environment: these are direct calls.
+/// The client for this server's own calls out (the broker, the mail
+/// service). No proxy from the environment: these are direct calls.
 fn http_client() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .no_proxy()
@@ -89,17 +76,16 @@ fn http_client() -> anyhow::Result<reqwest::Client> {
 impl AppState {
     pub fn new(store: Store, config: Config, keypair: KeyPair, manager_keys: ManagerKeys) -> anyhow::Result<Self> {
         let verifier = Box::new(DnssecVerifier { broker_domain: config.broker_domain.clone() });
-        let indexer = Box::new(HttpIndexer::new(&config.indexer)?.with_daemon(&config.daemon));
-        let paymaster = Box::new(HttpPaymaster::new(&config.paymaster, http_client()?));
+        let indexer = Box::new(HttpIndexer::new(&config.indexer)?);
         let mailer: Box<dyn Mailer> = match &config.resend_key {
             Some(key) => Box::new(ResendMailer::new(key, &config.mail_from, http_client()?)),
             None => Box::new(LogMailer),
         };
-        Ok(Self::with_parts(store, config, keypair, manager_keys, verifier, indexer, paymaster)?.with_mailer(mailer))
+        Ok(Self::with_parts(store, config, keypair, manager_keys, verifier, indexer)?.with_mailer(mailer))
     }
 
-    /// As [`AppState::new`], with the given presentation verifier, indexer
-    /// and paymaster (tests: a stub and in-process fakes).
+    /// As [`AppState::new`], with the given presentation verifier and indexer
+    /// (tests: a stub and an in-process fake).
     pub fn with_parts(
         store: Store,
         config: Config,
@@ -107,7 +93,6 @@ impl AppState {
         manager_keys: ManagerKeys,
         verifier: Box<dyn PresentationVerifier>,
         indexer: Box<dyn Indexer>,
-        paymaster: Box<dyn Paymaster>,
     ) -> anyhow::Result<Self> {
         let views = Views::new(config.dev)?;
         Ok(Self {
@@ -118,12 +103,9 @@ impl AppState {
             verifier,
             indexer,
             manager_keys,
-            paymaster,
             mailer: Box::new(LogMailer),
             mail_wake: tokio::sync::Notify::new(),
             clock: Arc::new(|| chrono::Utc::now().timestamp()),
-            statuses: Mutex::new(HashMap::new()),
-            needs: Mutex::new(HashMap::new()),
             http: http_client()?,
             handle_checks: Mutex::new(HashMap::new()),
             api_calls: Mutex::new(HashMap::new()),
@@ -145,42 +127,6 @@ impl AppState {
     /// Now, in seconds, on the app's clock.
     pub fn now(&self) -> i64 {
         (self.clock)()
-    }
-
-    /// The paymaster's status for an account, if it was read in the last few seconds.
-    pub(crate) fn status_kept(&self, account_id: i64) -> Option<AccountStatus> {
-        let kept = self.statuses.lock().unwrap();
-        kept.get(&account_id).filter(|(at, _)| at.elapsed() < STATUS_KEPT).map(|(_, status)| status.clone())
-    }
-
-    pub(crate) fn keep_status(&self, account_id: i64, status: &AccountStatus) {
-        let mut kept = self.statuses.lock().unwrap();
-        if kept.len() > 10_000 {
-            kept.retain(|_, (at, _)| at.elapsed() < STATUS_KEPT);
-        }
-        kept.insert(account_id, (Instant::now(), status.clone()));
-        drop(kept);
-        let mut needs = self.needs.lock().unwrap();
-        if needs.len() > 10_000 {
-            needs.clear();
-        }
-        needs.insert(account_id, status.needs.clone());
-    }
-
-    /// What the paymaster last said needs this person.
-    pub(crate) fn needs_seen(&self, account_id: i64) -> Vec<crate::paymaster::Need> {
-        self.needs.lock().unwrap().get(&account_id).cloned().unwrap_or_default()
-    }
-
-    /// Forget the status kept for an account: something that changes it has
-    /// just happened (a commit, a setup, a new ceiling).
-    pub fn forget_status(&self, account_id: i64) {
-        self.statuses.lock().unwrap().remove(&account_id);
-    }
-
-    /// Forget every status kept (tests that change the paymaster under the app).
-    pub fn forget_statuses(&self) {
-        self.statuses.lock().unwrap().clear();
     }
 
     /// Count one call of the agent-facing API against `who` (a caller and a
@@ -318,21 +264,10 @@ pub(crate) fn person(st: &AppState, cookies: &Cookies, back: &str) -> Result<Ses
 // Pages
 // --------------------------------------------------------------------------
 
-/// The nav bar of a real page: the person's handle when signed in, and
-/// what the paymaster last said needs them (`needs`: the banner).
-pub(crate) fn nav_for(st: &AppState, active: &str, session: Option<&Session>) -> Value {
-    match session.filter(|s| s.account.handle.is_some()) {
-        Some(s) => {
-            let needs: Vec<Value> = st
-                .needs_seen(s.account.id)
-                .iter()
-                .take(3)
-                .map(|n| json!({ "kind": n.kind, "detail": crate::pay_pages::need_words(n) }))
-                .collect();
-            json!({ "active": active, "signed": true, "who": format!("@{}", s.account.handle.as_deref().unwrap_or_default()), "needs": needs })
-        }
-        None => json!({ "active": active, "signed": false, "who": "", "needs": [] }),
-    }
+/// The nav bar of a real page: the person's handle when signed in.
+pub(crate) fn nav_for(_st: &AppState, active: &str, session: Option<&Session>) -> Value {
+    let who = session.and_then(|s| s.account.handle.as_deref()).map(|h| format!("@{h}"));
+    json!({ "active": active, "signed": who.is_some(), "who": who.unwrap_or_default() })
 }
 
 fn screen_nav(st: &AppState, screen: &Screen, session: Option<&Session>) -> Value {
@@ -649,16 +584,11 @@ pub async fn settings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
     vars.insert("issuer".into(), json!(session.issuer));
     vars.insert("share_deals".into(), json!(account.share_deals));
     // "What Dulybound may do for you": the person's own grants.
-    match crate::my_agents::allowed_vars(&st, &session).await {
+    match crate::my_agents::allowed_vars(&st, &session) {
         Ok(allowed) => vars.insert("allowed".into(), allowed),
         Err(e) => return e.into_response(),
     };
-    // "Paymaster": the person's account there, as the paymaster reports it.
-    match crate::pay_pages::card_vars(&st, &session).await {
-        Ok(pay) => vars.insert("pay".into(), pay),
-        Err(e) => return e.into_response(),
-    };
-    vars.insert("updated".into(), json!(false));
+    vars.insert("pay".into(), crate::pay_pages::card_vars(&st).await);
     render_screen(&st, screens::by_route("/settings"), Some(&session), vars)
 }
 

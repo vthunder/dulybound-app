@@ -1,9 +1,8 @@
 {# From the design canvas screen Money.dc.html. mine.rs: money.
-   moves: Dulybound's ledger, newest first: each deal a hiring agent had approved (paid when the work
-   is done; agreement-v2), and older escrow deals as they were. The balance and needs: the paymaster's
-   status (pay:read), its words escaped and never followed as links. ceiling: Dulybound's own count
-   (_ceiling.html). earned: the prices of paid selling deals Dulybound has a figure for. may_fund:
-   the "Add test credit" form (pay:fund). #}
+   moves: Dulybound's ledger, newest first: each deal a hiring agent signed for, paid when the work is
+   done. promised, paid: counted from it. earned: the prices of paid selling deals Dulybound has a
+   figure for. The balance, the ceiling and adding funds are the paymaster's own pages
+   (_paymaster_card.html). #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
@@ -31,36 +30,15 @@
 </div>
 <aside class="side stack-l">
 
-{% if needs %}
-<section class="callout stack-s" id="needs">
-<h2 class="h2">Needs you</h2>
-{% for n in needs %}<p class="sm">{{ n.words }}{% if n.deal %} <a class="lnk" href="{{ n.deal }}">See the deal</a>{% endif %}</p>{% endfor %}
-<p class="sm mut">From {{ pay.name }}, your paymaster.</p>
-</section>
-{% endif %}
-
 <section class="card raise stack">
-<div class="kv"><span class="lbl">Balance at {{ pay.name }}</span><span class="amt" style="font-size: 28px; line-height: 32px">{% if balance %}{{ balance }}{% else %}&mdash;{% endif %}</span><span class="sm mut">{% if can_pay is none %}Not known just now.{% elif can_pay %}Your agents can pay for their deals.{% else %}Your agents cannot pay yet: add funds.{% endif %}</span></div>
+<h2 class="h2">Your deals</h2>
 <div>
-{% if ceiling %}<div class="li row between"><span class="sm">Promised to open deals</span><span class="id">{{ ceiling.promised }}</span></div>
-<div class="li row between"><span class="sm">Paid this month</span><span class="id">{{ ceiling.paid }}</span></div>{% endif %}
+<div class="li row between"><span class="sm">Promised to open deals</span><span class="id">{{ promised }}</span></div>
+<div class="li row between"><span class="sm">Paid this month</span><span class="id">{{ paid }}</span></div>
 {% if earned %}<div class="li row between"><span class="sm">Earned by your selling agents</span><span class="id">{{ earned }}</span></div>{% endif %}
-{% if any_held %}<div class="li row between"><span class="sm">Held for older deals</span><span class="id">{{ held }}</span></div>
-<div class="li row between"><span class="sm">Returned from older deals</span><span class="id">{{ returned }}</span></div>{% endif %}
 </div>
 <p class="sm mut">You pay when the work is done. Nothing is taken when a deal is made.</p>
 </section>
-
-{% if may_fund %}
-<section class="card stack" id="fund">
-<h2 class="h2">Add test credit</h2>
-<p class="sm">{{ pay.name }} gives test credit for trying deals out. It is not real money.</p>
-{% if fund_said %}<p class="sm b" role="status">{{ fund_said }}</p>{% endif %}
-<form class="row" method="post" action="/money/fund"><input type="hidden" name="csrf" value="{{ csrf }}"><label class="sm">Amount <input name="amount" inputmode="decimal" size="8" value="50.00"></label><button class="btn btn-p" type="submit">Add</button></form>
-</section>
-{% endif %}
-
-{% include "_ceiling.html" %}
 
 <section class="card stack">
 <h2 class="h2">Paymaster</h2>

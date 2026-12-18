@@ -28,7 +28,17 @@
 //!   * `POST /internal/mcp/agents  { token, name?, client? }` → the same as
 //!     `agent`, for a new agent: named `name`, or after the app (`client`,
 //!     or the app the token was issued to).
-//!     The account's first agent comes with the starter credit.
+//!
+//! And about one agent, `{ identity, … }`, which the MCP server holds
+//! because a live token gave it:
+//!
+//!   * `POST /internal/mcp/check  { identity, deal }` → `money::check`.
+//!   * `POST /internal/mcp/signed  { identity, deal, counterparty, money }`:
+//!     it signed a deal it pays for (`money::signed`).
+//!   * `POST /internal/mcp/share  { identity, deal, terms, entries }`: what
+//!     it read of a deal, for its person (`sharing::keep`).
+//!   * `POST /internal/mcp/listing  { identity, listing? }`: read or set its
+//!     listing in the directory (`listing.rs`).
 
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
@@ -259,36 +269,6 @@ pub fn pick_handle(st: &AppState, account: &Account) -> Result<String, AppError>
     Err(AppError::Internal(format!("no free handle from {base}")))
 }
 
-/// Test credit for a new person's first hosted agent, through `pay:fund`.
-pub const STARTER_CREDIT_CENTS: u64 = 100_00;
-
-/// Add the starter credit, once: when this is the account's first agent of
-/// any kind. A refusal or an unreachable paymaster is logged, not shown:
-/// the person can still add credit on Money.
-pub async fn starter_credit(st: &AppState, account: &Account, standing: &Standing) {
-    match st.store.agents(account.id) {
-        Ok(agents) if agents.len() == 1 => {}
-        _ => return,
-    }
-    let Some(grant) = standing.money().filter(|g| g.carries(manager::PAY_FUND)) else { return };
-    let presentation = match manager::paymaster_presentation(st, grant) {
-        Ok(p) => p,
-        Err(e) => return tracing::warn!("starter credit: no presentation: {e:?}"),
-    };
-    match st.paymaster.fund(&presentation, STARTER_CREDIT_CENTS).await {
-        Ok(_) => {
-            st.forget_status(account.id);
-            let by = format!("@{}", account.handle.as_deref().unwrap_or_default());
-            let name = crate::my_agents::paymaster_name(st).await;
-            let what = format!("Added {} of test credit", limits::dollars(STARTER_CREDIT_CENTS));
-            if let Err(e) = st.store.add_history(account.id, None, &what, &format!("At {name}, to start."), &by) {
-                tracing::warn!("starter credit: history: {e}");
-            }
-        }
-        Err(e) => tracing::warn!("starter credit was not added: {e:?}"),
-    }
-}
-
 /// A person's hosted agents that can still act (connected).
 pub fn hosted_agents(st: &AppState, account_id: i64) -> Result<Vec<Agent>, AppError> {
     Ok(st.store.agents(account_id)?.into_iter().filter(|a| a.hosted() && a.state == AGENT_CONNECTED).collect())
@@ -391,10 +371,7 @@ pub async fn internal_new_agent(State(st): State<Shared>, headers: HeaderMap, Js
             }
             let client = req.client.as_deref().filter(|c| !c.trim().is_empty()).unwrap_or(&app);
             match make(&st, &account, &standing, client, req.name.as_deref()).await {
-                Ok(agent) => {
-                    starter_credit(&st, &account, &standing).await;
-                    agent_answer(&st, &agent).await
-                }
+                Ok(agent) => agent_answer(&st, &agent).await,
                 Err(NotMade::NotAllowed) => Ok(not_allowed()),
                 Err(NotMade::BadName(why)) => Ok(refused(StatusCode::BAD_REQUEST, "bad_name", &why)),
                 Err(NotMade::Unreachable) => Ok(refused(
@@ -407,6 +384,62 @@ pub async fn internal_new_agent(State(st): State<Shared>, headers: HeaderMap, Js
         }
         .await,
     )
+}
+
+/// The hosted agent a call names, and its owner, or the answer to give
+/// instead. The secret is what is checked: the MCP server names only agents a
+/// live token gave it.
+fn named_agent(st: &AppState, headers: &HeaderMap, req: &Value) -> Result<Result<(Agent, Account), Response>, AppError> {
+    if !secret_ok(st, headers) {
+        return Ok(Err(refused(StatusCode::UNAUTHORIZED, "unauthorized", "This call is for the MCP server.")));
+    }
+    let identity = req["identity"].as_str().unwrap_or_default().to_lowercase();
+    let Some(agent) = st.store.agent_by_identity(&identity)?.filter(Agent::hosted) else {
+        return Ok(Err(refused(StatusCode::NOT_FOUND, "unknown_agent", "No agent an app can act as has that identity.")));
+    };
+    let account = st.store.get_account(agent.account_id)?.ok_or_else(|| AppError::Internal("an agent without an owner".into()))?;
+    Ok(Ok((agent, account)))
+}
+
+// POST /internal/mcp/check  { identity, deal }
+pub async fn internal_check(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+    answered(
+        async {
+            match named_agent(&st, &headers, &req)? {
+                Ok((agent, account)) => Ok(Json(crate::money::check(&st, &agent, &account, &req["deal"]).await?).into_response()),
+                Err(answer) => Ok(answer),
+            }
+        }
+        .await,
+    )
+}
+
+// POST /internal/mcp/signed  { identity, deal, counterparty, money }
+pub async fn internal_signed(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+    answered((|| match named_agent(&st, &headers, &req)? {
+        Ok((agent, account)) => Ok(match crate::money::signed(&st, &agent, &account, &req)? {
+            Ok(()) => Json(json!({ "ok": true })).into_response(),
+            Err(refusal) => refusal.response(),
+        }),
+        Err(answer) => Ok(answer),
+    })())
+}
+
+// POST /internal/mcp/share  { identity, deal, terms, entries }
+pub async fn internal_share(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+    answered((|| match named_agent(&st, &headers, &req)? {
+        Ok((agent, account)) => Ok(crate::sharing::keep(&st, &agent, &account, &req)),
+        Err(answer) => Ok(answer),
+    })())
+}
+
+// POST /internal/mcp/listing  { identity, listing? }
+pub async fn internal_listing(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+    answered((|| match named_agent(&st, &headers, &req)? {
+        Ok((agent, _)) if req["listing"].is_null() => Ok(crate::listing::read(&st, &agent)),
+        Ok((agent, _)) => Ok(crate::listing::set(&st, &agent, &req["listing"])),
+        Err(answer) => Ok(answer),
+    })())
 }
 
 async fn agent_answer(st: &AppState, agent: &Agent) -> Result<Response, AppError> {

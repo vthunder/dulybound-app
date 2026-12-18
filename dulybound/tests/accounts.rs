@@ -398,12 +398,11 @@ async fn with_a_personal_mail_address_the_handle_is_shown_alone() {
         (
             "allowed",
             json!({
-                "idp": "broker.example", "idp_href": "https://broker.example", "paymaster": "pay.test", "ceiling": null,
+                "idp": "broker.example", "idp_href": "https://broker.example", 
                 "agents": { "state": "none", "since": "", "when": "" },
-                "money": { "state": "none", "since": "", "when": "" },
             }),
         ),
-        ("pay", json!({ "state": "no_ceiling", "name": "pay.test" })),
+        ("pay", json!({ "name": "Paymaster", "identity": "paymaster@pay.test", "fee": "$1.00", "pages": "https://pay.test", "test": true, "hold": null })),
         ("updated", json!(false)),
         ("share_deals", json!(true)),
     ] {

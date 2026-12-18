@@ -1,22 +1,19 @@
 //! Requests to the person: a deal one of their agents wants that is over the
-//! agent's own limit or budget, or over the person's ceiling.
+//! agent's own limit or budget.
 //!
-//! A request is opened by `money.rs` (when the agent asks before signing, or
-//! when it tries to commit), mailed to the person's private address, and
-//! answered at `/requests/:id`, by its owner only:
+//! A request is opened by `money.rs` when the agent asks before signing,
+//! mailed to the person's private address, and answered at `/requests/:id`,
+//! by its owner only:
 //!
 //!   * Decline;
 //!   * Allow this one: the deal goes ahead and the agent's limits stay;
 //!   * Allow and raise the limit: the same, and the limit it was over is
-//!     raised to a figure the person can edit;
-//!   * Raise the ceiling (a deal over the ceiling): a trip to the wallet for
-//!     a new ceiling, then back; the deal goes ahead once it fits.
+//!     raised to a figure the person can edit.
 //!
-//! Allowing a request made at approval has the deal approved there and
-//! then. Allowing one made before the agent signed lets it through when the
-//! agent comes to have it approved (within a day, the same other side, no
-//! more money).
-//! The agent learns the answer by polling `POST /api/requests/poll`.
+//! Allowing one lets the deal through when the agent asks again (within a
+//! day, the same other side, no more money). An agent the MCP server runs is
+//! waiting on that question; one with its own key can poll
+//! `POST /api/requests/poll`.
 
 use std::collections::HashMap;
 
@@ -31,9 +28,9 @@ use crate::error::AppError;
 use crate::indexer::Record;
 use crate::limits;
 use crate::mail::{simple_html, Mail};
-use crate::manager::{self, Standing};
-use crate::money::{self, Deal, Outcome, OVER_BUDGET, OVER_CEILING, OVER_LIMIT};
-use crate::paymaster::{Ceiling, Money};
+use crate::manager;
+use crate::money::{self, OVER_BUDGET, OVER_LIMIT};
+use crate::paymaster::Money;
 use crate::record::{self, Names, Who};
 use crate::routes::{check_csrf, nav_for, person, redirect, AppState, Shared};
 use crate::store::{Account, Agent, NewRequest, Request, Session, REQUEST_ALLOWED, REQUEST_DECLINED, REQUEST_OPEN};
@@ -49,11 +46,6 @@ const POLLS_PER_MINUTE: u32 = 120;
 /// What a request is opened about.
 pub struct Asking<'a> {
     pub kind: &'a str,
-    /// `check`, or `commit` (made when the agent asked for approval; the
-    /// stored name is kept from escrow).
-    pub origin: &'a str,
-    pub agreement: Option<&'a str>,
-    pub terms: Option<&'a Value>,
     /// The job, in the agent's words, when it gave one.
     pub title: &'a str,
     pub adjudicator: &'a str,
@@ -68,9 +60,9 @@ pub async fn open(st: &AppState, account: &Account, agent: &Agent, counterparty:
         account_id: account.id,
         agent_id: agent.id,
         kind: asking.kind,
-        origin: asking.origin,
-        agreement_id: asking.agreement,
-        terms: asking.terms,
+        origin: "check",
+        agreement_id: None,
+        terms: None,
         deal: &deal,
         counterparty,
         currency: &money.currency,
@@ -95,8 +87,7 @@ pub async fn open(st: &AppState, account: &Account, agent: &Agent, counterparty:
 // --------------------------------------------------------------------------
 
 /// A request with everything the page and the mail say about it, as of now:
-/// the deal, the other side's record, the agent's limits and budget, and the
-/// ceiling as the paymaster reports it.
+/// the deal, the other side's record, and the agent's limits and budget.
 pub struct Seen {
     pub request: Request,
     pub agent: Agent,
@@ -107,11 +98,10 @@ pub struct Seen {
     pub money: Money,
     pub single_deal: u64,
     pub budget: u64,
-    /// Approved for the agent this calendar month.
+    /// Signed for by the agent this calendar month.
     pub used: u64,
     /// When the next month starts.
     pub month_ends: i64,
-    pub ceiling: Option<Ceiling>,
     pub paymaster: String,
 }
 
@@ -126,14 +116,6 @@ impl Seen {
         });
         let _ = money::refresh_ledger(st, request.account_id).await;
         let (used, month_ends) = money::budget_used(st, agent, st.now())?;
-        let standing = Standing::load(st, request.account_id)?;
-        let ceiling = match money::ceiling_now(st, request.account_id, &standing).await {
-            Ok(c) => c.map(|c| c.view()),
-            Err(e) => {
-                tracing::warn!("the ceiling could not be counted: {e:?}");
-                None
-            }
-        };
         Ok(Self {
             request: request.clone(),
             agent: agent.clone(),
@@ -143,8 +125,7 @@ impl Seen {
             budget: limits::get(&agent.limits, "budget"),
             used,
             month_ends,
-            ceiling,
-            paymaster: crate::my_agents::paymaster_name(st).await,
+            paymaster: crate::paymaster::listing(st).await.name().to_string(),
             money,
         })
     }
@@ -159,15 +140,6 @@ impl Seen {
 
     pub fn over_budget(&self) -> bool {
         self.used + self.total() > self.budget
-    }
-
-    /// Over the ceiling now. When it cannot be counted, a request opened for
-    /// the ceiling is taken to be over it still.
-    pub fn over_ceiling(&self) -> bool {
-        match &self.ceiling {
-            Some(c) => self.total() > c.left(),
-            None => self.request.kind == OVER_CEILING,
-        }
     }
 
     /// "Rated 92, 14 deals settled, no disputes lost".
@@ -190,8 +162,6 @@ impl Seen {
     fn title(&self) -> String {
         let name = &self.agent.display;
         match self.request.kind.as_str() {
-            OVER_CEILING if self.over_limit() || self.over_budget() => format!("{name} wants a deal over its limit and over your ceiling"),
-            OVER_CEILING => format!("{name} wants a deal over your ceiling"),
             OVER_BUDGET => format!("{name} wants a deal over its budget"),
             _ => format!("{name} wants a deal over its limit"),
         }
@@ -215,7 +185,6 @@ impl Seen {
         let name = &self.agent.display;
         let price = limits::dollars(self.money.price);
         let tail = match self.request.kind.as_str() {
-            OVER_CEILING => "over your ceiling",
             OVER_BUDGET => "over its budget",
             _ => "over its limit",
         };
@@ -235,14 +204,6 @@ impl Seen {
         first.push('.');
         let left = self.budget.saturating_sub(self.used);
         let why = match self.request.kind.as_str() {
-            OVER_CEILING => {
-                let own = if self.over_limit() || self.over_budget() { "It is also over one of its own limits." } else { "It is inside its own limits." };
-                let ceiling = match &self.ceiling {
-                    Some(c) => format!(" ({} left of {})", limits::dollars(c.left()), limits::dollars(c.amount)),
-                    None => String::new(),
-                };
-                format!("{own} It is over your monthly ceiling, which covers all your agents together{ceiling}, so {name} is waiting for you. No money moved.")
-            }
             OVER_BUDGET => format!(
                 "It is over what is left of {name}\u{2019}s budget this month ({} of {}), so {name} is waiting for you.",
                 limits::dollars(left),
@@ -272,23 +233,11 @@ impl Seen {
         let d = limits::dollars;
         let total = self.total();
         let when = |t: i64| record::day_time(Some(t)).to_uppercase();
-        let over_ceiling = self.over_ceiling();
-        let own = self.over_limit() || self.over_budget();
-        let mode = if over_ceiling { "ceiling" } else if own { "limit" } else { "fits" };
-        let committed = r.result.as_ref().is_some_and(|x| x["ok"] == true);
-        let ceiling = self.ceiling.as_ref().map(|c| {
-            json!({
-                "amount": d(c.amount), "used": d(c.used), "left": d(c.left()),
-                "after": d(c.used + total), "over_by": d(total.saturating_sub(c.left())),
-                "needs": d(c.used + total),
-                "used_pct": pct(c.used, c.amount), "deal_pct": pct(total.min(c.left()), c.amount),
-                "resets": c.resets_at.map(|t| record::day_long(Some(t))).unwrap_or_default(),
-            })
-        });
+        let mode = if self.over_limit() || self.over_budget() { "limit" } else { "fits" };
+        let signed = r.result.as_ref().is_some_and(|x| x["ok"] == true);
         let left = self.budget.saturating_sub(self.used);
         let mut v = json!({
-            "id": r.id, "view": r.state, "mode": mode, "kind": r.kind, "origin": r.origin,
-            "also_own": over_ceiling && own, "raising": r.raising,
+            "id": r.id, "view": r.state, "mode": mode, "kind": r.kind,
             "when": record::full(Some(r.created_at)), "until": when(r.expires_at),
             "answered": r.answered_at.map(when).unwrap_or_default(),
             "title": self.title(), "agent": self.agent.display,
@@ -304,11 +253,10 @@ impl Seen {
             "over_budget": self.over_budget(), "over_budget_by": d((self.used + total).saturating_sub(self.budget)),
             "used_pct": pct(self.used, self.budget), "deal_pct": pct(total.min(left), self.budget),
             "month_ends": record::day_long(Some(self.month_ends)),
-            "ceiling": ceiling, "paymaster": self.paymaster,
+            "paymaster": self.paymaster,
             "raise_single_deal": d(m.price), "raise_budget": d(self.used + total),
             "answer": r.answer.clone().unwrap_or_default(),
-            "committed": committed,
-            "not_committed": r.result.as_ref().filter(|x| x["ok"] != true).and_then(|x| x["detail"].as_str()).unwrap_or_default(),
+            "signed": signed,
         });
         // The approve card of a hosted agent (the first deal is the setup).
         let monthly = DONT_ASK_MONTHLY.max(self.used + total);
@@ -359,13 +307,9 @@ pub(crate) async fn approve_once(st: &AppState, id: i64, by: &str) -> Result<Res
         return Ok(Err(format!("The request is {}.", request.state)));
     }
     let (agent, _) = load(st, &request)?;
-    let seen = Seen::of(st, &request, &agent).await?;
-    if seen.over_ceiling() {
-        return Ok(Err("This deal is over the person's monthly ceiling.".into()));
-    }
     let sentence = format!("Allow {}\u{2019}s deal with {} for {}", agent.display, request.counterparty, limits::dollars(request.total));
     manager::device_confirmation(request.account_id, &sentence)?;
-    go_ahead(st, &request, "once", by).await?;
+    go_ahead(st, &request, "once", by)?;
     Ok(Ok(()))
 }
 
@@ -375,60 +319,17 @@ fn load(st: &AppState, request: &Request) -> Result<(Agent, Account), AppError> 
     Ok((agent, account))
 }
 
-/// The person allowed an open request (`answer`: `once`, `raise` or
-/// `ceiling`). One made at approval is approved now; if the paymaster then
-/// says it is over the ceiling, the request stays open, as one about the
-/// ceiling. Returns whether the request is now answered.
-async fn go_ahead(st: &AppState, request: &Request, answer: &str, by: &str) -> Result<bool, AppError> {
+/// The person allowed an open request (`answer`: `once` or `raise`).
+fn go_ahead(st: &AppState, request: &Request, answer: &str, by: &str) -> Result<(), AppError> {
     let (agent, account) = load(st, request)?;
     let now = st.now();
-    let mut result = None;
-    if let (Some(agreement), Some(terms)) = (request.agreement_id.as_deref(), request.terms.as_ref()) {
-        let money = Money::from_json(&request.deal["money"]).ok_or_else(|| AppError::Internal("a request without its money".into()))?;
-        let outcome = match money::gate(&agent) {
-            Some(refusal) => Outcome::Refused(refusal),
-            None => money::pay(st, &account, &agent, &Deal { agreement, terms, money: &money, counterparty: &request.counterparty }, Some(request)).await?,
-        };
-        if matches!(outcome, Outcome::Asked { .. }) {
-            return Ok(false);
-        }
-        result = Some(outcome.json(st));
-    }
-    if st.store.answer_request(request.id, REQUEST_ALLOWED, answer, result.as_ref(), now)? {
+    if st.store.answer_request(request.id, REQUEST_ALLOWED, answer, None, now)? {
         let what = match answer {
             "raise" => "Allowed a deal, and raised the limit",
-            "ceiling" => "Allowed a deal after raising the ceiling",
             _ => "Allowed a deal over the limit, once",
         };
         let detail = format!("With {}, {} in all. Request {}.", request.counterparty, limits::dollars(request.total), request.id);
         st.store.add_history_at(account.id, Some(agent.id), what, &detail, by, now)?;
-    }
-    Ok(true)
-}
-
-/// The person went to raise the ceiling for this request. Once the deal
-/// fits under it, and is inside the agent's own limits, it goes ahead with
-/// nothing more to answer. Otherwise the request stays as it is.
-pub async fn after_ceiling(st: &AppState, request: &Request) -> Result<(), AppError> {
-    if request.state != REQUEST_OPEN || !request.raising {
-        return Ok(());
-    }
-    let (agent, account) = load(st, request)?;
-    st.forget_status(account.id);
-    let seen = Seen::of(st, request, &agent).await?;
-    if seen.ceiling.is_none() || seen.over_ceiling() || seen.over_limit() || seen.over_budget() {
-        return Ok(());
-    }
-    let by = format!("@{}", account.handle.as_deref().unwrap_or_default());
-    go_ahead(st, request, "ceiling", &by).await?;
-    Ok(())
-}
-
-/// Every open request of an account that waits on a new ceiling: called when
-/// the person comes back from the wallet with one.
-pub async fn after_ceiling_for_account(st: &AppState, account_id: i64) -> Result<(), AppError> {
-    for request in st.store.open_requests(account_id, st.now())? {
-        after_ceiling(st, &request).await?;
     }
     Ok(())
 }
@@ -471,21 +372,10 @@ async fn page(st: &AppState, session: &Session, request: &Request, error: &str, 
 }
 
 pub async fn request_page(State(st): State<Shared>, cookies: Cookies, Path(id): Path<i64>) -> Response {
-    let (session, mut request) = match owned(&st, &cookies, id) {
+    let (session, request) = match owned(&st, &cookies, id) {
         Ok(found) => found,
         Err(away) => return away,
     };
-    // Back from raising the ceiling: the deal may fit now.
-    if request.state == REQUEST_OPEN && request.raising {
-        if let Err(e) = after_ceiling(&st, &request).await {
-            return e.into_response();
-        }
-        request = match st.store.request(id, st.now()) {
-            Ok(Some(request)) => request,
-            Ok(None) => return AppError::NotFound.into_response(),
-            Err(e) => return AppError::from(e).into_response(),
-        };
-    }
     if let Err(e) = st.store.cancel_waiting_mail(id, st.now()) {
         return AppError::from(e).into_response();
     }
@@ -499,7 +389,7 @@ pub async fn short_link(Path(id): Path<i64>) -> Response {
 
 // --------------------------------------------------------------------------
 // POST /requests/:id/:answer   (form: csrf, and for `raise` the new figures)
-//   decline | once | raise | ceiling
+//   decline | approve | once | raise
 // --------------------------------------------------------------------------
 pub async fn answer(
     State(st): State<Shared>,
@@ -545,16 +435,7 @@ pub async fn answer(
                 }
                 Ok(redirect(&here))
             }
-            // Raising the ceiling always leaves Dulybound: the lead-in, then the wallet.
-            "ceiling" => {
-                st.store.set_request_raising(id, true)?;
-                Ok(redirect(&format!("/settings/allow?next={here}&for={id}")))
-            }
             "once" | "raise" => {
-                if seen.over_ceiling() {
-                    let why = "This deal is over your monthly ceiling. Raise the ceiling first, or decline.".to_string();
-                    return Ok(page(&st, &session, &request, &why, None, StatusCode::CONFLICT).await);
-                }
                 let mut sentence = format!("Allow {}\u{2019}s deal with {} for {}", agent.display, request.counterparty, limits::dollars(request.total));
                 let mut raised = None;
                 if answer == "raise" {
@@ -586,7 +467,7 @@ pub async fn answer(
                         st.store.add_history_at(session.account.id, Some(agent.id), &change.line, &format!("For request {id}."), &by, now)?;
                     }
                 }
-                go_ahead(&st, &request, &answer, &by).await?;
+                go_ahead(&st, &request, &answer, &by)?;
                 Ok(redirect(&here))
             }
             _ => Err(AppError::NotFound),
@@ -602,13 +483,11 @@ pub async fn answer(
 // --------------------------------------------------------------------------
 // POST /api/requests/poll  { presentation, id }
 //   -> { status: open, expires_at, interval }
-//    | { status: allowed, approve: { ok, … } | null, commit: (the same) }
+//    | { status: allowed }
 //    | { status: declined | expired, detail }
 // `presentation`: the agent signed in as itself (`money::agent_call`); only
-// its own requests are found. `approve` is what approving came to, for a
-// request made at approval; `null` for one made before signing (the agent
-// goes on to sign and ask for approval). `commit` repeats it, for agents
-// written for escrow.
+// its own requests are found. Once allowed, the agent asks `check` again and
+// goes on to sign.
 // --------------------------------------------------------------------------
 pub async fn api_poll(State(st): State<Shared>, headers: HeaderMap, body: String) -> Response {
     if let Err(e) = crate::connect::limited(&st, &headers, "request-poll", POLLS_PER_MINUTE) {
@@ -624,19 +503,12 @@ pub async fn api_poll(State(st): State<Shared>, headers: HeaderMap, body: String
     let unknown = || money::Refusal::new(StatusCode::NOT_FOUND, "unknown_request", "agent", "This agent has no request of that number.").response();
     let answer: Result<Response, AppError> = async {
         let mine = |r: Option<Request>| r.filter(|r| r.agent_id == agent.id);
-        let Some(mut request) = mine(st.store.request(id, st.now())?) else {
+        let Some(request) = mine(st.store.request(id, st.now())?) else {
             return Ok(unknown());
         };
-        if request.state == REQUEST_OPEN && request.raising {
-            after_ceiling(&st, &request).await?;
-            request = match mine(st.store.request(id, st.now())?) {
-                Some(request) => request,
-                None => return Ok(unknown()),
-            };
-        }
         let body = match request.state.as_str() {
             REQUEST_OPEN => json!({ "status": "open", "expires_at": request.expires_at, "interval": POLL_INTERVAL_SECS }),
-            REQUEST_ALLOWED => json!({ "status": "allowed", "approve": request.result, "commit": request.result }),
+            REQUEST_ALLOWED => json!({ "status": "allowed" }),
             state => json!({ "status": state, "detail": "No money moved." }),
         };
         Ok(Json(body).into_response())
@@ -659,7 +531,6 @@ pub fn open_cards(st: &AppState, account_id: i64) -> Result<Vec<Value>, AppError
     for request in st.store.open_requests(account_id, st.now())? {
         let Some(agent) = st.store.agent(request.agent_id)? else { continue };
         let what = match request.kind.as_str() {
-            OVER_CEILING => "over your ceiling",
             OVER_BUDGET => "over its budget",
             OVER_LIMIT => "over its limit",
             _ => "that needs you",
@@ -701,7 +572,8 @@ async fn timeline_of(st: &AppState, request: &Request) -> Result<Value, AppError
     let agent = st.store.agent(request.agent_id)?.ok_or_else(|| AppError::Internal("a request without its agent".into()))?;
     let rec = Record(&*st.indexer);
     let unavailable = |e: crate::indexer::IndexError| AppError::Unavailable(format!("The record could not be read: {e:?}"));
-    let row = match &request.agreement_id {
+    let signed = request.result.as_ref().and_then(|r| r["deal"].as_str()).or(request.agreement_id.as_deref());
+    let row = match signed {
         Some(agreement) => rec.agreement(agreement).await.ok(),
         None => {
             let page = rec.agreements(&agent.identity, None, None, 10, None).await.map_err(unavailable)?;

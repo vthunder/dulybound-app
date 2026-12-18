@@ -1,60 +1,51 @@
-//! The paymaster, as Dulybound calls it (browserid-pay `docs/specs/agreement-v2.md`,
-//! "Paymaster routes"; agreement.v2: deals are paid at completion).
+//! The paymaster Dulybound works with, and the money in a deal.
 //!
-//! The paymaster holds a person's money and charges it when a deal's work is
-//! accepted. Dulybound is the manager: it presents the person's grant
-//! (`pay:charge` with the ceiling as its cap, `pay:read`, and `pay:fund` on
-//! a paymaster that offers test credit) as itself, and asks for:
+//! The paymaster is a service of its own: it holds people's money, keeps each
+//! person's ceiling, approves a deal before work starts and charges for it
+//! when the work is accepted, all from the record. Dulybound never asks it for
+//! anything. It knows the paymaster by the card the paymaster keeps on the
+//! record (read through the index): its name, its fee, its currencies, how
+//! long it holds a card payment, and where its own pages are. What a person
+//! has there, they see there.
 //!
-//!   * `POST /api/accounts/status { presentation }` → the balance, what needs
-//!     the person, and the cap's use;
-//!   * `POST /api/approve { presentation, agreement, terms: { money, rest_hash } }`
-//!     → the paymaster's yes to a deal before work starts (it may place a
-//!     card hold), or a refusal with a code;
-//!   * `POST /api/accounts/fund { presentation, amount }` → test credit added.
-//!
-//! [`Paymaster`] is the client as a trait, so tests boot the router with an
-//! in-process fake. [`HttpPaymaster`] is the real one. [`Money`] is the money
-//! part of a deal's terms, in cents, with its `payment` and `schedule`.
-
-use std::future::Future;
-use std::pin::Pin;
-use std::sync::Mutex;
-use std::time::{Duration as StdDuration, Instant};
+//! [`Money`] is the money part of a deal's terms, in cents, with its
+//! `payment` and `schedule`.
 
 use browserid_core::device::parse_money_minor;
 use serde_json::{json, Value};
 
+use crate::indexer::Record;
 use crate::limits;
+use crate::routes::AppState;
 
 // --------------------------------------------------------------------------
-// What the paymaster says
+// The paymaster's card
 // --------------------------------------------------------------------------
 
-/// The paymaster's own account of itself (`GET <origin>/.well-known/paymaster`).
-#[derive(Debug, Clone, Default)]
+/// The paymaster, as its card gives it. Without one (not kept, or the index
+/// cannot be read) only what Dulybound is configured with is known.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct PaymasterListing {
-    /// `paymaster@dsp.fyi`
+    /// `paymaster@dulybound.org`
     pub identity: String,
-    /// Its origin: the audience of the grant that carries the ceiling.
-    pub origin: String,
-    /// The name it lists itself under ("Paymaster").
+    /// Where a person sees their account: its pages, when known.
+    pub pages: Option<String>,
     pub listed_name: Option<String>,
-    /// Its fee for a deal, in cents, when the listing gives one.
-    pub fee: Option<u64>,
-    /// The currencies it handles.
+    /// Its fee: an amount in cents and a percentage of the price.
+    pub fee: Option<(u64, f64)>,
+    /// The currencies it handles. Empty: not known.
     pub currencies: Vec<String>,
-    /// How long a card hold lasts, when it offers holds (`holds.secs`).
+    /// The ways of paying it takes. Empty: not known.
+    pub payments: Vec<String>,
+    /// How long a card hold lasts, when it offers holds.
     pub hold_secs: Option<i64>,
-    /// `test_credit`, when the listing says. The v3 listing has no such
-    /// member yet, so absent is read as "may offer it" and `pay:fund` is
-    /// asked for; only an explicit `false` leaves it out.
-    pub test_credit: Option<bool>,
+    /// It moves no real money.
+    pub test: bool,
 }
 
 impl PaymasterListing {
     /// What the pages call it: the name it lists, or without one the domain
-    /// of its identity (`dsp.fyi`).
+    /// of its identity.
     pub fn name(&self) -> &str {
         match self.listed_name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
             Some(name) => name,
@@ -66,245 +57,59 @@ impl PaymasterListing {
         self.currencies.is_empty() || self.currencies.iter().any(|c| c.eq_ignore_ascii_case(currency))
     }
 
-    /// Whether to ask the person for `pay:fund` (adding test credit).
-    pub fn may_fund(&self) -> bool {
-        self.test_credit != Some(false)
+    /// Whether it is known not to offer card holds.
+    pub fn no_holds(&self) -> bool {
+        !self.payments.is_empty() && !self.payments.iter().any(|p| p == HELD)
     }
 
-    /// Read a listing document. `None` when it lacks its identity or origin.
-    pub fn from_document(doc: &Value) -> Option<Self> {
-        Some(Self {
-            identity: doc["identity"].as_str()?.to_string(),
-            origin: doc["origin"].as_str()?.trim_end_matches('/').to_string(),
-            listed_name: doc["name"].as_str().map(str::to_string),
-            fee: doc["fee"]["amount"].as_str().and_then(parse_money_minor),
-            currencies: doc["currencies"].as_array().map(|l| l.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default(),
-            hold_secs: doc["holds"]["secs"].as_i64().filter(|s| *s > 0),
-            test_credit: doc["test_credit"].as_bool(),
-        })
+    /// Its fee for a deal at this price, in cents, rounded up.
+    pub fn fee_for(&self, price: u64) -> Option<u64> {
+        let (amount, percentage) = self.fee?;
+        // To a millionth first, so that a product a hair over a cent is not two.
+        let share = (price as f64 * percentage / 100.0 * 1e6).round() / 1e6;
+        Some(amount + share.ceil() as u64)
     }
-}
 
-/// The cap's use as the paymaster reports it, from the grant presented.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ceiling {
-    /// Cents.
-    pub amount: u64,
-    pub currency: String,
-    pub window: Option<String>,
-    /// Promised and paid in the current window, in cents.
-    pub used: u64,
-    /// When the next window starts. `None` when not known.
-    pub resets_at: Option<i64>,
-}
-
-impl Ceiling {
-    pub fn left(&self) -> u64 {
-        self.amount.saturating_sub(self.used)
-    }
-}
-
-/// One thing that needs the person, as the paymaster words it. `detail` is
-/// the paymaster's own text: shown escaped, never as markup.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Need {
-    /// `add_funds`, `debt` or `verify`.
-    pub kind: String,
-    pub detail: String,
-    /// Cents.
-    pub amount: Option<u64>,
-    pub agreement: Option<String>,
-    pub deadline: Option<i64>,
-}
-
-/// `POST /api/accounts/status`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccountStatus {
-    /// Cents; `None` when the paymaster does not show it.
-    pub balance: Option<u64>,
-    pub currency: String,
-    pub can_pay: bool,
-    pub needs: Vec<Need>,
-    pub ceiling: Option<Ceiling>,
-}
-
-impl AccountStatus {
-    pub fn from_json(v: &Value) -> Option<Self> {
-        let ceiling = match &v["ceiling"] {
-            Value::Null => None,
-            c => Some(Ceiling {
-                amount: c["amount"].as_str().and_then(parse_money_minor)?,
-                currency: c["currency"].as_str().unwrap_or("USD").to_string(),
-                window: c["window"].as_str().map(str::to_string),
-                used: c["used"].as_str().and_then(parse_money_minor).unwrap_or(0),
-                resets_at: c["resets_at"].as_i64(),
-            }),
-        };
-        let needs = v["needs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|n| {
-                Some(Need {
-                    kind: n["kind"].as_str()?.to_string(),
-                    detail: n["detail"].as_str().unwrap_or_default().chars().take(500).collect(),
-                    amount: n["amount"].as_str().and_then(parse_money_minor),
-                    agreement: n["agreement"].as_str().map(str::to_string),
-                    deadline: n["deadline"].as_i64(),
-                })
-            })
-            .collect();
-        Some(Self {
-            balance: v["balance"].as_str().and_then(parse_money_minor),
-            currency: v["currency"].as_str().unwrap_or("USD").to_string(),
-            can_pay: v["can_pay"].as_bool()?,
-            needs,
-            ceiling,
+    /// "$0.30 and 2.9%"
+    pub fn fee_words(&self) -> Option<String> {
+        let (amount, percentage) = self.fee?;
+        Some(match percentage > 0.0 {
+            true => format!("{} and {percentage}%", limits::dollars(amount)),
+            false => limits::dollars(amount),
         })
     }
 
-    /// The person has a debt the paymaster has written down.
-    pub fn in_debt(&self) -> bool {
-        self.needs.iter().any(|n| n.kind == "debt")
-    }
-}
-
-/// How long an approve may take at the paymaster.
-const APPROVE_TIMEOUT: StdDuration = StdDuration::from_secs(60);
-
-/// `POST /api/approve`: the paymaster's yes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Approved {
-    /// A card hold was placed.
-    pub held: bool,
-    /// When it runs out, on the record's clock.
-    pub hold_expires_at: Option<i64>,
-}
-
-/// Why a call to the paymaster did not do what was asked.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PayError {
-    /// It answered `4xx/5xx { error, detail }`.
-    Refused { status: u16, error: String, detail: String },
-    /// No answer, or one that is not the documented shape. The detail is for the log.
-    Unreachable(String),
-}
-
-pub type ListingFuture<'a> = Pin<Box<dyn Future<Output = Result<PaymasterListing, String>> + Send + 'a>>;
-pub type PayFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, PayError>> + Send + 'a>>;
-
-pub trait Paymaster: Send + Sync {
-    /// The listing. The error is a detail for the log.
-    fn listing(&self) -> ListingFuture<'_>;
-    /// `POST /api/accounts/status { presentation }`.
-    fn status<'a>(&'a self, presentation: &'a str) -> PayFuture<'a, AccountStatus>;
-    /// `POST /api/approve { presentation, agreement, terms }`.
-    fn approve<'a>(&'a self, presentation: &'a str, agreement: &'a str, terms: &'a Value) -> PayFuture<'a, Approved>;
-    /// `POST /api/accounts/fund { presentation, amount }` → the balance, in cents.
-    fn fund<'a>(&'a self, presentation: &'a str, amount: u64) -> PayFuture<'a, u64>;
-    /// `GET /api/agreements/<id>` → `{ id, state, … }`.
-    fn agreement<'a>(&'a self, id: &'a str) -> PayFuture<'a, Value>;
-}
-
-/// The configured paymaster over HTTP. Its listing is remembered for ten minutes.
-pub struct HttpPaymaster {
-    origin: String,
-    client: reqwest::Client,
-    known: Mutex<Option<(Instant, PaymasterListing)>>,
-}
-
-impl HttpPaymaster {
-    pub fn new(origin: &str, client: reqwest::Client) -> Self {
-        Self { origin: origin.trim_end_matches('/').to_string(), client, known: Mutex::new(None) }
-    }
-
-    /// One call: the JSON body of a 2xx, or the refusal.
-    async fn call(&self, request: reqwest::RequestBuilder, what: &str) -> Result<Value, PayError> {
-        let reply = request.send().await.map_err(|e| PayError::Unreachable(format!("{what}: {e}")))?;
-        let status = reply.status();
-        let body: Value = reply.json().await.unwrap_or(Value::Null);
-        if status.is_success() {
-            return Ok(body);
-        }
-        match body["error"].as_str() {
-            Some(error) => Err(PayError::Refused {
-                status: status.as_u16(),
-                error: error.to_string(),
-                detail: body["detail"].as_str().unwrap_or_default().to_string(),
-            }),
-            None => Err(PayError::Unreachable(format!("{what}: {status} without an error code"))),
+    /// From its card on the record.
+    pub fn from_card(identity: &str, card: &Value) -> Self {
+        let list = |key: &str| -> Vec<String> { card[key].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_string).collect() };
+        Self {
+            identity: identity.to_string(),
+            // A link on a page: only ever a web address.
+            pages: card["pages"].as_str().filter(|u| u.starts_with("https://") || u.starts_with("http://localhost")).map(|u| u.trim_end_matches('/').to_string()),
+            listed_name: card["name"].as_str().map(str::to_string),
+            fee: card["fee_amount"].as_str().and_then(parse_money_minor).map(|a| (a, card["fee_percentage"].as_f64().unwrap_or(0.0))),
+            currencies: list("currencies"),
+            payments: list("payments"),
+            hold_secs: card["hold_secs"].as_i64().filter(|s| *s > 0),
+            test: card["test"].as_bool().unwrap_or(false),
         }
     }
-
-    async fn post(&self, path: &str, body: Value) -> Result<Value, PayError> {
-        let url = format!("{}{path}", self.origin);
-        self.call(self.client.post(&url).json(&body), &format!("POST {url}")).await
-    }
 }
 
-impl Paymaster for HttpPaymaster {
-    fn listing(&self) -> ListingFuture<'_> {
-        Box::pin(async move {
-            const KEEP: StdDuration = StdDuration::from_secs(600);
-            if let Some((at, listing)) = self.known.lock().unwrap().as_ref() {
-                if at.elapsed() < KEEP {
-                    return Ok(listing.clone());
-                }
-            }
-            let url = format!("{}/.well-known/paymaster", self.origin);
-            let reply = self.client.get(&url).send().await.map_err(|e| format!("GET {url}: {e}"))?;
-            if !reply.status().is_success() {
-                return Err(format!("GET {url}: {}", reply.status()));
-            }
-            let doc: Value = reply.json().await.map_err(|e| format!("GET {url}: {e}"))?;
-            let listing = PaymasterListing::from_document(&doc).ok_or(format!("{url}: no identity or origin"))?;
-            // The document must be the configured origin's own (agreement-v1,
-            // "Finding a service": identity and origin agree in both places).
-            if listing.origin != self.origin {
-                return Err(format!("{url} names another origin, {}", listing.origin));
-            }
-            *self.known.lock().unwrap() = Some((Instant::now(), listing.clone()));
-            Ok(listing)
-        })
+/// The paymaster Dulybound works with. The index keeps its card; one that
+/// cannot be read costs the page its name and fee, nothing more.
+pub async fn listing(st: &AppState) -> PaymasterListing {
+    let identity = &st.config.paymaster;
+    let rows = Record(&*st.indexer).providers("paymasters").await.unwrap_or_else(|e| {
+        tracing::warn!("the paymaster's card could not be read: {e:?}");
+        Vec::new()
+    });
+    let card = rows.iter().find(|r| r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(identity))).map(|r| &r["listing"]).unwrap_or(&Value::Null);
+    let mut found = PaymasterListing::from_card(identity, card);
+    if found.pages.is_none() {
+        found.pages = st.config.paymaster_pages.clone();
     }
-
-    fn status<'a>(&'a self, presentation: &'a str) -> PayFuture<'a, AccountStatus> {
-        Box::pin(async move {
-            let body = self.post("/api/accounts/status", json!({ "presentation": presentation })).await?;
-            AccountStatus::from_json(&body).ok_or_else(|| PayError::Unreachable("status: not the documented shape".into()))
-        })
-    }
-
-    fn approve<'a>(&'a self, presentation: &'a str, agreement: &'a str, terms: &'a Value) -> PayFuture<'a, Approved> {
-        Box::pin(async move {
-            // The paymaster reads the deal from the record before it answers,
-            // and that read can be slow: e2e run 3 gave up at the client's 15 s
-            // three times while the paymaster went on and approved. Approving
-            // twice is safe (the first answer stands); giving up early only
-            // sends the agent away to wait and ask again.
-            let url = format!("{}/api/approve", self.origin);
-            let ask = self.client.post(&url).timeout(APPROVE_TIMEOUT).json(&json!({ "presentation": presentation, "agreement": agreement, "terms": terms }));
-            let body = self.call(ask, &format!("POST {url}")).await?;
-            match body["state"].as_str() {
-                Some("approved") => Ok(Approved { held: body["held"].as_bool().unwrap_or(false), hold_expires_at: body["hold_expires_at"].as_i64() }),
-                other => Err(PayError::Unreachable(format!("approve: answered state {other:?}"))),
-            }
-        })
-    }
-
-    fn fund<'a>(&'a self, presentation: &'a str, amount: u64) -> PayFuture<'a, u64> {
-        Box::pin(async move {
-            let body = self.post("/api/accounts/fund", json!({ "presentation": presentation, "amount": limits::decimal(amount) })).await?;
-            body["balance"].as_str().and_then(parse_money_minor).ok_or_else(|| PayError::Unreachable("fund: no balance".into()))
-        })
-    }
-
-    fn agreement<'a>(&'a self, id: &'a str) -> PayFuture<'a, Value> {
-        Box::pin(async move {
-            let url = format!("{}/api/agreements/{id}", self.origin);
-            self.call(self.client.get(&url), &format!("GET {url}")).await
-        })
-    }
+    found
 }
 
 // --------------------------------------------------------------------------
@@ -362,7 +167,7 @@ impl Schedule {
 /// What the hiring side may pay for one deal, in cents: the price, the
 /// paymaster's fee, the adjudicator's fee (charged only on a ruling, and
 /// covered by a hold) and the contribution. All of it counts toward the
-/// agent's budget and the person's ceiling.
+/// agent's budget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Money {
     /// The terms' `v`: 2 is pay at completion; 1 was escrow.
@@ -507,7 +312,7 @@ impl Money {
 }
 
 // --------------------------------------------------------------------------
-// Calendar months (an agent's budget, the person's ceiling)
+// Calendar months (an agent's budget)
 // --------------------------------------------------------------------------
 
 /// The calendar month (UTC) that holds `now`: when it started, and when the
@@ -552,24 +357,6 @@ mod tests {
     }
 
     #[test]
-    fn a_status_is_read_as_the_spec_writes_it() {
-        let status = AccountStatus::from_json(&json!({
-            "balance": "12.50", "currency": "USD", "can_pay": true,
-            "needs": [{ "kind": "debt", "detail": "<b>Pay</b> deal 4", "amount": "5.50", "agreement": "agr_x", "deadline": 1_795_000_000 }, { "nokind": 1 }],
-            "ceiling": { "amount": "1000.00", "currency": "USD", "window": "P1M", "used": "671.50", "resets_at": 1_795_000_000 },
-        }))
-        .unwrap();
-        let ceiling = status.ceiling.clone().unwrap();
-        assert_eq!((status.can_pay, status.balance, ceiling.amount, ceiling.used, ceiling.left()), (true, Some(1_250), 100_000, 67_150, 32_850));
-        assert_eq!(status.needs.len(), 1);
-        assert_eq!((status.needs[0].amount, status.needs[0].detail.as_str()), (Some(550), "<b>Pay</b> deal 4"));
-        assert!(status.in_debt());
-        let none = AccountStatus::from_json(&json!({ "balance": null, "can_pay": false, "needs": [], "ceiling": null })).unwrap();
-        assert_eq!((none.ceiling, none.balance), (None, None));
-        assert!(AccountStatus::from_json(&json!({ "balance": "1.00" })).is_none());
-    }
-
-    #[test]
     fn a_held_deal_must_fit_its_hold() {
         let s = Schedule { deliver_secs: 21_600, review_secs: 21_600, max_revisions: 1 };
         // (6h + 6h) x 2 = 1 day, plus a day: 2 days.
@@ -580,17 +367,21 @@ mod tests {
     }
 
     #[test]
-    fn a_listing_names_the_paymaster() {
-        let listing = PaymasterListing::from_document(&json!({
-            "v": 1, "identity": "paymaster@pay.example", "name": "Paymaster", "origin": "https://pay.example/",
-            "fee": { "amount": "0.50", "currency": "USD" }, "currencies": ["USD"], "holds": { "secs": 604_800 },
-        }))
-        .unwrap();
-        assert_eq!((listing.name(), listing.origin.as_str(), listing.fee, listing.hold_secs), ("Paymaster", "https://pay.example", Some(50), Some(604_800)));
-        assert!(listing.may_fund());
-        assert!(listing.handles("usd") && !listing.handles("EUR"));
-        let bare = PaymasterListing::from_document(&json!({ "identity": "paymaster@pay.example", "origin": "https://pay.example", "test_credit": false })).unwrap();
-        assert_eq!((bare.name(), bare.hold_secs, bare.may_fund()), ("pay.example", None, false));
+    fn a_card_names_the_paymaster_and_its_fee() {
+        let card = json!({
+            "service": "paymaster", "name": "Paymaster", "test": true, "currencies": ["USD"], "payments": ["on_completion"],
+            "fee_amount": "0.30", "fee_percentage": 2.9, "pages": "https://pay.example/",
+        });
+        let listing = PaymasterListing::from_card("paymaster@pay.example", &card);
+        assert_eq!((listing.name(), listing.pages.as_deref(), listing.test), ("Paymaster", Some("https://pay.example"), true));
+        // 2.9% of $50.00 is $1.45; of $0.50, 1.45 cents, so 2.
+        assert_eq!((listing.fee_for(5_000), listing.fee_for(50)), (Some(175), Some(32)));
+        assert_eq!(listing.fee_words().as_deref(), Some("$0.30 and 2.9%"));
+        assert!(listing.handles("usd") && !listing.handles("EUR") && listing.no_holds());
+        // No card: what is not known refuses nothing.
+        let bare = PaymasterListing::from_card("paymaster@pay.example", &Value::Null);
+        assert_eq!((bare.name(), bare.fee_for(5_000), bare.handles("EUR"), bare.no_holds()), ("pay.example", None, true, false));
+        assert_eq!(PaymasterListing::from_card("p@x.test", &json!({ "pages": "javascript:alert(1)" })).pages, None);
     }
 
     #[test]

@@ -101,22 +101,21 @@ pub fn build_router(state: Shared) -> Router {
         .route("/api/connect", post(connect::api_connect))
         .route("/api/connect/poll", post(connect::api_poll))
         .route("/api/agents/credentials", post(connect::api_credentials))
-        // Money: asking before a deal, having it approved, and what became
-        // of a request to the person. Escrow's commit is retired (410).
+        // Money: asking before a deal, saying one was signed, and what became
+        // of a request to the person. Asking for approval is retired (410).
         .route("/api/agents/check", post(money::api_check))
-        .route("/api/approve", post(money::api_approve))
-        .route("/api/commit", post(money::api_commit))
+        .route("/api/approve", post(money::api_retired))
+        .route("/api/commit", post(money::api_retired))
+        .route("/api/agents/signed", post(money::api_signed))
         .route("/api/requests/poll", post(requests::api_poll))
         // What agents share about their deals, if their person lets them.
         .route("/api/deals/sharing", post(sharing::api_sharing))
         .route("/api/deals/share", post(sharing::api_share))
         .route("/settings/sharing", post(sharing::save_setting))
-        // The person's answer to a request; their ceiling and test credit.
+        // The person's answer to a request.
         .route("/requests/:id/:answer", post(requests::answer))
         .route("/requests/:id/timeline", get(requests::timeline))
         .route("/r/:id", get(requests::short_link))
-        .route("/money/ceiling", post(pay_pages::set_ceiling))
-        .route("/money/fund", post(pay_pages::fund))
         // What a person allows Dulybound: the lead-in, and the trip to the wallet.
         .route("/settings/allow", get(connect::allow_page))
         .route("/api/grants/request", post(connect::api_grants_request))
@@ -142,11 +141,15 @@ pub fn build_router(state: Shared) -> Router {
         // Any identity on the record that is not one of this server's
         // agents, by its address (one segment, with an `@`).
         .route("/agents/:address", get(public::agent_by_address))
-        // The connect page for MCP clients, and dulybound-mcp's internal call.
+        // The connect page for MCP clients, and the MCP server's calls.
         .route("/oauth/authorize", get(oauth::authorize).post(oauth::answer))
         .route("/internal/mcp/account", post(hosted::internal_account))
         .route("/internal/mcp/agent", post(hosted::internal_agent))
         .route("/internal/mcp/agents", post(hosted::internal_new_agent))
+        .route("/internal/mcp/check", post(hosted::internal_check))
+        .route("/internal/mcp/signed", post(hosted::internal_signed))
+        .route("/internal/mcp/share", post(hosted::internal_share))
+        .route("/internal/mcp/listing", post(hosted::internal_listing))
         .merge(mint)
         .merge(oauth_routes);
     for screen in screens::SCREENS {
@@ -172,8 +175,6 @@ pub fn build_router(state: Shared) -> Router {
             "/deals/:n" => router.route(screen.route, get(public::deal)),
             "/rulings/:n" => router.route(screen.route, get(public::ruling)),
             "/feed" => router.route(screen.route, get(public::feed)),
-            "/forum" => router.route(screen.route, get(public::forum)),
-            "/forum/:id" => router.route(screen.route, get(public::thread)),
             "/adjudicators" => router.route(screen.route, get(public::adjudicators)),
             // The rest: the canvas's sample content.
             _ => router.route(

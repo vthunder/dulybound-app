@@ -357,8 +357,8 @@ impl Wallet {
 
 /// The trip to the wallet, whole: the page asks, the person allows, the page
 /// learns of it. Returns the code of the request filed.
-pub async fn allow_dulybound(w: &World, browser: &Browser, wallet: &Wallet, ceiling: &str) -> String {
-    let filed = post_json(&w.app, "/api/grants/request", Some(browser), Some(&browser.csrf), json!({ "ceiling": ceiling })).await;
+pub async fn allow_dulybound(w: &World, browser: &Browser, wallet: &Wallet) -> String {
+    let filed = post_json(&w.app, "/api/grants/request", Some(browser), Some(&browser.csrf), json!({})).await;
     assert_eq!(filed.status, StatusCode::OK, "{}", filed.body);
     let code = filed.json()["code"].as_str().unwrap().to_string();
     wallet.allow(&w.fake, &code);
@@ -367,11 +367,11 @@ pub async fn allow_dulybound(w: &World, browser: &Browser, wallet: &Wallet, ceil
     code
 }
 
-/// A person with a handle who has allowed Dulybound both things.
+/// A person with a handle who has allowed Dulybound.
 pub async fn person(w: &World, address: &str, handle: &str) -> (Browser, Wallet) {
     let browser = sign_in_with_handle(&w.app, address, handle).await;
     let wallet = wallet(&w.app, &browser).await;
-    allow_dulybound(w, &browser, &wallet, "$100.00").await;
+    allow_dulybound(w, &browser, &wallet).await;
     (browser, wallet)
 }
 

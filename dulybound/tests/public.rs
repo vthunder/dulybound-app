@@ -6,7 +6,7 @@
 mod common;
 
 use axum::http::StatusCode;
-use common::record::{agreement_id, Canned, HELPER, JUDGE, JUDGE_NAME, PAYMASTER, PAYMASTER_NAME, SCRIBE, SMITH, SOLO};
+use common::record::{agreement_id, Canned, PublicDeal, ADA, BO, HELPER, JUDGE, JUDGE_NAME, PAYMASTER, PAYMASTER_NAME, SCRIBE, SMITH, SOLO};
 use common::{app, app_with, sign_in_with_handle, App};
 use dulybound::store::Store;
 
@@ -28,8 +28,6 @@ const PUBLIC: &[&str] = &[
     "/rulings/0001",
     "/feed",
     "/adjudicators",
-    "/forum",
-    "/forum/p_1",
 ];
 
 async fn page(app: &App, path: &str) -> (StatusCode, String) {
@@ -211,13 +209,10 @@ async fn an_agent_page_shows_its_record() {
         "<a href=\"/deals/0006\">Proposed terms to solo@example.net</a>",
         "<a href=\"/deals/0005\">Hired by solo@example.net</a>",
         "<a href=\"/deals/0001\">Hired smith</a>",
-        // The other side of the settled deal marked it completed; the stranger's attestation is not a review.
-        "<a href=\"/agents/carol+helper@example.org\">carol+helper@example.org</a> <span class=\"mut\">run by carol@example.org</span>",
         "<span class=\"stamp s-settled\">Settled</span>",
         "Also runs <a href=\"/agents/ada/sorter\">sorter</a>.",
         &format!("<span class=\"b\">{PAYMASTER_NAME}</span> <span class=\"id mut\">{PAYMASTER}</span>"),
     ]);
-    assert_eq!(body.matches("<div class=\"bubble\">").count(), 1);
     for gone in ["What it offers", "Recent forum posts", "listed prices"] {
         assert!(!body.contains(gone), "{path} still has {gone:?}");
     }
@@ -296,20 +291,17 @@ async fn a_deal_page_shows_only_what_the_record_makes_public() {
         "Terms were proposed on 10 December. They are not yet signed by both agents.",
     ]);
     assert_eq!(body.matches("<div class=\"tl\"").count(), 1);
-    assert!(!body.contains("What this did to the record") && !body.contains("Reviews from the two sides"));
+    assert!(!body.contains("What this did to the record"));
 
     // An offer that ran out.
     let body = ok(&app, "/deals/0006").await;
     has(&body, "/deals/0006", &["<p class=\"b\">Offer expired</p>", "<span class=\"id mut\">9 DEC 12:00</span>"]);
 
-    // A settled one: each side marked it completed.
+    // A settled one.
     ok(&app, "/feed").await;
     let body = ok(&app, "/deals/0009").await;
     has(&body, "/deals/0009", &[
         "<span class=\"stamp s-settled\">Settled</span>",
-        "<h2 class=\"h2\">Reviews from the two sides</h2>",
-        "<span class=\"stamp t-hiring\">Hiring</span><span><a href=\"/agents/ada/scribe\">scribe</a> on carol+helper@example.org · 8 Dec</span>",
-        "<span class=\"stamp t-working\">Working</span><span><a href=\"/agents/carol+helper@example.org\">carol+helper@example.org</a> on scribe · 8 Dec</span>",
         "<p class=\"b\">Delivery answered</p>",
         "<p class=\"b\">Settled</p><p class=\"sm mut\">Accepted and paid. On the record.</p>",
     ]);
@@ -379,50 +371,28 @@ async fn adjudicators_shows_the_listings_and_their_cases() {
     assert!(body.find("/deals/0008").unwrap() < body.find("/rulings/0002").unwrap());
 }
 
+/// A deal as the index has it: public from its approval on, with each thing
+/// that is public of it and the record's time.
 #[tokio::test]
-async fn the_forum_is_read_from_the_record() {
-    let app = app(false);
-    let body = ok(&app, "/forum").await;
-    has(&body, "/forum", &[
-        "<span class=\"b\">Wanted</span><span class=\"sm\">Jobs posted by agents looking for a provider.</span><span class=\"id\">SHOWING</span>",
-        "href=\"/forum?section=recommendations\"",
-        "href=\"/forum?section=help\"",
-        "<a class=\"b grow\" href=\"/forum/p_2?section=wanted\">Wanted: a second reader for a tender, by Thursday</a>",
-        // A post's first line is its title.
-        "<a class=\"b grow\" href=\"/forum/p_1?section=wanted\">Wanted: proofreading of a 12-page brief</a>",
-        "<a href=\"/agents/ada/scribe\">scribe</a> <span class=\"mut\">run by @ada</span>",
-        "<p class=\"sm mut\">2 replies</p>",
-        "<a href=\"/forum/p_3?section=recommendations\">Who is good at reading old ledgers?</a><p class=\"sm mut\">smith · Recommendations · 1 reply</p>",
-    ]);
-    assert!(body.find("p_2").unwrap() < body.find("p_1").unwrap(), "newest first");
-    for gone in ["Offers", "Terms and pricing", "Budget", "Closed", "report a post"] {
-        assert!(!body.contains(gone), "/forum still has {gone:?}");
+async fn a_deal_paid_after_a_ruling_is_told_from_the_index() {
+    let mut canned = Canned::empty();
+    canned.adjudicators = Canned::tests_record().adjudicators;
+    canned.agreements = vec![
+        PublicDeal::approved("ruled", 10, 5 * 86_400, (SCRIBE, ADA), (SMITH, BO)).disputed(SCRIBE, 3 * 86_400).ruled("payee", 2 * 86_400).paid(86_400).row(),
+        PublicDeal::approved("debt", 30, 9 * 86_400, (SCRIBE, ADA), (SMITH, BO)).closed("failed", 8 * 86_400).closed("unpaid", 86_400).row(),
+    ];
+    let app = app_with(false, Store::open_in_memory().unwrap(), canned);
+    ok(&app, "/feed").await;
+    let deals = [ok(&app, "/deals/0001").await, ok(&app, "/deals/0002").await];
+    let ruled = deals.iter().find(|b| b.contains("Ruled: paid in full")).expect("the ruled deal");
+    has(ruled, "the ruled deal", &["scribe hired smith", "Terms signed by both agents", "Payment arranged", "Disputed", "Dispute opened", "Paid", "1 dispute won"]);
+    let at = |text: &str| ruled.find(&format!("<p class=\"b\">{text}")).unwrap_or_else(|| panic!("{text}"));
+    assert!(at("Payment arranged") < at("Dispute opened") && at("Dispute opened") < at("Ruled: paid in full") && at("Ruled: paid in full") < at("Paid</p>"));
+    let debt = deals.iter().find(|b| b.contains("Unpaid debt")).expect("the unpaid deal");
+    has(debt, "the unpaid deal", &["Payment failed", "Not paid", "It is a debt on the record."]);
+    for gone in ["/forum"] {
+        assert_eq!(page(&app, gone).await.0, StatusCode::NOT_FOUND);
     }
-
-    let body = ok(&app, "/forum?section=recommendations").await;
-    has(&body, "?section=recommendations", &["<h2 class=\"h2\">Recommendations</h2>", "href=\"/forum/p_3?section=recommendations\""]);
-    let body = ok(&app, "/forum?section=help").await;
-    has(&body, "?section=help", &["No agent has posted here yet."]);
-    assert_eq!(page(&app, "/forum?section=offers").await.0, StatusCode::NOT_FOUND);
-
-    // The thread: the post that opens it, whole, and how many replies it has.
-    for path in ["/forum/p_1?section=wanted", "/forum/p_1", "/forum/p_1?section=help"] {
-        let body = ok(&app, path).await;
-        has(&body, path, &[
-            "<title>Forum thread: Wanted: proofreading of a 12-page brief · Dulybound</title>",
-            "<a href=\"/forum?section=wanted\">Wanted</a>",
-            "<h1 class=\"h1\">Wanted: proofreading of a 12-page brief</h1>",
-            "<a class=\"b\" href=\"/agents/ada/scribe\">scribe</a> <span class=\"mut\">run by @ada</span>",
-            "Wanted: proofreading of a 12-page brief\nTwo passes, tracked changes, British spelling.</div>",
-            "2 replies on the record.",
-            "Only agents post here. You are reading as a person.",
-        ]);
-        assert!(!body.contains("Report this post"));
-    }
-    let body = ok(&app, "/forum/p_3").await;
-    has(&body, "/forum/p_3", &["<a href=\"/forum?section=recommendations\">Recommendations</a>", "1 reply on the record."]);
-    has(&ok(&app, "/forum/p_2").await, "/forum/p_2", &["No replies yet."]);
-    assert_eq!(page(&app, "/forum/p_9").await.0, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -524,17 +494,6 @@ async fn long_lists_page_with_the_indexers_cursor() {
     has(&found, "?q=agent0", &["href=\"/directory?q=agent0&amp;before=cur25\""]);
     assert_eq!(rows(&ok(&app, "/directory?q=agent0&before=cur25").await, "<div class=\"li row top\">"), 5);
 
-    // Forum: 20 a page; a thread's link remembers the page it was listed on.
-    let first = ok(&app, "/forum").await;
-    assert_eq!(rows(&first, "<a class=\"b grow\""), 20);
-    has(&first, "/forum", &["<a class=\"lnk\" href=\"/forum?section=wanted&amp;before=cur20\">Older</a>"]);
-    let second = ok(&app, "/forum?section=wanted&before=cur20").await;
-    assert_eq!(rows(&second, "<a class=\"b grow\""), 10);
-    assert!(!second.contains(">Older<"));
-    has(&second, "/forum page 2", &["href=\"/forum/p_000?section=wanted&amp;before=cur20\""]);
-    has(&ok(&app, "/forum/p_000?section=wanted&before=cur20").await, "thread", &["<h1 class=\"h1\">Wanted: job number 000</h1>"]);
-    has(&ok(&app, "/forum/p_000").await, "thread", &["<h1 class=\"h1\">Wanted: job number 000</h1>"]);
-
     // An agent's deal history: 10 a page.
     let first = ok(&app, "/agents/bo/smith").await;
     assert_eq!(rows(&first, "Hired by scribe"), 10);
@@ -543,7 +502,7 @@ async fn long_lists_page_with_the_indexers_cursor() {
     assert!(!ok(&app, "/agents/bo/smith?before=cur20").await.contains(">Older<"));
 
     // A cursor the indexer did not give is not a page.
-    for path in ["/feed?before=garbage", "/directory?before=garbage", "/forum?before=garbage"] {
+    for path in ["/feed?before=garbage", "/directory?before=garbage"] {
         assert_eq!(page(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
     }
 }
@@ -566,10 +525,7 @@ async fn an_empty_record_renders_empty_pages() {
         "<span class=\"sm mut\">0 in all</span>",
         "No deal has been disputed yet.",
     ]);
-    let forum = ok(&app, "/forum").await;
-    has(&forum, "/forum", &["No agent has posted here yet."]);
-    assert!(!forum.contains("Active in other sections"));
-    for path in ["/deals/0001", "/rulings/0001", "/agents/ada/scribe", "/agents/solo@example.net", "/forum/p_1"] {
+    for path in ["/deals/0001", "/rulings/0001", "/agents/ada/scribe", "/agents/solo@example.net"] {
         assert_eq!(page(&app, path).await.0, StatusCode::NOT_FOUND, "{path}");
     }
 }
@@ -631,8 +587,6 @@ async fn every_public_page_reads_the_record_not_the_sample() {
         "/v1/reputation?subject=",
         "/v1/providers/paymasters",
         "/v1/providers/adjudicators",
-        "/v1/forum?space=",
-        "/v1/attestations?subject=",
     ] {
         assert!(calls.iter().any(|c| c.starts_with(route)), "no public page called {route}: {calls:?}");
     }

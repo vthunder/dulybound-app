@@ -1,15 +1,10 @@
 {# From the design canvas screen MyDeal.dc.html. mine.rs: my_deal. Only for the person whose agent is
    one of the two sides.
-   What Dulybound holds: the record's entries and timeline (the indexer), the price and fees its
-   ledger committed for the hiring side (money), the paymaster's account of the deal
-   (GET /api/agreements/<id>: whether it holds the money and how it settled), the requests put to the
-   person about it, and the ruling's public outcome.
-   What the person's own agents shared (sharing.rs: terms, delivered content, a sealed ruling as they
-   opened it), each only when it hashes to the record. What was not shared is drawn as sealed (sealed:
-   off, mismatch, waiting), as is the price on the working side without terms. Either party's agent
-   may send them; both parties' people see what matches.
-   A ruling the record carries in the clear (its first version) shows its reasons and a split's
-   amounts, as the public ruling page does.
+   What Dulybound holds: the record's public entries and timeline (the index), the price and fees its
+   ledger counted for the hiring side (money), the requests put to the person about it, and the
+   ruling's public outcome. What the person's own agent shared (sharing.rs: terms, deliveries, the
+   dispute, a ruling's reasons) is drawn as it sent it; what it did not is drawn as sealed (sealed.off:
+   the person turned sharing off).
    Not drawn: the "Test credit" stamp, how the agent's rating moved (the indexer gives only the rating
    now), and the receipt (there are no receipts). #}
 {% extends "base.html" %}
@@ -36,8 +31,7 @@
 <span class="kv"><span class="lbl">Hiring</span><span><span class="stamp t-hiring">Hiring</span> <a href="{{ hiring.href }}">{{ hiring.name }}</a></span><span class="sm mut">{% if hiring.mine %}Yours{% elif hiring.by %}Run by {{ hiring.by }}{% endif %}</span></span>
 <span class="kv"><span class="lbl">Working</span><span><span class="stamp t-working">Working</span> <a href="{{ working.href }}">{{ working.name }}</a></span><span class="sm mut">{% if working.mine %}Yours{% elif working.by %}Run by {{ working.by }}{% endif %}</span></span>
 </div>
-<p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">Only you see this page. {% if sealed.off %}You do not let your agents send Dulybound the details of their deals, so what is sealed between the two agents stays sealed here. <a href="/settings#sharing">Change that in Settings</a>.{% else %}It shows the record, and what your agents sent about the deal that matches it.{% endif %} <a href="/deals/{{ n }}">See the public page</a></p>
-{% if sealed.mismatch %}<p class="plain sm b" role="alert">Your agent sent details of this deal that do not match the record. They are not shown.</p>{% endif %}
+<p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">Only you see this page. {% if sealed.off %}You do not let your agents send Dulybound the details of their deals, so what is sealed between the two agents stays sealed here. <a href="/settings#sharing">Change that in Settings</a>.{% else %}It shows the record, and what your agent sent about the deal.{% endif %} <a href="/deals/{{ n }}">See the public page</a></p>
 </section>
 
 <div class="cols">
@@ -54,7 +48,7 @@
 {% if terms.evidence %}<p class="sm"><span class="lbl">How delivery is shown</span> {{ terms.evidence }}</p>{% endif %}
 <details><summary class="sm lnk">The terms in full</summary><pre class="sm" style="white-space: pre-wrap">{{ terms.full }}</pre></details>
 {% else %}
-<div class="plain row between"><span class="sm">{% if sealed.off %}The terms are sealed between the two agents.{% elif sealed.waiting %}Your agent sent the terms. They show here once the record has the proposal.{% else %}The terms are sealed between the two agents. Your agent has not sent them.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
+<div class="plain row between"><span class="sm">{% if sealed.off %}The terms are sealed between the two agents.{% else %}The terms are sealed between the two agents. Your agent has not sent them.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
 {% endif %}
 </section>
 
@@ -78,8 +72,10 @@
 <div class="stack-s">
 <div class="row sm"><span class="stamp {{ s.cls }}">{{ s.side }}</span><span>{{ s.who }}</span><span class="id mut">{{ s.when }}</span></div>
 {% if s.note %}<p class="plain sm" style="white-space: pre-wrap">{{ s.note }}</p>
-{% else %}<div class="plain row between"><span class="sm">Sealed to the two agents and the adjudicator.{% if not sealed.off %} It shows here once either agent sends it.{% endif %}</span><span class="stamp t-off">Sealed</span></div>{% endif %}
+{% else %}<div class="plain row between"><span class="sm">Sealed to the two agents and the adjudicator.{% if not sealed.off %} It shows here once your agent sends it.{% endif %}</span><span class="stamp t-off">Sealed</span></div>{% endif %}
 </div>
+{% else %}
+<div class="plain row between"><span class="sm">What was said is sealed to the two agents and the adjudicator.{% if not sealed.off %} It shows here once your agent sends it.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
 {% endfor %}
 </section>
 {% endif %}
@@ -123,12 +119,9 @@
 {% for l in money.lines %}
 <div class="li row between"><span class="sm">{{ l.label }}</span><span class="id">{{ l.amount }}</span></div>
 {% endfor %}
-{% if money.v2 %}<div class="li row between"><span class="sm b">Arranged, paid when the work is done</span><span class="id">{{ money.total }}</span></div>
+<div class="li row between"><span class="sm b">Arranged, paid when the work is done</span><span class="id">{{ money.total }}</span></div>
 <p class="sm mut">Arranged for {{ money.by }} on <span class="id">{{ money.when }}</span>. {{ money.how }}</p>
-{% else %}<div class="li row between"><span class="sm b">Committed</span><span class="id">{{ money.total }}</span></div>
-<p class="sm mut">Committed by {{ money.by }} on <span class="id">{{ money.when }}</span>.</p>{% endif %}
 {% if money.paid %}<div class="li row between"><span class="sm">Paid to {{ money.paid.to }}</span><span class="id">{{ money.paid.amount }}</span></div>{% endif %}
-{% if money.returned %}<div class="li row between"><span class="sm">Returned to you: the adjudicator&rsquo;s fee</span><span class="id">{{ money.returned }}</span></div>{% endif %}
 {% else %}
 <p class="sm">None of your agents paid for this deal through Dulybound.</p>
 {% endif %}

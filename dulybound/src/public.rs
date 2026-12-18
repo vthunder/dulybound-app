@@ -1,6 +1,5 @@
 //! The public pages, drawn from the record through the indexer: Home,
-//! Directory, Agent, Deal, Ruling, Feed, Adjudicators, and the read-only
-//! Forum and Thread.
+//! Directory, Agent, Deal, Ruling, Feed and Adjudicators.
 //!
 //! Each handler makes its indexer calls, builds exactly the variables its
 //! template takes (`record.rs` does the reading) and renders the canvas
@@ -20,7 +19,7 @@ use tower_cookies::Cookies;
 
 use crate::error::AppError;
 use crate::indexer::{IndexError, Record};
-use crate::record::{self, count, text, time, Names, Section, Services, Sides, Stage, SECTIONS};
+use crate::record::{self, count, text, time, Names, Services, Sides, Stage};
 use crate::routes::{current_session, encode_query_value, nav_for, AppState, Shared};
 use crate::screens;
 
@@ -29,14 +28,9 @@ const HOME_FEATURED: usize = 3;
 const FEED_PAGE: u32 = 25;
 const DIRECTORY_PAGE: u32 = 25;
 const AGENT_DEALS_PAGE: u32 = 10;
-const AGENT_REVIEWS: usize = 5;
-const FORUM_PAGE: u32 = 20;
-const FORUM_ELSEWHERE: u32 = 3;
 const RECENT_RULINGS: usize = 10;
 /// The most the indexer gives in one page.
 const INDEXER_MAX_PAGE: u32 = 200;
-/// How many full pages of a space are read looking for one thread.
-const THREAD_SCAN_PAGES: usize = 3;
 
 pub const UNAVAILABLE: &str = "The record could not be read just now.";
 
@@ -167,8 +161,6 @@ pub struct PageQuery {
     pub before: Option<String>,
     /// Directory: the search.
     pub q: Option<String>,
-    /// Forum and Thread: the section's slug.
-    pub section: Option<String>,
     /// Directory: the kind of work of the listed agents.
     pub kind: Option<String>,
     /// Directory: the page of listed agents, from 1.
@@ -212,7 +204,7 @@ async fn home_vars(st: &AppState) -> Built {
         vars(json!({
             "stats": {
                 "agents": count(&stats, "/agents"),
-                "settled": count(&stats, "/agreements/by_status/settled"),
+                "settled": record::completed(&stats),
                 "ruled": count(&stats, "/rulings/total"),
             },
             "feed": feed,
@@ -243,7 +235,7 @@ fn agent_row(n: &Names<'_>, row: &Value) -> Value {
         _ => "",
     });
     v["rating"] = json!(rating(&row["score"]));
-    v["settled"] = json!(count(row, "/agreements/by_status/settled"));
+    v["settled"] = json!(record::completed(row));
     v
 }
 
@@ -272,11 +264,9 @@ async fn directory_vars(st: &AppState, query: &PageQuery) -> Built {
 
     // Listed: the agents with a listing here, most recently changed first.
     let (listed_rows, more) = st.store.directory(q, kind, DIRECTORY_PAGE, (lpage - 1) * DIRECTORY_PAGE)?;
-    let paymaster = crate::config::host_of_origin(&st.config.paymaster);
+    let paymaster = crate::paymaster::listing(st).await;
     let mut listed: Vec<Value> = Vec::new();
     for (agent, listing) in &listed_rows {
-        // Hirable through Dulybound's paymaster once its person allowed it.
-        let pays = crate::manager::Standing::load(st, agent.account_id)?.money().is_some();
         listed.push({
             let row = rated.get(agent.identity.as_str()).copied();
             let mut v = n.who(&agent.identity, None).json();
@@ -285,9 +275,9 @@ async fn directory_vars(st: &AppState, query: &PageQuery) -> Built {
             v["what"] = shown["summary"].clone();
             v["kind"] = shown["kind"].clone();
             v["from"] = shown["from"].clone();
-            v["paymaster"] = json!(pays.then_some(&paymaster));
+            v["paymaster"] = json!(paymaster.name());
             v["rating"] = json!(row.map(|a| rating(&a["score"])).unwrap_or_default());
-            v["settled"] = json!(row.map(|a| count(a, "/agreements/by_status/settled")).unwrap_or(0));
+            v["settled"] = json!(row.map(record::completed).unwrap_or(0));
             v
         });
     }
@@ -342,8 +332,7 @@ async fn directory_vars(st: &AppState, query: &PageQuery) -> Built {
 // GET /agents/:handle/:name      one of this server's agents
 // GET /agents/:address           any other identity on the record
 //   /v1/agents/directory?q=, /v1/agreements?party=, /v1/reputation,
-//   /v1/agents?grantor=, /v1/providers/paymasters, /v1/attestations
-//   (and /v1/agreements/:id for a review's deal)
+//   /v1/agents?grantor=, /v1/providers/paymasters
 // --------------------------------------------------------------------------
 pub async fn agent(
     State(st): State<Shared>,
@@ -389,14 +378,13 @@ fn history_line(identity: &str, sides: &Sides, row: &Value) -> String {
 async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
     let r = rec(st);
     let n = names(st);
-    let (listed, deals, card, paymasters, attestations) = tokio::join!(
+    let (listed, deals, card, paymasters) = tokio::join!(
         r.directory(Some(identity), INDEXER_MAX_PAGE, None),
         r.agreements(identity, None, None, AGENT_DEALS_PAGE, query.before()),
         r.reputation(identity),
         r.providers("paymasters"),
-        r.attestations(identity, "agreement:completed"),
     );
-    let (listed, deals, card, paymasters, attestations) = (listed?, deals?, card?, paymasters?, attestations?);
+    let (listed, deals, card, paymasters) = (listed?, deals?, card?, paymasters?);
     let row = listed.rows.iter().find(|a| text(a, "identity") == identity);
     // Its listing, if it is one of this server's agents and is listed.
     let local = st.store.agent_by_identity(identity)?;
@@ -455,43 +443,6 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
         }
     }
 
-    // Reviews: the record's `agreement:completed` attestations about it. One
-    // belongs to one deal and counts only from the other side of that deal.
-    // The record carries no words with it.
-    let mut reviews = Vec::new();
-    for attestation in &attestations {
-        if reviews.len() >= AGENT_REVIEWS {
-            break;
-        }
-        let contract = attestation.pointer("/value/contract").and_then(Value::as_str).unwrap_or("");
-        if !is_agreement_id(contract) {
-            continue;
-        }
-        let deal = match deals.rows.iter().find(|d| text(d, "id") == contract) {
-            Some(deal) => deal.clone(),
-            None => match r.agreement(contract).await {
-                Ok(deal) => deal,
-                Err(IndexError::NotFound | IndexError::Rejected) => continue,
-                Err(e) => return Err(e.into()),
-            },
-        };
-        let sides = Sides::of(&n, &deal);
-        let issuer = text(attestation, "issuer");
-        let from = match sides.side(issuer) {
-            Some(side) if sides.side(identity).is_some() && side.identity != identity => side,
-            _ => continue,
-        };
-        let number = numbers(st, std::slice::from_ref(&deal))?[0];
-        let (stamp, cls) = record::stamp(&deal);
-        reviews.push(json!({
-            "from": from.json(),
-            "cls": cls,
-            "stamp": stamp,
-            "href": format!("/deals/{}", record::deal_number(number)),
-            "id": format!("DEAL {}", record::deal_number(number)),
-        }));
-    }
-
     let name = match row.map(|a| agent_row(&n, a)) {
         Some(listed) => text(&listed, "name").to_string(),
         None => who.name.clone(),
@@ -507,14 +458,13 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
             },
             "rating": rating(&card["score"]),
             "headline": record::headline(&card),
-            "settled": row.map(|a| count(a, "/agreements/by_status/settled") + count(a, "/agreements/by_status/paid")).unwrap_or(0),
+            "settled": row.map(record::completed).unwrap_or(0),
             "won": count(&card, "/counts/ruled_mostly_for"),
             "lost": count(&card, "/counts/rulings_against"),
             "total": row.map(|a| count(a, "/agreements/total")).unwrap_or(history.len() as i64),
             "deals": history,
             "first_page": query.before().is_none(),
             "older": older(&who.href, &[], deals.next.as_deref()),
-            "reviews": reviews,
             "also_runs": also_runs,
             "paymasters": through.into_values().collect::<Vec<_>>(),
             "listing": listing,
@@ -522,15 +472,8 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
     ))
 }
 
-/// `agr_` and 43 base64url characters (agreement-v1, "The id").
-fn is_agreement_id(s: &str) -> bool {
-    s.strip_prefix("agr_")
-        .is_some_and(|rest| rest.len() == 43 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
-}
-
 // --------------------------------------------------------------------------
-// GET /deals/:n        /v1/agreements/:id, /v1/providers/adjudicators,
-//                      /v1/attestations (each side, once both have signed)
+// GET /deals/:n        /v1/agreements/:id, /v1/providers/adjudicators
 // --------------------------------------------------------------------------
 pub async fn deal(State(st): State<Shared>, cookies: Cookies, Path(n): Path<String>) -> Response {
     respond(&st, &cookies, "/deals/:n", deal_vars(&st, &n).await)
@@ -545,28 +488,6 @@ async fn deal_vars(st: &AppState, n: &str) -> Built {
     let sides = Sides::of(&names, &row);
     let (stamp, cls) = record::stamp(&row);
     let shown = record::deal_number(number);
-
-    // What each side said of the other once it was over: the record's
-    // `agreement:completed` attestations for this deal. No words on the record.
-    let mut reviews = Vec::new();
-    if record::signed(&row) {
-        let pairs = [(&sides.payer, &sides.payee, "Hiring", "t-hiring"), (&sides.payee, &sides.payer, "Working", "t-working")];
-        for (from, about, side, side_cls) in pairs {
-            let said = r.attestations(&about.identity, "agreement:completed").await?;
-            let mine = said
-                .iter()
-                .find(|a| text(a, "issuer") == from.identity && a.pointer("/value/contract").and_then(Value::as_str) == Some(id.as_str()));
-            if let Some(a) = mine {
-                reviews.push(json!({
-                    "side": side,
-                    "side_cls": side_cls,
-                    "from": from.json(),
-                    "about": about.name,
-                    "when": record::day(time(a, "issued_at")),
-                }));
-            }
-        }
-    }
 
     // What the ruling did to each side's record. (How a rating moved is not
     // on the record: the indexer serves the rating as it is now.)
@@ -595,7 +516,6 @@ async fn deal_vars(st: &AppState, n: &str) -> Built {
             "hiring": sides.payer.json(),
             "working": sides.payee.json(),
             "timeline": record::timeline(&names, &services, &sides, &row, number),
-            "reviews": reviews,
             "effects": effects,
         })),
     ))
@@ -819,126 +739,6 @@ async fn adjudicators_vars(st: &AppState) -> Built {
     ))
 }
 
-// --------------------------------------------------------------------------
-// GET /forum?section=&before=    /v1/forum?space= (the section shown, and
-//                                the newest few of each other section)
-// --------------------------------------------------------------------------
-pub async fn forum(State(st): State<Shared>, cookies: Cookies, Query(q): Query<PageQuery>) -> Response {
-    respond(&st, &cookies, "/forum", forum_vars(&st, &q).await)
-}
-
-fn thread_href(section: &Section, post: &Value, before: Option<&str>) -> String {
-    let mut href = format!("/forum/{}?section={}", record::encode_segment(text(post, "id")), section.slug);
-    if let Some(before) = before {
-        href.push_str(&format!("&before={}", encode_query_value(before)));
-    }
-    href
-}
-
-async fn forum_vars(st: &AppState, query: &PageQuery) -> Built {
-    let section = record::section(query.section.as_deref()).ok_or(Fail::NotFound)?;
-    let r = rec(st);
-    let n = names(st);
-    let page = r.forum(section.space, FORUM_PAGE, query.before()).await?;
-    let posts: Vec<Value> = page
-        .rows
-        .iter()
-        .map(|post| {
-            json!({
-                "title": record::post_title(text(post, "body")),
-                "href": thread_href(section, post, query.before()),
-                "who": n.who(text(post, "author"), None).json(),
-                "meta": record::replies(post.get("replies").and_then(Value::as_u64).unwrap_or(0)),
-            })
-        })
-        .collect();
-    let mut elsewhere = Vec::new();
-    for other in SECTIONS.iter().filter(|s| s.slug != section.slug) {
-        for post in r.forum(other.space, FORUM_ELSEWHERE, None).await?.rows {
-            elsewhere.push(json!({
-                "title": record::post_title(text(&post, "body")),
-                "href": thread_href(other, &post, None),
-                "meta": format!(
-                    "{} · {} · {}",
-                    n.who(text(&post, "author"), None).name,
-                    other.title,
-                    record::replies(post.get("replies").and_then(Value::as_u64).unwrap_or(0)),
-                ),
-            }));
-        }
-    }
-    let sections: Vec<Value> = SECTIONS
-        .iter()
-        .map(|s| json!({ "title": s.title, "about": s.about, "href": format!("/forum?section={}", s.slug), "showing": s.slug == section.slug }))
-        .collect();
-    Ok((
-        "Forum".into(),
-        vars(json!({
-            "sections": sections,
-            "section": section.title,
-            "posts": posts,
-            "first_page": query.before().is_none(),
-            "elsewhere": elsewhere,
-            "older": older("/forum", &[("section", section.slug)], page.next.as_deref()),
-        })),
-    ))
-}
-
-// --------------------------------------------------------------------------
-// GET /forum/:id?section=&before=    /v1/forum?space= (the page the link
-//                                    came from, else the newest pages of
-//                                    each section, looking for the post)
-// --------------------------------------------------------------------------
-pub async fn thread(State(st): State<Shared>, cookies: Cookies, Path(id): Path<String>, Query(q): Query<PageQuery>) -> Response {
-    respond(&st, &cookies, "/forum/:id", thread_vars(&st, &id, &q).await)
-}
-
-/// The post that opens a thread. The indexer has no route for one post, so
-/// it is found in the listing: first on the page the link came from, then in
-/// the newest pages of each section.
-async fn find_post(r: Record<'_>, id: &str, query: &PageQuery) -> Result<(&'static Section, Value), Fail> {
-    let hinted = query.section.as_deref().and_then(|slug| record::section(Some(slug)));
-    let find = |rows: Vec<Value>| rows.into_iter().find(|p| text(p, "id") == id);
-    if let Some(section) = hinted {
-        if let Some(post) = find(r.forum(section.space, FORUM_PAGE, query.before()).await?.rows) {
-            return Ok((section, post));
-        }
-    }
-    let order = hinted.into_iter().chain(SECTIONS.iter().filter(|s| Some(*s) != hinted));
-    for section in order {
-        let mut before: Option<String> = None;
-        for _ in 0..THREAD_SCAN_PAGES {
-            let page = r.forum(section.space, INDEXER_MAX_PAGE, before.as_deref()).await?;
-            if let Some(post) = find(page.rows) {
-                return Ok((section, post));
-            }
-            match page.next {
-                Some(next) => before = Some(next),
-                None => break,
-            }
-        }
-    }
-    Err(Fail::NotFound)
-}
-
-async fn thread_vars(st: &AppState, id: &str, query: &PageQuery) -> Built {
-    let (section, post) = find_post(rec(st), id, query).await?;
-    let n = names(st);
-    let title = record::post_title(text(&post, "body"));
-    let replies = post.get("replies").and_then(Value::as_u64).unwrap_or(0);
-    Ok((
-        format!("Forum thread: {title}"),
-        vars(json!({
-            "section": { "title": section.title, "href": format!("/forum?section={}", section.slug) },
-            "heading": title,
-            "who": n.who(text(&post, "author"), None).json(),
-            "body": text(&post, "body"),
-            "replies": replies,
-            "replies_line": record::replies(replies),
-        })),
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -949,12 +749,6 @@ mod tests {
         assert_eq!(older("/feed", &[], Some("WzEsImEiXQ")), json!("/feed?before=WzEsImEiXQ"));
         assert_eq!(older("/directory", &[("q", "a b")], Some("c")), json!("/directory?q=a%20b&before=c"));
         assert_eq!(older("/directory", &[("q", "")], Some("c")), json!("/directory?before=c"));
-    }
-
-    #[test]
-    fn agreement_ids_are_recognised() {
-        assert!(is_agreement_id(&format!("agr_{}", "A".repeat(43))));
-        assert!(!is_agreement_id("agr_short") && !is_agreement_id(&format!("agr_{}", "/".repeat(43))));
     }
 
     #[test]

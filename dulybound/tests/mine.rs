@@ -1,14 +1,12 @@
-//! Stage 5: the person's own views. Overview, My deals, one deal's private
-//! view, Money and Earnings, drawn from the fake record (the indexer), the
-//! app's own tables (agents, the ledger of commitments, requests) and the
-//! fake paymaster (its status and its per-deal view).
+//! The person's own views. Overview, My deals, one deal's private view, Money
+//! and Earnings, drawn from the fake record (the index) and the app's own
+//! tables (agents, the ledger of signed deals, requests, what agents shared).
 //!
 //! The scene: Ada (`@ada`) runs a hiring agent, Scribe, and a selling agent,
-//! Sorter. Scribe hired three times (committed and delivered; settled by
-//! acceptance; in dispute), and Dulybound's ledger has what it committed for
-//! each. Sorter was hired four times (paid on acceptance; paid as ruled;
-//! still running; refunded as ruled) and has an offer it has not signed.
-//! One more deal is between two other people's agents.
+//! Sorter. Scribe hired three times (under way; paid; in dispute), and
+//! Dulybound's ledger has what it signed for each. Sorter was hired four times
+//! (paid; paid as ruled; under way; refunded as ruled). One more deal is
+//! between two other people's agents.
 
 mod common;
 
@@ -66,56 +64,16 @@ fn scene_record() -> Canned {
     let smith = (SMITH, BO);
     let helper = (HELPER, CAROL);
     let agreements: Vec<Value> = vec![
-        Deal::proposed("hire1", 100, 3 * DAY, scribe, smith).accepted(3 * DAY - 60).committed(3 * DAY - 120).evidence("delivery", SMITH, DAY).row(),
-        Deal::proposed("hire2", 110, 6 * DAY, scribe, helper)
-            .accepted(6 * DAY - 60)
-            .committed(6 * DAY - 120)
-            .evidence("delivery", HELPER, 5 * DAY)
-            .evidence("acknowledgement", SCRIBE, 5 * DAY - 600)
-            .settled(5 * DAY - 900, "acknowledged")
-            .row(),
-        Deal::proposed("hire3", 120, 4 * DAY, scribe, smith)
-            .accepted(4 * DAY - 60)
-            .committed(4 * DAY - 120)
-            .evidence("delivery", SMITH, 3 * DAY)
-            .evidence("dispute", SCRIBE, 2 * DAY)
-            .opened(2 * DAY - 600)
-            .row(),
-        Deal::proposed("work1", 130, 5 * DAY, helper, sorter)
-            .accepted(5 * DAY - 60)
-            .committed(5 * DAY - 120)
-            .evidence("delivery", SORTER, 3 * DAY)
-            .evidence("acknowledgement", HELPER, 2 * DAY)
-            .settled(2 * DAY - 300, "acknowledged")
-            .row(),
-        // Ruled for Sorter; the ruling is sealed (no reasons on the record).
-        Deal::proposed("work2", 140, 8 * DAY, smith, sorter)
-            .accepted(8 * DAY - 60)
-            .committed(8 * DAY - 120)
-            .evidence("delivery", SORTER, 7 * DAY)
-            .evidence("dispute", SMITH, 6 * DAY)
-            .opened(6 * DAY - 600)
-            .evidence("response", SORTER, 6 * DAY - 1_200)
-            .ruled(170, 2 * DAY, json!({ "outcome": "payee" }))
-            .settled(DAY, "ruled")
-            .row(),
-        Deal::proposed("work3", 150, 2 * DAY, helper, sorter).accepted(2 * DAY - 60).committed(2 * DAY - 120).row(),
-        Deal::proposed("work4", 160, 9 * DAY, smith, sorter)
-            .accepted(9 * DAY - 60)
-            .committed(9 * DAY - 120)
-            .evidence("dispute", SMITH, 8 * DAY)
-            .opened(8 * DAY - 600)
-            .ruled(175, 4 * DAY, json!({ "outcome": "payer" }))
-            .settled(4 * DAY - 300, "ruled")
-            .row(),
-        // Made to Sorter, not signed by it: not Ada's on the record yet.
-        Deal::proposed("offer", 180, HOUR, helper, sorter).row(),
+        PublicDeal::approved("hire1", 100, 3 * DAY, scribe, smith).row(),
+        PublicDeal::approved("hire2", 110, 6 * DAY, scribe, helper).paid(5 * DAY).row(),
+        PublicDeal::approved("hire3", 120, 4 * DAY, scribe, smith).disputed(SCRIBE, 2 * DAY).row(),
+        PublicDeal::approved("work1", 130, 5 * DAY, helper, sorter).paid(2 * DAY).row(),
+        PublicDeal::approved("work2", 140, 8 * DAY, smith, sorter).disputed(SMITH, 6 * DAY).ruled("payee", 2 * DAY).paid(DAY).row(),
+        PublicDeal::approved("work3", 150, 2 * DAY, helper, sorter).row(),
+        PublicDeal::approved("work4", 160, 9 * DAY, smith, sorter).disputed(SMITH, 8 * DAY).ruled("payer", 4 * DAY).closed("refunded", 4 * DAY - 300).row(),
         // Nobody of Ada's.
-        Deal::proposed("other", 190, DAY, smith, helper).accepted(DAY - 60).row(),
-    ]
-    .into_iter()
-    .map(through_ours)
-    .collect();
+        PublicDeal::approved("other", 190, DAY, smith, helper).row(),
+    ];
     let mut canned = Canned::empty();
     canned.identities = vec![counted(SCRIBE, ADA, &agreements), counted(SORTER, ADA, &agreements)];
     canned.cards = vec![json!({ "subject": SORTER, "grantor": ADA, "score": 77.4,
@@ -152,7 +110,7 @@ fn add_agent(store: &Store, account_id: i64, name: &str, kind: &str) -> i64 {
     store.connect_agent(&code, &agent, "@ada", "").unwrap().expect("the link was open")
 }
 
-/// What Scribe committed for one deal, in cents: (price, paymaster's fee,
+/// What Scribe signed for one deal, in cents: (price, paymaster's fee,
 /// adjudicator's fee, contribution).
 fn commit(store: &Store, account_id: i64, agent_id: i64, tag: &str, money: (u64, u64, u64, u64), ago: i64, request: Option<i64>) {
     let (price, paymaster_fee, adjudicator_fee, contribution) = money;
@@ -170,8 +128,8 @@ fn commit(store: &Store, account_id: i64, agent_id: i64, tag: &str, money: (u64,
             total: price + paymaster_fee + adjudicator_fee + contribution,
             request_id: request,
             at: NOW - ago,
-            version: 1,
-            payment: None,
+            version: 2,
+            payment: Some("on_completion"),
             held: false,
             hold_expires_at: None,
         })
@@ -225,16 +183,6 @@ async fn scene() -> Scene {
     commit(store, account, scribe, "hire1", (12_000, 100, 500, 120), 3 * DAY - 200, Some(request));
     commit(store, account, scribe, "hire2", (40_000, 100, 500, 0), 6 * DAY - 200, None);
     commit(store, account, scribe, "hire3", (15_000, 100, 500, 0), 4 * DAY - 200, None);
-    // What the paymaster says of the deals it was asked about.
-    for (tag, state, outcome) in [
-        ("hire1", "committed", None),
-        ("hire2", "settled", Some("acknowledged")),
-        ("hire3", "disputed", None),
-        ("work2", "settled", Some("ruled")),
-        ("work3", "committed", None),
-    ] {
-        app.paymaster.view(&agreement_id(tag), state, outcome);
-    }
     Scene { app, browser }
 }
 
@@ -257,25 +205,23 @@ async fn the_overview_is_drawn_from_the_record_the_ledger_and_the_requests() {
     assert!(body.contains("Scribe wants a deal over its limit"), "{body}");
     assert!(body.contains("href=\"/requests/1\""));
     assert!(body.contains("Clean a product feed"));
-    let (hire1, hire3) = (s.number("hire1"), s.number("hire3"));
-    assert!(body.contains(&format!("A delivery is waiting on deal {hire1}")), "{body}");
+    let hire3 = s.number("hire3");
     assert!(body.contains(&format!("A dispute is in progress on deal {hire3}")));
-    assert!(body.contains(&format!("href=\"/my/deals/{hire1}\"")));
+    assert!(body.contains(&format!("href=\"/my/deals/{hire3}\"")));
 
     // Recent deals: the latest five of Ada's, with Scribe's price from the ledger.
     assert_eq!(body.matches("<div class=\"li row\">").count(), 5, "{body}");
     assert!(body.contains("$150.00"), "the price Scribe committed to the disputed deal");
-    assert!(!body.contains(&agreement_id("offer")) && !body.contains(&format!("/my/deals/{}\"", s.number("other"))));
+    assert!(!body.contains(&format!("/my/deals/{}\"", s.number("other"))));
 
     // The agents.
     assert!(body.contains("href=\"/agents/ada/scribe\"") && body.contains("href=\"/agents/ada/sorter\""));
-    assert!(body.contains("Used $689.20 of $500.00 this month · 2 deals open"), "{body}");
-    assert!(body.contains("Rating 77 · 3 settled · 1 deal open"), "{body}");
+    assert!(body.contains("Used $684.20 of $500.00 this month · 2 deals open"), "{body}");
+    assert!(body.contains("Rating 77 · 2 settled · 1 deal open"), "{body}");
 
-    // Money: what the ledger committed to escrow deals the paymaster still holds.
-    assert!(body.contains("Held for older deals</span><span class=\"id\">$283.20</span>"), "{body}");
-    // The paymaster's card: Ada has allowed no ceiling here.
-    assert!(body.contains("Dulybound may not pay for your deals through Paymaster"));
+    // Money: what the ledger has not seen paid, and what was paid this month.
+    assert!(body.contains("<span class=\"id\">$283.20</span>") && body.contains("<span class=\"id\">$401.00</span>"), "{body}");
+    assert!(body.contains("Paymaster holds your money."));
 }
 
 #[tokio::test]
@@ -287,21 +233,6 @@ async fn an_account_with_no_agent_gets_the_new_account_overview() {
     assert!(reply.body.contains("A clean record"));
     // No agent, no deals: the record is not asked.
     assert!(!app.indexer.calls().iter().any(|c| c.contains("grantor")), "{:?}", app.indexer.calls());
-}
-
-#[tokio::test]
-async fn the_ceiling_card_is_the_paymasters_account() {
-    let w = common::world::world().await;
-    let (browser, _wallet) = common::world::person(&w, ADDRESS, "ada").await;
-    let account = w.app.state.store.account_by_handle("ada").unwrap().unwrap().id;
-    add_agent(&w.app.state.store, account, "scribe", "hiring");
-    let reply = get(&w.app, "/overview", Some(&browser)).await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    assert!(reply.body.contains("Your money is held by Paymaster."), "{}", reply.body);
-    assert!(reply.body.contains("Promised to open deals, paid when the work is done</span><span class=\"id\">$0.00</span>"), "{}", reply.body);
-    let money = get(&w.app, "/money", Some(&browser)).await;
-    assert!(money.body.contains("aria-label=\"$0.00 used of $100.00\""), "{}", money.body);
-    assert!(money.body.contains("Nothing yet."));
 }
 
 // --------------------------------------------------------------------------
@@ -318,12 +249,9 @@ async fn my_deals_lists_every_deal_the_agents_made() {
     for tag in ["hire1", "hire2", "hire3", "work1", "work2", "work3", "work4"] {
         assert!(body.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), "{tag}");
     }
-    // An offer Sorter has not signed and a deal of other people's are not Ada's.
-    for tag in ["offer", "other"] {
-        assert!(!body.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), "{tag}");
-    }
+    assert!(!body.contains(&format!("href=\"/my/deals/{}\"", s.number("other"))), "a deal of other people's");
     assert!(body.contains(">7 deals</h2>"));
-    for label in ["All 7", "Committed 2", "Opened 1", "Settled 4", "Both sides", "Hiring, by Scribe", "Working, by Sorter"] {
+    for label in ["All 7", "Under way 2", "Disputed 1", "Paid 3", "Refunded 1", "Both sides", "Hiring, by Scribe", "Working, by Sorter"] {
         assert!(body.contains(&format!(">{label}</a>")), "{label}: {body}");
     }
     assert!(!body.contains(">Proposed 0</a>"), "a state with nothing in it has no button");
@@ -334,9 +262,9 @@ async fn my_deals_lists_every_deal_the_agents_made() {
     assert!(!body.contains("Older"));
 
     // By status.
-    let settled = s.get("/my/deals?status=settled").await.body;
-    assert!(settled.contains(">4 deals</h2>") && settled.contains("color: #fffdf6\">Settled 4</a>"));
-    assert!(settled.contains(&s.number("hire2")) && !settled.contains(&format!("/my/deals/{}\"", s.number("hire1"))));
+    let paid = s.get("/my/deals?status=paid").await.body;
+    assert!(paid.contains(">3 deals</h2>") && paid.contains("color: #fffdf6\">Paid 3</a>"));
+    assert!(paid.contains(&s.number("hire2")) && !paid.contains(&format!("/my/deals/{}\"", s.number("hire1"))));
 
     // By agent: Sorter's deals as the working side.
     let sorter = s.get("/my/deals?agent=sorter").await.body;
@@ -345,8 +273,7 @@ async fn my_deals_lists_every_deal_the_agents_made() {
         assert!(sorter.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), "{tag}");
     }
     assert!(!sorter.contains(&format!("href=\"/my/deals/{}\"", s.number("hire1"))));
-    assert!(!sorter.contains(&format!("href=\"/my/deals/{}\"", s.number("offer"))));
-    let both = s.get("/my/deals?status=committed&agent=sorter").await.body;
+    let both = s.get("/my/deals?status=approved&agent=sorter").await.body;
     assert!(both.contains(">1 deal</h2>") && both.contains(&s.number("work3")));
 
     // Nothing the record has no word for.
@@ -390,7 +317,7 @@ async fn the_private_view_shows_what_dulybound_holds() {
     let s = scene().await;
     s.get("/my/deals").await; // the list gives the numbers
 
-    // Scribe hired Helper; delivered, accepted and paid.
+    // Scribe hired Helper; accepted and paid.
     let n = s.number("hire2");
     let reply = s.get(&format!("/my/deals/{n}")).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
@@ -398,19 +325,15 @@ async fn the_private_view_shows_what_dulybound_holds() {
     assert_no_sample("/my/deals/hire2", body);
     assert!(body.contains(&format!("<title>Deal {n}, private view · Dulybound</title>")));
     assert!(body.contains("YOU ARE THE HIRING SIDE") && body.contains("PRIVATE DEAL"));
-    assert!(body.contains("<span class=\"amt\">$400.00</span>"), "the price Scribe committed");
-    assert!(body.contains("Its $1.00 fee was paid by the hiring side."));
-    for line in ["$400.00", "$1.00", "$5.00", "$406.00"] {
-        assert!(body.contains(&format!("<span class=\"id\">{line}</span>")), "{line}");
+    assert!(body.contains("<span class=\"amt\">$400.00</span>"), "the price Scribe signed for");
+    for line in ["$400.00", "$1.00", "$5.00"] {
+        assert!(body.contains(&format!("<span class=\"id\">{line}</span>")), "{line}: {body}");
     }
-    assert!(body.contains("Returned to you: the adjudicator&rsquo;s fee</span><span class=\"id\">$5.00"));
-    assert!(body.contains("It has paid out: the work was accepted."));
-    // The terms and the delivery are the agents'.
+    assert!(body.contains("It charged the buyer and paid the working side."), "{body}");
+    // The terms are the agents' until Scribe shares them.
     assert!(body.contains("The terms are sealed between the two agents. Your agent has not sent them."));
-    assert!(body.contains("Delivered work") && body.contains("carol+helper@example.org delivered."));
-    assert!(body.matches(">Sealed</span>").count() == 2, "terms, delivered work: {body}");
     // The record's timeline, and the public page.
-    assert!(body.contains("Terms signed by both agents") && body.contains("Settled"));
+    assert!(body.contains("Terms signed by both agents") && body.contains(">Paid</p>"), "{body}");
     assert!(body.contains(&format!("href=\"/deals/{n}\"")));
 
     // Scribe's first deal: the request about it, and the job it names.
@@ -418,7 +341,9 @@ async fn the_private_view_shows_what_dulybound_holds() {
     let first = s.get(&format!("/my/deals/{n1}")).await.body;
     assert!(first.contains("<h1 class=\"h1\">Clean a product feed</h1>"));
     assert!(first.contains("href=\"/requests/1\"") && first.contains("Waiting for your answer"));
-    assert!(first.contains("It holds the money for this deal."));
+    assert!(first.contains("It approved this deal. It charges the buyer when the work is accepted."));
+    // Deliveries are not on the public record: the page does not claim to know.
+    assert!(first.contains("is working on it, or scribe is checking the work."), "{first}");
     assert!(first.contains("$1.20"), "the contribution");
 
     // Sorter, ruled for in full: no price here, and the ruling's reasons are sealed.
@@ -429,14 +354,9 @@ async fn the_private_view_shows_what_dulybound_holds() {
     assert!(ruled.contains("It is in the terms, sealed between the two agents."), "the price is held");
     assert!(ruled.contains("The reasons are sealed to the two agents."));
     assert!(ruled.contains("Paid in full.") && ruled.contains(&format!("href=\"/rulings/{n2}\"")));
-    assert!(ruled.contains("Sealed to the two agents and the adjudicator. It shows here once either agent sends it."), "the dispute's statements");
-    assert_eq!(ruled.matches(">Sealed</span>").count(), 6, "price, terms, delivery, two statements, reasons: {ruled}");
+    assert!(ruled.contains("It shows here once your agent sends it."), "what was said in the dispute: {ruled}");
     assert!(ruled.contains("None of your agents paid for this deal through Dulybound."));
-    assert!(ruled.contains("It has paid out as the adjudicator ruled."));
-    assert!(ruled.contains("sorter&rsquo;s record now shows 2 deals settled and 1 dispute won. Its rating is 77.") || ruled.contains("record now shows 2 deals settled and 1 dispute won"), "{ruled}");
-
-    // An offer made to Sorter is its deal too, here.
-    assert_eq!(s.get(&format!("/my/deals/{}", s.number("offer"))).await.status, StatusCode::OK);
+    assert!(ruled.contains("record now shows 2 deals settled and 1 dispute won"), "{ruled}");
 }
 
 #[tokio::test]
@@ -467,28 +387,17 @@ async fn money_adds_up_from_the_ledger() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let body = &reply.body;
     assert_no_sample("/money", body);
-    // Three commitments and one return, newest first.
+    // Each deal Scribe signed for, newest first.
     let (n1, n2, n3) = (s.number("hire1"), s.number("hire2"), s.number("hire3"));
-    let order: Vec<usize> = [
-        format!("Committed to deal {n1}"),
-        format!("Committed to deal {n3}"),
-        format!("Returned from deal {n2}"),
-        format!("Committed to deal {n2}"),
-    ]
-    .iter()
-    .map(|what| body.find(what.as_str()).unwrap_or_else(|| panic!("{what}: {body}")))
-    .collect();
+    let order: Vec<usize> = [&n1, &n3, &n2].iter().map(|n| body.find(&format!("href=\"/my/deals/{n}\"")).unwrap_or_else(|| panic!("{n}: {body}"))).collect();
     assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
-    for amount in ["\u{2212}$127.20", "\u{2212}$406.00", "\u{2212}$156.00", "+$5.00"] {
-        assert!(body.contains(&format!(">{amount}</span>")), "{amount}");
+    // Not paid yet, in brackets; paid, without the adjudicator's fee.
+    for amount in ["($127.20)", "($156.00)", "\u{2212}$401.00"] {
+        assert!(body.contains(&format!(">{amount}</span>")), "{amount}: {body}");
     }
     assert!(body.contains("Includes the paymaster\u{2019}s fee of $1.00 and the adjudicator\u{2019}s fee of $5.00, and a contribution of $1.20."));
-    // The sums: held = the two deals not settled; in all; returned.
-    assert_eq!(12_720 + 15_600, 28_320);
-    assert_eq!(12_720 + 40_600 + 15_600, 68_920);
-    assert!(body.contains(">$283.20</span>"), "{body}");
-    assert!(body.contains("Held for older deals</span><span class=\"id\">$283.20</span>"), "{body}");
-    assert!(body.contains("Returned from older deals</span><span class=\"id\">$5.00</span>"));
+    assert!(body.contains("Promised to open deals</span><span class=\"id\">$283.20</span>"), "{body}");
+    assert!(body.contains("Paid this month</span><span class=\"id\">$401.00</span>"), "{body}");
     for href in [&n1, &n2, &n3] {
         assert!(body.contains(&format!("href=\"/my/deals/{href}\"")));
     }
@@ -507,7 +416,7 @@ async fn earnings_count_what_the_selling_agent_was_paid() {
     // Paid: on acceptance, and as ruled in full. Not the refunded one, not the running one.
     assert!(body.contains("Paid this month</span><span class=\"amt\">2</span><span class=\"sm mut\">deals paid in December"), "{body}");
     assert!(body.contains("Paid to date</span><span class=\"amt\">2</span><span class=\"sm mut\">deals paid since December"));
-    assert!(body.contains("Not yet paid</span><span class=\"amt\">1</span><span class=\"sm mut\">deal in progress, 1 held by Paymaster"), "{body}");
+    assert!(body.contains("Not yet paid</span><span class=\"amt\">1</span><span class=\"sm mut\">deal in progress"), "{body}");
     for tag in ["work1", "work2"] {
         assert!(body.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), "{tag}");
     }
@@ -592,7 +501,7 @@ async fn deals_paid_at_completion_say_where_they_stand() {
         ("v2late", "Paid late: the first payment failed, and the buyer paid later."),
         ("v2failed", "Payment failed. "),
         ("v2failed", " has been asked to pay by "),
-        ("v2unpaid", "did not pay within 7 days."),
+        ("v2unpaid", "did not pay in time."),
         ("v2ended", "Ended: not delivered in time. Nothing was charged."),
     ];
     for (tag, want) in wants {

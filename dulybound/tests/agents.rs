@@ -66,16 +66,13 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     assert_eq!(chosen.status, StatusCode::SEE_OTHER, "{}", chosen.body);
     assert_eq!(chosen.location(), agent.link);
 
-    // 4. The lead-in: two things, with the ceiling, before the wallet.
+    // 4. The lead-in: one thing, before the wallet.
     let lead = get(app, &agent.link, Some(&browser)).await;
     assert_eq!(lead.status, StatusCode::OK);
     for text in [
-        "Two things to allow, once",
+        "One thing to allow, once",
         "Dulybound may manage agents and deals for you.",
-        "when the work is done, never more than",
-        "A budget of <span class=\"id\">$500.00</span> a month",
-        "Less than your agent asked for.",
-        "name=\"ceiling\" type=\"text\" value=\"$100.00\"",
+        "Dulybound cannot move your money",
         "Continue to my identity provider",
         "/include.js",
     ] {
@@ -87,7 +84,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     assert!(app.state.store.agents(1).unwrap().is_empty());
 
     // 5. The trip: ONE request at the broker, for everything.
-    let filed = post_json(app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({ "ceiling": "$250.00" })).await;
+    let filed = post_json(app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({})).await;
     assert_eq!(filed.status, StatusCode::OK, "{}", filed.body);
     let filed = filed.json();
     assert_eq!(filed["identity"], ADA_ID);
@@ -103,15 +100,13 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
         assert_eq!(
             body["grants"],
             json!([
-                { "audience": RECORD_AUDIENCE, "scopes": ["manage:agents", "action:post", "path:/agreements/**", "path:/u/**", "path:/communities/**"] },
+                { "audience": RECORD_AUDIENCE, "scopes": ["manage:agents", "record:write", "record:read"] },
                 { "audience": RELAY_AUDIENCE, "scopes": ["manage:agents", "message"] },
-                // The paymaster does not say whether it gives test credit, so pay:fund is asked too.
-                { "audience": PAYMASTER, "scopes": [{ "scope": "pay:charge", "cap": { "amount": "250.00", "currency": "USD", "window": "P1M" } }, "pay:read", "pay:fund"] },
             ])
         );
     }
     // Asking again while it is open files nothing new.
-    let again = post_json(app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({ "ceiling": "250" })).await;
+    let again = post_json(app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({})).await;
     assert_eq!(again.json()["code"], code.as_str());
     assert_eq!(w.fake.requests.lock().unwrap().len(), 1);
     let poll = |browser: Browser| async move { post_json(app, "/api/grants/poll", Some(&browser), Some(&browser.csrf), json!({})).await };
@@ -121,9 +116,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     assert_eq!(poll(browser.clone()).await.json()["status"], "allowed");
     assert_eq!(poll(browser.clone()).await.json()["status"], "none");
     let grants = app.state.store.grants(1).unwrap();
-    assert_eq!(grants.len(), 3);
-    let money = grants.iter().find(|g| g.audience == PAYMASTER).unwrap();
-    assert_eq!(money.cap, Some(json!({ "amount": "250.00", "currency": "USD", "window": "P1M" })));
+    assert_eq!(grants.len(), 2);
     assert!(grants.iter().all(|g| g.pair.split('~').count() == 2 && g.withdrawn_at.is_none()));
 
     // 6. The request: the code, what it asked for, the limits.
@@ -137,7 +130,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
         "name=\"name\" type=\"text\" value=\"Scout\"",
         "name=\"budget\" type=\"text\" value=\"$500.00\"",
         "Asked for $200.00",
-        "Your ceiling is $250.00 a month across all agents.",
+        "Add funds and set your ceiling there",
         "<span class=\"b\">Paymaster</span>",
         "id=\"allow\" disabled",
     ] {
@@ -193,7 +186,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
 
     // The verifier accepts what the agent presents, at both audiences.
     let scopes = presents(&w, &agent, &handed, ADA_ID, RECORD_AUDIENCE).await;
-    assert_eq!(scopes, bare(&["action:post", "path:/agreements/**", "path:/u/**", "path:/communities/**"]));
+    assert_eq!(scopes, bare(&["record:write", "record:read"]));
     assert_eq!(presents(&w, &agent, &handed, ADA_ID, RELAY_AUDIENCE).await, bare(&["message"]));
 
     // My agents shows it, with its limits and its history.
@@ -214,7 +207,7 @@ async fn declining_at_the_wallet_changes_nothing() {
     let w = world().await;
     let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
     let wallet = wallet(&w.app, &browser).await;
-    let filed = post_json(&w.app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({ "ceiling": "100" })).await;
+    let filed = post_json(&w.app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({})).await;
     wallet.decline(&w.fake, filed.json()["code"].as_str().unwrap());
     let polled = post_json(&w.app, "/api/grants/poll", Some(&browser), Some(&browser.csrf), json!({})).await;
     assert_eq!(polled.json()["status"], "declined");
@@ -225,10 +218,8 @@ async fn declining_at_the_wallet_changes_nothing() {
     assert!(lead.body.contains("data-next=\"/my/agents\""));
     assert!(get(&w.app, "/my/agents", Some(&browser)).await.body.contains("Dulybound cannot manage agents for you yet"));
     // The grants endpoints are the signed-in person's own.
-    assert_eq!(post_json(&w.app, "/api/grants/request", None, None, json!({ "ceiling": "100" })).await.status, StatusCode::UNAUTHORIZED);
-    assert_eq!(post_json(&w.app, "/api/grants/request", Some(&browser), None, json!({ "ceiling": "100" })).await.status, StatusCode::FORBIDDEN);
-    let bad = post_json(&w.app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({ "ceiling": "lots" })).await;
-    assert_eq!(bad.status, StatusCode::BAD_REQUEST);
+    assert_eq!(post_json(&w.app, "/api/grants/request", None, None, json!({})).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(post_json(&w.app, "/api/grants/request", Some(&browser), None, json!({})).await.status, StatusCode::FORBIDDEN);
 }
 
 // The broker signed people's grants in the retired browserid-warrant-v1
@@ -239,7 +230,7 @@ async fn a_grant_in_the_retired_v1_format_is_not_kept_and_one_held_is_asked_for_
     let w = world().await;
     let ada = sign_in_with_handle(&w.app, ADA, "ada").await;
     let wallet = wallet(&w.app, &ada).await;
-    let filed = post_json(&w.app, "/api/grants/request", Some(&ada), Some(&ada.csrf), json!({ "ceiling": "100" })).await;
+    let filed = post_json(&w.app, "/api/grants/request", Some(&ada), Some(&ada.csrf), json!({})).await;
     wallet.allow_v1(&w.fake, filed.json()["code"].as_str().unwrap());
     let polled = post_json(&w.app, "/api/grants/poll", Some(&ada), Some(&ada.csrf), json!({})).await;
     assert_eq!(polled.json()["status"], "failed");
@@ -247,7 +238,7 @@ async fn a_grant_in_the_retired_v1_format_is_not_kept_and_one_held_is_asked_for_
 
     // Held from before the fix: both manager grants in v1.
     for (audience, scopes) in [
-        (RECORD_AUDIENCE, vec!["manage:agents", "action:post", "path:/agreements/**", "path:/u/**", "path:/communities/**"]),
+        (RECORD_AUDIENCE, vec!["manage:agents", "record:write", "record:read"]),
         (RELAY_AUDIENCE, vec!["manage:agents", "message"]),
     ] {
         let pair = wallet.v1_pair(ADA_ID, MANAGER, "svc.dulybound-manager", audience, scopes.into_iter().map(String::from).collect());
@@ -256,7 +247,7 @@ async fn a_grant_in_the_retired_v1_format_is_not_kept_and_one_held_is_asked_for_
     }
     assert!(get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Dulybound cannot manage agents for you yet"));
     // Allowing again, now in v2, replaces them.
-    allow_dulybound(&w, &ada, &wallet, "100").await;
+    allow_dulybound(&w, &ada, &wallet).await;
     assert!(w.app.state.store.grants(1).unwrap().iter().all(|g| g.current_format()));
     assert!(!get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Dulybound cannot manage agents for you yet"));
 }
@@ -268,7 +259,7 @@ async fn grants_the_wallet_did_not_sign_for_this_person_are_not_kept() {
     let ben = sign_in_with_handle(&w.app, BEN, "ben").await;
     // Ben's wallet answers Ada's request: its config cert is for ben@….
     let bens_wallet = wallet(&w.app, &ben).await;
-    let filed = post_json(&w.app, "/api/grants/request", Some(&ada), Some(&ada.csrf), json!({ "ceiling": "100" })).await;
+    let filed = post_json(&w.app, "/api/grants/request", Some(&ada), Some(&ada.csrf), json!({})).await;
     bens_wallet.allow(&w.fake, filed.json()["code"].as_str().unwrap());
     let polled = post_json(&w.app, "/api/grants/poll", Some(&ada), Some(&ada.csrf), json!({})).await;
     assert_eq!(polled.json()["status"], "failed");
@@ -291,7 +282,6 @@ async fn a_returning_person_goes_straight_to_the_request() {
         "An agent is asking to work for others in your name",
         "name=\"max_job\" type=\"text\" value=\"$400.00\"",
         "From buyers rated",
-        "Being paid does not use it.",
         "It can never accept a job beyond this, and you can pause it at any time.",
     ] {
         assert!(request.body.contains(text), "a selling request lacks {text:?}");
@@ -425,7 +415,6 @@ async fn an_agent_is_never_passed_more_than_the_person_allowed() {
     assert_eq!(grants.len(), 2);
     for grant in grants {
         let audience = grant["audience"].as_str().unwrap();
-        assert_ne!(audience, PAYMASTER, "the ceiling is Dulybound's to use, never an agent's");
         let parts: Vec<&str> = grant["bundle"].as_str().unwrap().split('~').collect();
         let record = AgentRecord::parse(parts[0]).unwrap();
         let claims = record.claims();
@@ -708,70 +697,50 @@ async fn settings_shows_what_was_allowed_and_withdraws_it() {
 
     // Nothing allowed yet.
     let none = section(&get(app, "/settings", Some(&browser)).await.body);
-    assert_eq!(none.matches("Not allowed").count(), 2);
+    assert_eq!(none.matches("Not allowed").count(), 1);
     assert!(none.contains("href=\"/settings/allow?next=/settings\""));
 
-    // Both allowed.
+    // Allowed.
     let wallet = wallet(app, &browser).await;
-    allow_dulybound(&w, &browser, &wallet, "100").await;
+    allow_dulybound(&w, &browser, &wallet).await;
     let (agent, handed) = connect(&w, &browser, "Scout").await;
     let identity = handed["identity"].as_str().unwrap();
     let live = section(&get(app, "/settings", Some(&browser)).await.body);
     for text in [
         "Manage agents and deals for you",
-        "Pay for your deals through Paymaster, never more than <span class=\"id\">$100.00</span> a month",
         "SINCE ",
         // Cutting off for good is done at the registry the grants live at.
         &format!("href=\"{}/account\"", w.fake.base),
-        "name=\"which\" value=\"agents\"",
-        "name=\"which\" value=\"money\"",
+        "action=\"/settings/grants/withdraw\"",
     ] {
         assert!(live.contains(text), "the section lacks {text:?}: {live}");
     }
     assert!(!live.contains("Not allowed") && !live.contains("Withdrawn"));
 
-    // Changing the ceiling is the same trip, for the one thing.
-    let lead = get(app, "/settings/allow", Some(&browser)).await;
-    assert!(lead.body.contains("Change your ceiling") && !lead.body.contains("Two things to allow, once"));
-    let code = allow_dulybound(&w, &browser, &wallet, "$40").await;
-    {
-        let requests = w.fake.requests.lock().unwrap();
-        let body = &requests.iter().find(|r| r.0 == code).unwrap().1;
-        assert_eq!(body["grants"].as_array().unwrap().len(), 1);
-        assert_eq!(body["grants"][0]["audience"], PAYMASTER);
-        assert_eq!(body["grants"][0]["scopes"][0]["cap"]["amount"], "40.00");
-    }
-    assert!(section(&get(app, "/settings", Some(&browser)).await.body).contains("<span class=\"id\">$40.00</span>"));
+    // Nothing more to ask: the lead-in goes on, and no request is filed.
+    assert_eq!(get(app, "/settings/allow?next=/money", Some(&browser)).await.location(), "/money");
+    let more = post_json(app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({})).await;
+    assert_eq!(more.status, StatusCode::BAD_REQUEST);
     let whats: Vec<String> = app.state.store.history(1).unwrap().into_iter().filter(|h| h.agent_id.is_none()).map(|h| h.what).collect();
-    assert_eq!(whats, ["Ceiling set to $40.00 a month", "Ceiling set to $100.00 a month", "Allowed Dulybound to manage agents and deals"]);
+    assert_eq!(whats, ["Allowed Dulybound to manage agents and deals"]);
 
-    // Withdrawing money here: agents stay connected and keep their records.
-    let withdraw = |which: &'static str| {
-        let body = format!("csrf={}&which={which}", browser.csrf);
+    let withdraw = || {
+        let body = format!("csrf={}", browser.csrf);
         let browser = browser.clone();
         async move { post_form(app, "/settings/grants/withdraw", Some(&browser), &body).await }
     };
-    assert_eq!(withdraw("money").await.location(), "/settings");
-    let after = section(&get(app, "/settings", Some(&browser)).await.body);
-    assert!(after.contains("Dulybound arranges no more deals where you pay.") && after.contains("Withdraw at my identity provider"));
-    assert_eq!(agent.credentials(app, identity).await.status, StatusCode::OK);
-    // A connect request then says so.
-    let next = ask(app, "Runner", "hiring", hiring_wants()).await;
-    assert!(get(app, &next.link, Some(&browser)).await.body.contains("Dulybound may not pay for your deals yet."));
-
     // Withdrawing agents here: every agent stops at once.
-    assert_eq!(withdraw("agents").await.location(), "/settings");
+    assert_eq!(withdraw().await.location(), "/settings");
     let refused = agent.credentials(app, identity).await;
     assert_eq!((refused.status, refused.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("not_allowed")));
     let after = section(&get(app, "/settings", Some(&browser)).await.body);
     assert!(after.contains("Withdrawn here on") && after.contains("it still stands at your identity provider until you withdraw it there"));
     let mine = get(app, "/my/agents", Some(&browser)).await;
     assert!(mine.body.contains("You withdrew what Dulybound may do for you") && mine.body.contains("Here, in Settings"));
-    assert_eq!(withdraw("everything").await.status, StatusCode::BAD_REQUEST);
 
-    // Allowing again asks for both, and the agent carries on with its limits.
-    let code = allow_dulybound(&w, &browser, &wallet, "100").await;
-    assert_eq!(w.fake.requests.lock().unwrap().iter().find(|r| r.0 == code).unwrap().1["grants"].as_array().unwrap().len(), 3);
+    // Allowing again, and the agent carries on with its limits.
+    let code = allow_dulybound(&w, &browser, &wallet).await;
+    assert_eq!(w.fake.requests.lock().unwrap().iter().find(|r| r.0 == code).unwrap().1["grants"].as_array().unwrap().len(), 2);
     let fresh = agent.credentials(app, identity).await;
     assert_eq!(fresh.status, StatusCode::OK, "{}", fresh.body);
     presents(&w, &agent, &fresh.json(), ADA_ID, RECORD_AUDIENCE).await;
@@ -798,17 +767,15 @@ async fn a_grant_withdrawn_at_the_identity_provider_is_seen_lazily() {
     }
     let settings = get(app, "/settings", Some(&browser)).await;
     assert!(settings.body.contains("Withdrawn at your identity provider, seen on"));
-    // The money grant was not what the registry refused: it still shows.
-    assert!(settings.body.contains("never more than <span class=\"id\">$100.00</span>"));
 
     // A new link leads to the lead-in again, with what happened above it.
     let next = ask(app, "Runner", "hiring", hiring_wants()).await;
     let lead = get(app, &next.link, Some(&browser)).await;
-    assert!(lead.body.contains("You withdrew what Dulybound may do for you") && lead.body.contains("Two things to allow, once"));
+    assert!(lead.body.contains("You withdrew what Dulybound may do for you") && lead.body.contains("One thing to allow, once"));
 
     // The same is seen when the person allows a link: nothing is connected.
     w.fake.grant_withdrawn.store(false, Ordering::SeqCst);
-    allow_dulybound(&w, &browser, &wallet, "100").await;
+    allow_dulybound(&w, &browser, &wallet).await;
     w.fake.grant_withdrawn.store(true, Ordering::SeqCst);
     let reply = allow_link(app, &browser, &next, "Runner", HIRING_LIMITS).await;
     assert_eq!(reply.location(), next.link);
@@ -818,7 +785,7 @@ async fn a_grant_withdrawn_at_the_identity_provider_is_seen_lazily() {
 
     // Allowed again (and standing at the registry): the link still works.
     w.fake.grant_withdrawn.store(false, Ordering::SeqCst);
-    allow_dulybound(&w, &browser, &wallet, "100").await;
+    allow_dulybound(&w, &browser, &wallet).await;
     assert_eq!(allow_link(app, &browser, &next, "Runner", HIRING_LIMITS).await.status, StatusCode::SEE_OTHER);
     assert_eq!(next.poll(app).await.json()["status"], "done");
     assert_eq!(agent.credentials(app, identity).await.status, StatusCode::OK);
@@ -877,7 +844,6 @@ async fn nothing_on_these_pages_uses_the_protocols_words() {
         "/my/agents".to_string(),
         format!("/my/agents?edit={id}"),
         format!("/my/agents?cut={id}"),
-        "/settings/allow".to_string(),
         open.link.clone(),
     ];
     for path in pages {

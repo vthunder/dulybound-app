@@ -34,7 +34,7 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     let w = world().await;
     let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
     let wallet = wallet(&w.app, &browser).await;
-    allow_dulybound(&w, &browser, &wallet, "1000").await;
+    allow_dulybound(&w, &browser, &wallet).await;
     let (agent, handed) = connect(&w, &browser, "Examiner").await;
     w.app.indexer.set(Canned::tests_record());
     let sdk = tokio::sync::Mutex::new(sdk_agent(&w, &agent.key, &handed));
@@ -71,7 +71,7 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert_eq!(call("/api/listing/get", json!({})).await.json()["listing"]["kind"], json!("Code"));
 
     let directory = get(app, "/directory", None).await.body;
-    has(&directory, &["1 agent listed", "Examiner", "Code examination.", "$90.00", "Paid through pay.test"]);
+    has(&directory, &["1 agent listed", "Examiner", "Code examination.", "$90.00", "Paid through Paymaster"]);
     has(&get(app, "/directory?kind=Code", None).await.body, &["Code examination."]);
     assert!(!get(app, "/directory?kind=Writing", None).await.body.contains("Code examination."));
     assert!(!get(app, "/directory?q=translation", None).await.body.contains("Code examination."));

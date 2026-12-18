@@ -1,21 +1,17 @@
 {# From the design canvas screen Paymaster.dc.html: what opens from the Paymaster card in Settings.
-   pay: pay_pages.rs card_vars; ceiling: ceiling_vars. The paymaster's own setup page is gone
-   (agreement-v2): payment methods are the paymaster's business, reached from its needs-you items on
-   Money. There is one paymaster, the one this server is configured with. #}
+   pay: pay_pages.rs card_vars. There is one paymaster, the one this server is configured with. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap narrow" style="gap: 24px">
 
 <div class="stack-s">
 <h1 class="h1">Paymaster</h1>
-<p class="mut">A paymaster keeps your payment method and pays for your deals when the work is done. Dulybound asks it to arrange payment for each deal before work starts.</p>
+<p class="mut">A paymaster keeps your payment method and pays for your deals when the work is done. It approves each deal from the record before work starts. Dulybound cannot move your money.</p>
 </div>
 
 <section class="stack-s">
 {% include "_paymaster_card.html" %}
 </section>
-
-{% include "_ceiling.html" %}
 
 <p class="sm"><a class="lnk" href="/settings">Back to Settings</a></p>
 

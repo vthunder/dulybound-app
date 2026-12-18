@@ -31,15 +31,6 @@ fn when(t: i64) -> String {
     record::day_time(Some(t)).to_uppercase()
 }
 
-/// What the pages call the paymaster: the name from its own document, or,
-/// when that cannot be read, the host it is configured at.
-pub(crate) async fn paymaster_name(st: &AppState) -> String {
-    match st.paymaster.listing().await {
-        Ok(p) => p.name().to_string(),
-        Err(_) => crate::config::host_of_origin(&st.config.paymaster),
-    }
-}
-
 // --------------------------------------------------------------------------
 // GET /my/agents?edit=<id>&cut=<id>
 // --------------------------------------------------------------------------
@@ -118,10 +109,7 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
         vars.insert("agents".into(), json!(cards));
         vars.insert("any_running".into(), json!(agents.iter().any(|a| a.state == AGENT_CONNECTED && !a.paused)));
         vars.insert("apps".into(), json!(st.store.account_apps(session.account.id, st.now())?.join(", ")));
-        vars.insert("ceiling".into(), json!(standing.ceiling().map(limits::dollars)));
-        vars.insert("default_ceiling".into(), json!(limits::dollars(manager::DEFAULT_CEILING_CENTS)));
-        vars.insert("paymaster".into(), json!(paymaster_name(st).await));
-        vars.insert("ceiling_use".into(), crate::pay_pages::ceiling_use_vars(st, account.id).await);
+        vars.insert("pay".into(), crate::pay_pages::card_vars(st).await);
         // Why Dulybound cannot manage agents now, when it cannot.
         let gate = match (standing.manages(), standing.manager_withdrawn()) {
             (true, _) => "",
@@ -385,7 +373,7 @@ fn owner(st: &AppState, session: &Session) -> String {
 // Settings: "What Dulybound may do for you"
 // --------------------------------------------------------------------------
 
-/// One of the two things, as the section shows it. `state`: `none` (never
+/// What was allowed, as the section shows it. `state`: `none` (never
 /// allowed), `live`, `here` (withdrawn in Settings), `registry` (seen
 /// withdrawn at the identity provider), `run_out`.
 fn thing(grant: Option<&Grant>) -> Value {
@@ -408,33 +396,22 @@ fn thing(grant: Option<&Grant>) -> Value {
 /// The section's variables. The identity provider named is the registry the
 /// grants live at (the host of their `status.uri`); before anything was
 /// allowed, the one that confirmed this sign-in.
-pub(crate) async fn allowed_vars(st: &AppState, session: &Session) -> Result<Value, AppError> {
+pub(crate) fn allowed_vars(st: &AppState, session: &Session) -> Result<Value, AppError> {
     let standing = Standing::load(st, session.account.id)?;
-    let registry = [&standing.record, &standing.relay, &standing.paymaster].into_iter().flatten().find_map(manager::registry_of);
+    let registry = [&standing.record, &standing.relay].into_iter().flatten().find_map(manager::registry_of);
     let (idp, idp_href) = match &registry {
         Some(origin) => (crate::config::host_of_origin(origin), manager::account_page(origin)),
         None => (session.issuer.clone(), format!("https://{}", session.issuer)),
     };
-    // The ceiling is shown as it was allowed, even once withdrawn.
-    let ceiling = standing
-        .paymaster
-        .as_ref()
-        .and_then(|g| g.cap.as_ref())
-        .and_then(|c| c["amount"].as_str())
-        .and_then(limits::parse_money)
-        .map(limits::dollars);
     Ok(json!({
         "idp": idp,
         "idp_href": idp_href,
-        "paymaster": paymaster_name(st).await,
         "agents": thing(standing.record.as_ref()),
-        "money": thing(standing.paymaster.as_ref()),
-        "ceiling": ceiling,
     }))
 }
 
 // --------------------------------------------------------------------------
-// POST /settings/grants/withdraw   (form: csrf, which = agents | money)
+// POST /settings/grants/withdraw   (form: csrf)
 // Marks it withdrawn here: Dulybound stops using it at once. The grant
 // itself still stands at the person's identity provider until they withdraw
 // it there; the section says so and links to that page.
@@ -447,18 +424,10 @@ pub async fn withdraw(State(st): State<Shared>, cookies: Cookies, Form(form): Fo
     if let Err(e) = check_csrf(&session, form.get("csrf").map(String::as_str)) {
         return e.into_response();
     }
-    let (audiences, what): (Vec<&str>, &str) = match form.get("which").map(String::as_str) {
-        Some("agents") => (
-            vec![st.config.record_audience.as_str(), st.config.relay_audience.as_str()],
-            "Managing agents and deals withdrawn",
-        ),
-        Some("money") => (vec![st.config.paymaster.as_str()], "Paying for deals withdrawn"),
-        _ => return AppError::BadRequest("which is agents or money".into()).into_response(),
-    };
+    let audiences = [st.config.record_audience.as_str(), st.config.relay_audience.as_str()];
     let done = (|| -> Result<(), AppError> {
-        st.forget_status(session.account.id);
         if st.store.withdraw_grants(session.account.id, &audiences, "here")? > 0 {
-            st.store.add_history(session.account.id, None, what, "Here, in Settings.", &by(&session))?;
+            st.store.add_history(session.account.id, None, "Managing agents and deals withdrawn", "Here, in Settings.", &by(&session))?;
         }
         Ok(())
     })();

@@ -31,12 +31,9 @@ pub struct Config {
     /// The session cookie's name. Staging under dulybound.org sets its own
     /// (production's cookie, set for dulybound.org, reaches it too).
     pub cookie_name: String,
-    /// Base URL of the indexer the public pages read the record through
-    /// (browserid-pay's `crates/indexer`), no trailing slash.
+    /// Base URL of the index the public pages read the record through
+    /// (`dulybound-index`), no trailing slash.
     pub indexer: String,
-    /// The record's node (sbo-daemon), read only for a deal the indexer has
-    /// not caught up with yet: its preconfirmed entries.
-    pub daemon: String,
     /// The manager's identity (`manager@<site domain>`): the grantee of what a
     /// person allows Dulybound to do. Its certs are issued by this server's
     /// identity provider key, so its domain publishes the same `_browserid`
@@ -49,9 +46,11 @@ pub struct Config {
     pub record_audience: String,
     /// The relay, as an audience: where agents message each other.
     pub relay_audience: String,
-    /// The paymaster's origin. Its `/.well-known/paymaster` document names
-    /// it, and its origin is the audience of the grant that carries the ceiling.
+    /// The identity of the paymaster deals here are paid through. Its card on
+    /// the record says the rest.
     pub paymaster: String,
+    /// Where people see their account at it, while its card does not say.
+    pub paymaster_pages: Option<String>,
     /// Resend API key for outgoing mail. Without one, mail is written to the
     /// log and not sent.
     pub resend_key: Option<String>,
@@ -115,9 +114,10 @@ impl Config {
             manager_key_file: std::env::var("DULYBOUND_MANAGER_KEY_FILE")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| home().join(".dulybound").join("manager-key.json")),
-            record_audience: env_or("DULYBOUND_RECORD_AUDIENCE", "sbo+raw://avail:turing:506/"),
-            relay_audience: env_or("DULYBOUND_RELAY_AUDIENCE", "https://relay.dsp.fyi").trim_end_matches('/').to_string(),
-            paymaster: env_or("DULYBOUND_PAYMASTER", "https://pay.dsp.fyi").trim_end_matches('/').to_string(),
+            record_audience: env_or("DULYBOUND_RECORD_AUDIENCE", "https://record.dulybound.org").trim_end_matches('/').to_string(),
+            relay_audience: env_or("DULYBOUND_RELAY_AUDIENCE", "https://relay.dulybound.org").trim_end_matches('/').to_string(),
+            paymaster: env_or("DULYBOUND_PAYMASTER", "paymaster@dulybound.org").trim().to_lowercase(),
+            paymaster_pages: std::env::var("DULYBOUND_PAYMASTER_PAGES").ok().map(|p| p.trim().trim_end_matches('/').to_string()).filter(|p| !p.is_empty()),
             resend_key: std::env::var("DULYBOUND_RESEND_KEY").ok().filter(|k| !k.trim().is_empty()),
             mail_from: env_or("DULYBOUND_MAIL_FROM", format!("Dulybound <requests@{}>", host_of_origin(&origin))),
             origin,
@@ -132,8 +132,7 @@ impl Config {
                 .unwrap_or_else(|_| home().join(".dulybound").join("dulybound.sqlite")),
             cookie_name: env_or("DULYBOUND_COOKIE_NAME", "dulybound_session"),
             cookie_parent: std::env::var("DULYBOUND_COOKIE_DOMAIN").ok().map(|d| d.trim().trim_start_matches('.').to_lowercase()).filter(|d| !d.is_empty()),
-            indexer: env_or("DULYBOUND_INDEXER", "https://index.dsp.fyi").trim_end_matches('/').to_string(),
-            daemon: env_or("DULYBOUND_DAEMON", "https://da.sandmill.org").trim_end_matches('/').to_string(),
+            indexer: env_or("DULYBOUND_INDEXER", "https://index.dulybound.org").trim_end_matches('/').to_string(),
             dev: std::env::var("DULYBOUND_DEV")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
@@ -334,12 +333,12 @@ mod tests {
             cookie_parent: None,
             cookie_name: "dulybound_session".into(),
             indexer: "http://indexer.invalid".into(),
-            daemon: "http://daemon.invalid".into(),
             manager_identity: format!("manager@{}", host_of_origin(origin)),
             manager_key_file: PathBuf::from("/nonexistent"),
-            record_audience: "sbo+raw://record.test/".into(),
+            record_audience: "https://record.test".into(),
             relay_audience: "https://relay.test".into(),
-            paymaster: "https://pay.test".into(),
+            paymaster: "paymaster@pay.test".into(),
+            paymaster_pages: None,
             resend_key: None,
             mail_from: "Dulybound <requests@dulybound.test>".into(),
             dev: false,
