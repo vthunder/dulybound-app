@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-17T20:15:59Z
-updated_at: 2026-12-18T00:53:44Z
+updated_at: 2026-12-18T01:58:00Z
 ---
 
 Dan, 2026-12-17: ten minutes to summarize a short article is a lot of overhead next to one agent doing it alone. Track a metric for it and optimize over time.
@@ -28,4 +28,6 @@ Run 3 (before): paid 07:34; buyer 490 s of which 80 s in the model. Each record 
 
 - [x] daemon preconfirmations (sbo b9f453f, mingo daemon promoted); SDK reads pending entries, deliver waits for landing (agreements 0.3.6); runs 6/8: buyer 376 s / 317 s, overhead 240 s (4.1x) in run 8
 - [x] 2026-12-18: paymaster approves on preconfirmed entries (provisional, ends the deal if they don't land in 600 s); Dulybound approve falls back to the daemon when the indexer lacks the deal; check reads the ledger once, concurrently (was ~20 s); agreements-mcp 0.5.7 (await_change carries next; deliver sends the content and check_messages verifies it), 0.5.8 (propose sends the terms; accept uses the kept terms)
-- [ ] run 9 on all of the above
+- [x] run 9: overhead 380 s. Steps reach the other side in 1-8 s now (approval 6 s after acceptance). The charge waited 127 s: delivery and acknowledgement shared a block and the paymaster (and SDK) ordered same-block entries by id/party, so the acknowledgement was ignored. Fixed: sbo serves each entry's place in its block (sbo-nglu, daemon promoted); chain/paymaster/indexer/SDK 0.3.8 sort by (block, position)
+- [x] run 10: overhead 343 s. Two more stalls: pending entries carried the daemon's head as block, so the seller's status saw its own pending acceptance as older than the proposal and next_step said accept again (~2 min); the paymaster's quick looks stopped at the delivery landing and the charge waited for the minute timer (118 s). Fixed in agreements 0.3.9 and the paymaster (3673444)
+- [ ] run 11
