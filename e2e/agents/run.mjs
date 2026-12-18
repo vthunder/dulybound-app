@@ -240,11 +240,18 @@ for (const who of ["seller", "buyer"]) {
 // ---- the report -------------------------------------------------------------
 let deal = null;
 if (identities.buyer) {
-  try {
-    const r = await fetch(`${INDEX}/v1/agreements?party=${encodeURIComponent(identities.buyer)}&limit=5`);
-    const rows = (await r.json()).results || [];
-    deal = rows.find((x) => x.proposal_time * 1000 >= t0 - 60_000) || null;
-  } catch { /* the index is optional */ }
+  // The index follows the record and can be a block or two behind the agents:
+  // wait (up to three minutes) for a deal that has finished.
+  const until = Date.now() + 180_000;
+  for (;;) {
+    try {
+      const r = await fetch(`${INDEX}/v1/agreements?party=${encodeURIComponent(identities.buyer)}&limit=5`);
+      const rows = (await r.json()).results || [];
+      deal = rows.find((x) => x.proposal_time * 1000 >= t0 - 60_000) || null;
+    } catch { /* the index is optional */ }
+    if (!deal || ["paid", "ended", "settled", "refunded"].includes(deal.state) || Date.now() > until) break;
+    await new Promise((r) => setTimeout(r, 5000));
+  }
 }
 const at = (s) => (s ? since(s * 1000) : "—");
 const lines = [
@@ -316,7 +323,9 @@ function steps() {
   };
   add("propose", "buyer", answered("buyer", "propose"), "seller");
   add("accept", "seller", answered("seller", "accept"), "buyer");
-  add("approve", "buyer", answered("buyer", "approve", (t) => /"state":\s*"approved"/.test(t)), "seller");
+  // Asked for: the call that approved, or else the buyer's first ask (the
+  // approval can come later, once the record holds the deal, without another call).
+  add("approve", "buyer", answered("buyer", "approve", (t) => /"state":\s*"approved"/.test(t)) || tools.find((x) => x.who === "buyer" && x.name === "approve" && x.end), "seller");
   add("deliver", "seller", answered("seller", "deliver"), "buyer");
   const ack = answered("buyer", "accept_delivery");
   const seen = add("acknowledge", "buyer", ack, "seller");
