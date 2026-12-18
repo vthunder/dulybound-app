@@ -11,6 +11,12 @@
 // steps are read from the index at the end.
 //
 //   node e2e/agents/run.mjs [--minutes 45] [--url <article>] [--price 3] [--via claude.ai]
+//   node e2e/agents/run.mjs --local '{"mcp":"http://127.0.0.1:…","state":"http://127.0.0.1:…"}'
+//
+// --local runs against dulybound-services' arena (tests/arena.rs: the record,
+// the relay, the paymaster and the MCP server in one process, no sign-in):
+// the line it prints after "ARENA". What it leaves out is the network and the
+// Dulybound app's own time.
 //
 // Writes e2e/agents/runs/<stamp>/{seller,buyer,solo}.jsonl and report.md,
 // and adds the run's numbers to e2e/agents/metrics.jsonl (kept in git).
@@ -28,7 +34,7 @@
 //
 // The harness stands in for the person through staging's test hooks
 // (dulybound/src/test_hooks.rs): it allows each of its buyer's requests
-// once, as Approve does, and adds test credit at the start (--credit, $).
+// once, as Approve does. The test paymaster gives a new person their credit.
 // Their secret is read from the staging app's config (--app), or from
 // DULYBOUND_TEST_HOOKS_SECRET.
 
@@ -46,16 +52,18 @@ const arg = (name, dflt) => {
 const MINUTES = Number(arg("minutes", 45));
 const URL_ = arg("url", "https://en.wikipedia.org/wiki/Escrow");
 const PRICE = arg("price", "3");
-const INDEX = arg("index", "https://index.dsp.fyi");
+const INDEX = arg("index", "https://index-staging.dulybound.org");
+const LOCAL = arg("local") ? JSON.parse(arg("local")) : null;
 const ORIGIN = arg("origin", "https://staging.dulybound.org");
-const VIA = arg("via", "direct");
+const VIA = LOCAL ? "local" : arg("via", "direct");
 const TOOLS = VIA === "claude.ai" ? "mcp__claude_ai_Dulybound_staging" : "mcp__dulybound";
 // Direct: an access token lasts an hour, longer than any run.
-const direct = VIA === "claude.ai" ? null : await accessToken(ORIGIN);
+// Locally the two agents are two people's, each with a fixed token.
+const direct = VIA === "claude.ai" ? null : LOCAL ? { mcp: LOCAL.mcp } : await accessToken(ORIGIN);
+const tokenOf = (who) => (LOCAL ? { buyer: "ada", seller: "bob" }[who] : direct.token);
 if (direct && MINUTES > 50) throw new Error("A direct run's token lasts an hour: --minutes 50 at most.");
 const APP = arg("app", "dulybound-staging");
-const CREDIT = arg("credit", "10");
-const HOOKS = process.env.DULYBOUND_TEST_HOOKS_SECRET || execFileSync("ssh", [
+const HOOKS = LOCAL ? "none" : process.env.DULYBOUND_TEST_HOOKS_SECRET || execFileSync("ssh", [
   "-i", join(process.env.HOME, ".ssh", "mini-ops"), "-o", "IdentitiesOnly=yes", "dokku@sandmill.org",
   "config:get", APP, "DULYBOUND_TEST_HOOKS_SECRET",
 ], { encoding: "utf8" }).trim();
@@ -66,8 +74,8 @@ const hook = async (path, body = {}) => {
 };
 
 const TAG = Date.now().toString(36).slice(-5);
-const SELLER_NAME = `E2E Seller ${TAG}`;
-const BUYER_NAME = `E2E Buyer ${TAG}`;
+const SELLER_NAME = LOCAL ? "Seller" : `E2E Seller ${TAG}`;
+const BUYER_NAME = LOCAL ? "Buyer" : `E2E Buyer ${TAG}`;
 const here = dirname(fileURLToPath(import.meta.url));
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
 const out = join(here, "runs", stamp);
@@ -119,7 +127,7 @@ function agent(who, prompt, onTool, { alone = false } = {}) {
     // Its own MCP config, and nothing else: no claude.ai connectors, no user or project servers.
     const config = join(mkdtempSync(join(tmpdir(), "dulybound-e2e-config-")), "mcp.json");
     configs.push(dirname(config));
-    writeFileSync(config, JSON.stringify({ mcpServers: { dulybound: { type: "http", url: `${direct.mcp}/mcp`, headers: { authorization: `Bearer ${direct.token}` } } } }), { mode: 0o600 });
+    writeFileSync(config, JSON.stringify({ mcpServers: { dulybound: { type: "http", url: `${direct.mcp}/mcp`, headers: { authorization: `Bearer ${tokenOf(who)}` } } } }), { mode: 0o600 });
     only.push("--mcp-config", config, "--strict-mcp-config");
   }
   const child = spawn("claude", [
@@ -171,23 +179,17 @@ function agent(who, prompt, onTool, { alone = false } = {}) {
 const identities = {};
 const remember = (who) => (name, v) => {
   if (name === "use_agent:result" || name === "new_agent:result") {
-    const m = String(v).match(/<([^>@\s]+@[^>\s]+)>/);
+    const m = String(v).match(/([a-z0-9][a-z0-9+._-]*@[a-z0-9][a-z0-9.:-]*[a-z0-9])/i);
     if (m) identities[who] = m[1];
   }
 };
 
-// The person's part: test credit once, then each of the buyer's requests allowed once.
-let funded = false;
+// The person's part: each of the buyer's requests allowed once.
 const answered = new Set();
 const person = setInterval(async () => {
   const buyer = identities.buyer;
-  if (!buyer) return;
+  if (!buyer || LOCAL) return;
   try {
-    if (!funded) {
-      funded = true;
-      const f = await hook("/test/fund", { agent: buyer, amount: CREDIT });
-      note("person", "fund", f.status === 200 ? `added $${CREDIT} of test credit` : `no test credit: ${f.body.error}`);
-    }
     const open = await hook("/test/requests", { agent: buyer });
     if (open.status !== 200) return note("person", "ERROR", `requests: ${open.status} ${open.body.error}`);
     for (const r of open.body.requests) {
@@ -232,7 +234,7 @@ clearInterval(person);
 for (const d of configs) rmSync(d, { recursive: true, force: true });
 // The run's agents go with it (the report below still reads their deals).
 for (const who of ["seller", "buyer"]) {
-  if (!identities[who]) continue;
+  if (!identities[who] || LOCAL) continue;
   const r = await hook("/test/agents/remove", { agent: identities[who] }).catch((e) => ({ status: 0, body: { error: String(e) } }));
   note("person", r.status === 200 ? "remove" : "ERROR", `${identities[who]}: ${r.status === 200 ? "removed" : r.body.error}`);
 }
@@ -240,20 +242,19 @@ for (const who of ["seller", "buyer"]) {
 // ---- the report -------------------------------------------------------------
 let deal = null;
 if (identities.buyer) {
-  // The index follows the record and can be a block or two behind the agents:
-  // wait (up to three minutes) for a deal that has finished.
-  const until = Date.now() + 180_000;
+  // The index follows the record a moment behind: wait (up to a minute) for
+  // a deal that has finished.
+  const until = Date.now() + 60_000;
   for (;;) {
     try {
-      const r = await fetch(`${INDEX}/v1/agreements?party=${encodeURIComponent(identities.buyer)}&limit=5`);
-      const rows = (await r.json()).results || [];
-      deal = rows.find((x) => x.proposal_time * 1000 >= t0 - 60_000) || null;
+      const r = await fetch(LOCAL ? LOCAL.state : `${INDEX}/v1/deals?who=${encodeURIComponent(identities.buyer)}&limit=5`);
+      deal = ((await r.json()).deals || [])[0] || null;
     } catch { /* the index is optional */ }
     if (!deal || ["paid", "ended", "settled", "refunded"].includes(deal.state) || Date.now() > until) break;
-    await new Promise((r) => setTimeout(r, 5000));
+    await new Promise((r) => setTimeout(r, 2000));
   }
 }
-const at = (s) => (s ? since(s * 1000) : "—");
+const at = (ms) => (ms ? since(ms) : "—");
 const lines = [
   `# E2E run ${stamp}`,
   "",
@@ -262,9 +263,8 @@ const lines = [
 ];
 if (deal) {
   lines.push(`## The deal on the record: ${deal.state}`, "", `${deal.id}`, "", "| step | at (mm:ss from start) |", "|---|---|");
-  for (const [k, label] of [["proposal_time", "proposed"], ["acceptance_time", "accepted"], ["approved_time", "approved"], ["paid_time", "paid"], ["failed_time", "failed"], ["settled_time", "settled"]]) {
-    if (deal[k]) lines.push(`| ${label} | ${at(deal[k])} |`);
-  }
+  const steps = [...(deal.proposed_ms ? [{ kind: "proposed", time_ms: deal.proposed_ms }, { kind: "accepted", time_ms: deal.accepted_ms }] : []), ...(deal.steps || [])];
+  for (const x of steps) lines.push(`| ${x.kind} | ${at(x.time_ms)} |`);
   lines.push("");
 } else {
   lines.push("## No deal on the record from this run", "");
@@ -292,7 +292,7 @@ console.log(`\nreport: ${join(out, "report.md")}`);
 // flight, or the model when none is.
 function kindOf(name) {
   if (name === "await_change") return "waiting";
-  if (name === "approve" || name === "check") return "approval";
+  if (name === "propose") return "approval"; // it waits for the person when they are asked
   if (/^[a-z_]+$/.test(name) && !["Agent"].includes(name)) return "dulybound";
   return "work";
 }
@@ -323,9 +323,11 @@ function steps() {
   };
   add("propose", "buyer", answered("buyer", "propose"), "seller");
   add("accept", "seller", answered("seller", "accept"), "buyer");
-  // Asked for: the call that approved, or else the buyer's first ask (the
-  // approval can come later, once the record holds the deal, without another call).
-  add("approve", "buyer", answered("buyer", "approve", (t) => /"state":\s*"approved"/.test(t)) || tools.find((x) => x.who === "buyer" && x.name === "approve" && x.end), "seller");
+  // Nobody calls for the approval: the paymaster gives it when it hears the
+  // deal was accepted, and the seller wakes to "deliver".
+  const accepted = answered("seller", "accept");
+  const go = accepted && tools.find((x) => x.who === "seller" && x.end > accepted.end && /"action":\s*"deliver"/.test(x.text));
+  if (go) out.push({ step: "approve", by: "paymaster", sent_s: null, noticed_s: rel(go.end), lag_s: null });
   add("deliver", "seller", answered("seller", "deliver"), "buyer");
   const ack = answered("buyer", "accept_delivery");
   const seen = add("acknowledge", "buyer", ack, "seller");
