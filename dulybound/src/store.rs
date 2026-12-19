@@ -375,6 +375,10 @@ pub enum HandleOutcome {
     AlreadyChosen,
 }
 
+/// Whether an address is an agent's, whatever its state, or a service's.
+const TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM agents WHERE identity = ?1
+    UNION ALL SELECT 1 FROM service_addresses WHERE identity = ?1)";
+
 /// Schema, shared by `open()` and the in-memory test constructor. Every
 /// statement is `CREATE … IF NOT EXISTS`, so it runs on every open.
 const SCHEMA: &str = r#"
@@ -452,6 +456,17 @@ const SCHEMA: &str = r#"
         updated_at    INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_agents_account ON agents(account_id);
+    -- A service's own address, `handle+name@<handle domain>`: certified for a
+    -- key the service holds when its owner approves it at the broker. It acts
+    -- as itself, so no limits apply and Dulybound manages nothing for it. Its
+    -- name is never also an agent's. A new approval replaces the key.
+    CREATE TABLE IF NOT EXISTS service_addresses (
+        identity    TEXT PRIMARY KEY,
+        account_id  INTEGER NOT NULL REFERENCES accounts(id),
+        public_key  TEXT NOT NULL,
+        created_at  INTEGER NOT NULL,
+        updated_at  INTEGER NOT NULL
+    );
     -- OAuth (oauth.rs): clients that registered themselves (RFC 7591),
     -- authorization codes, and tokens. Codes and tokens are kept hashed
     -- (sha-256, hex); each names one account and one hosted agent.
@@ -1121,7 +1136,7 @@ impl Store {
             |r| r.get(0),
         )?;
         let taken: bool =
-            tx.query_row("SELECT EXISTS (SELECT 1 FROM agents WHERE identity = ?1)", params![agent.identity], |r| r.get(0))?;
+            tx.query_row(TAKEN, params![agent.identity], |r| r.get(0))?;
         if !open || taken {
             return Ok(None);
         }
@@ -1169,6 +1184,33 @@ impl Store {
             agent_from_row,
         )
         .optional()
+    }
+
+    /// Whether an address was ever given to an agent or a service.
+    pub fn address_taken(&self, identity: &str) -> rusqlite::Result<bool> {
+        self.conn.lock().unwrap().query_row(TAKEN, params![identity.to_lowercase()], |r| r.get(0))
+    }
+
+    /// Give a service's address the key it was approved with. False, and
+    /// nothing written, when the address is an agent's or another account's.
+    pub fn set_service_address(&self, identity: &str, account_id: i64, public_key: &str) -> rusqlite::Result<bool> {
+        let n = self.conn.lock().unwrap().execute(
+            "INSERT INTO service_addresses (identity, account_id, public_key, created_at, updated_at)
+             SELECT ?1, ?2, ?3, ?4, ?4 WHERE NOT EXISTS (SELECT 1 FROM agents WHERE identity = ?1)
+             ON CONFLICT (identity) DO UPDATE SET public_key = excluded.public_key, updated_at = excluded.updated_at
+             WHERE account_id = excluded.account_id",
+            params![identity.to_lowercase(), account_id, public_key, Self::now()],
+        )?;
+        Ok(n == 1)
+    }
+
+    /// The key a service's address was last approved with.
+    pub fn service_key(&self, identity: &str) -> rusqlite::Result<Option<String>> {
+        self.conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT public_key FROM service_addresses WHERE identity = ?1", params![identity.to_lowercase()], |r| r.get(0))
+            .optional()
     }
 
     /// An account's agents, oldest first, without the removed ones.
@@ -1871,7 +1913,7 @@ impl Store {
         let tx = conn.transaction()?;
         let now = Self::now();
         let taken: bool =
-            tx.query_row("SELECT EXISTS (SELECT 1 FROM agents WHERE identity = ?1)", params![agent.identity], |r| r.get(0))?;
+            tx.query_row(TAKEN, params![agent.identity], |r| r.get(0))?;
         if taken {
             return Ok(None);
         }

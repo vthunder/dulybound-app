@@ -152,7 +152,7 @@ pub fn next_name(st: &AppState, handle: &str, client: &str, named: Option<&str>)
             n => (format!("{base}-{n}"), format!("{base_display} {n}")),
         };
         let identity = format!("{handle}+{name}@{}", st.config.handle_domain);
-        if st.store.agent_by_identity(&identity)?.is_none() {
+        if !st.store.address_taken(&identity)? {
             return Ok(Ok((name, display, identity)));
         }
     }

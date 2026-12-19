@@ -138,7 +138,12 @@
       return fail('You have not chosen a handle at Dulybound yet.',
         { text: 'Choose a handle', href: '/welcome/handle?next=%2Fdevice-authorize' });
     }
-    if (who.identity.toLowerCase() !== String(params.email).toLowerCase()) {
+    // A service's own address, handle+name@…, is asked for the same way, when
+    // its owner approves it at the broker. The server decides who may have it.
+    var asked = String(params.email).toLowerCase();
+    var mine = who.identity.toLowerCase();
+    var isService = asked.indexOf('+') > 0 && asked.replace(/\+[^@]*@/, '@') === mine;
+    if (asked !== mine && !isService) {
       return fail('This browser is signed in to Dulybound as ' + who.identity + ', and the sign-in asked for ' +
         params.email + '. Sign out at Dulybound, sign in as the other person, and try again.');
     }
@@ -147,6 +152,7 @@
     function issuePair(holder) {
       var body = { device_pubkey: params.device_pubkey, config_pubkey: params.config_pubkey };
       if (holder) body.holder = holder;
+      if (isService) { body.identity = asked; body.return_origin = returnOrigin; }
       return fetch('/device_cert', {
         method: 'POST',
         credentials: 'same-origin',
@@ -163,7 +169,7 @@
     return issuePair(params.holder).then(function (res) {
       if (!issued(res)) {
         send({ type: 'browserid:device_error', reason: reasonOf(res) });
-        return fail('Your handle could not be set up on this browser: ' + reasonOf(res));
+        return fail((isService ? asked + ' could not be approved: ' : 'Your handle could not be set up on this browser: ') + reasonOf(res));
       }
       // Hold mode (popup only): post the certs and stay open for one re-issue.
       // The sign-in window may learn the account's own holder for its

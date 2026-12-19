@@ -248,3 +248,67 @@ async fn whoami_names_the_handle_identity() {
         json!({ "authenticated": true, "handle": "ada", "identity": format!("ada@{HANDLE_DOMAIN}"), "csrf": browser.csrf })
     );
 }
+
+#[tokio::test]
+async fn a_services_own_address_is_certified_for_the_broker_only() {
+    let app = app(false);
+    let browser = sign_in_with_handle(&app, ADA, "ada").await;
+    let service = format!("ada+paymaster@{HANDLE_DOMAIN}");
+    let broker = app.state.config.broker_origin();
+    let (device, config) = (KeyPair::generate(), KeyPair::generate());
+    let ask = |device: &KeyPair, identity: &str, origin: Option<&str>| {
+        let mut body = keys(device, &config);
+        body["identity"] = json!(identity);
+        body["holder"] = json!("sv123abc.main");
+        if let Some(o) = origin {
+            body["return_origin"] = json!(o);
+        }
+        body
+    };
+
+    // Any page can open ours with a key of its own: only the broker's window is answered.
+    for origin in [None, Some("https://evil.example"), Some("null")] {
+        let reply = issue(&app, &browser, ask(&device, &service, origin)).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{origin:?}");
+    }
+    // Only under the person's own handle, and only a well-formed name.
+    for other in ["bob@", "bob+paymaster@", "adab+x@", "ada+@", "ada+a+b@", "ada+*@"] {
+        let reply = issue(&app, &browser, ask(&device, &format!("{other}{HANDLE_DOMAIN}"), Some(&broker))).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{other}");
+    }
+    assert!(!app.state.store.address_taken(&service).unwrap());
+
+    let key = published_key(&app).await;
+    let certify = async |device: &KeyPair| {
+        let reply = issue(&app, &browser, ask(device, &service, Some(&broker))).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+        let body = reply.json();
+        assert_eq!(body["identity"], service.as_str());
+        let cert = DeviceCert::parse(body["device_cert"].as_str().unwrap()).unwrap();
+        let config_cert = DeviceCert::parse(body["config_cert"].as_str().unwrap()).unwrap();
+        cert.verify(&key).unwrap();
+        config_cert.verify(&key).unwrap();
+        // The service's cert is for its address alone; the handle's config key signs its grants.
+        assert_eq!(cert.claims().identities, vec![service.clone()]);
+        assert_eq!(config_cert.claims().identities, vec![format!("ada@{HANDLE_DOMAIN}")]);
+        assert!(config_cert.authorizes_grantor(&service));
+        cert
+    };
+    let mint = async |cert: &DeviceCert, device: &KeyPair| {
+        let access = KeyPair::generate();
+        let request = AccessRequest::create(HANDLE_DOMAIN, &service, cert.holder().clone(), &access.public_key(), "jti-1", device).unwrap();
+        post_json(&app, "/access/mint", None, None, json!({ "device_cert": cert.encoded(), "access_request": request.encoded() })).await.status
+    };
+    let first = certify(&device).await;
+    assert_eq!(mint(&first, &device).await, StatusCode::OK);
+
+    // Approved again: the new key mints, the old one no longer does.
+    let renewed = KeyPair::generate();
+    let second = certify(&renewed).await;
+    assert_eq!(mint(&second, &renewed).await, StatusCode::OK);
+    assert_eq!(mint(&first, &device).await, StatusCode::FORBIDDEN);
+
+    // The name is the service's: an agent asked for under it gets another.
+    let (name, _, _) = dulybound::hosted::next_name(&app.state, "ada", "Claude", Some("paymaster")).unwrap().unwrap();
+    assert_eq!(name, "paymaster-2");
+}

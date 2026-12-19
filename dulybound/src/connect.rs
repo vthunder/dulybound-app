@@ -752,7 +752,11 @@ pub async fn allow(
             again!(StatusCode::CONFLICT, &format!("You already have an agent named {}. Choose another name.", existing.display))
         }
         Ok(Some(_)) => again!(StatusCode::CONFLICT, "An agent of yours had that name and was cut off or removed. A name is not used twice. Choose another."),
-        Ok(None) => {}
+        Ok(None) => match st.store.address_taken(&identity) {
+            Err(e) => return AppError::from(e).into_response(),
+            Ok(true) => again!(StatusCode::CONFLICT, "A service of yours has that name. Choose another."),
+            Ok(false) => {}
+        },
     }
     if let Err(e) = manager::device_confirmation(account.id, "connect an agent") {
         return e.into_response();

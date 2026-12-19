@@ -20,6 +20,10 @@
 //! person allows an agent on the connect screen ([`agent_device_cert`]): one
 //! authentication device cert, for a key the agent made. An agent mints its
 //! access certs at the same `/access/mint`, for as long as it is connected.
+//!
+//! A service's own address has the same form. Its owner approves it at the
+//! broker, whose window asks `POST /device_cert` for it: the one case where
+//! that call certifies another address than the handle.
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -72,7 +76,8 @@ pub async fn device_authorize(State(st): State<Shared>) -> Result<Html<String>, 
 }
 
 // --------------------------------------------------------------------------
-// POST /device_cert  (session, CSRF header)  { device_pubkey, config_pubkey, holder? }
+// POST /device_cert  (session, CSRF header)
+//   { device_pubkey, config_pubkey, holder?, identity?, return_origin? }
 //   -> { success, device_cert, config_cert, identity }
 // --------------------------------------------------------------------------
 
@@ -87,6 +92,14 @@ pub struct DeviceCertReq {
     /// Absent: one is derived from the device key.
     #[serde(default)]
     pub holder: Option<String>,
+    /// A service's own address, `handle+name@<handle domain>`: the device
+    /// cert is for it. Absent, or the handle itself: for the handle.
+    #[serde(default)]
+    pub identity: Option<String>,
+    /// Where the page hands the certs. For a service's address it must be
+    /// the broker: any page can open ours with a key of its own.
+    #[serde(default)]
+    pub return_origin: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -96,7 +109,7 @@ pub struct DeviceCertResp {
     pub device_cert: String,
     /// The authorization config cert.
     pub config_cert: String,
-    /// The `handle@<handle domain>` identity both certs are for.
+    /// What the device cert is for. The config cert is always the handle's.
     pub identity: String,
 }
 
@@ -149,6 +162,16 @@ pub async fn device_cert(
 
     let device_pub = parse_pubkey(&req.device_pubkey)?;
     let config_pub = parse_pubkey(&req.config_pubkey)?;
+    let asked = req.identity.map(|i| i.trim().to_lowercase()).filter(|i| *i != identity);
+    if let Some(service) = &asked {
+        let name = service.strip_suffix(&format!("@{domain}")).and_then(|local| local.strip_prefix(&format!("{handle}+")));
+        if !name.is_some_and(|n| crate::connect::agent_name(n).is_ok_and(|normal| normal == n)) {
+            return Err(AppError::Forbidden.into());
+        }
+        if req.return_origin.as_deref() != Some(st.config.broker_origin().as_str()) {
+            return Err(AppError::Forbidden.into());
+        }
+    }
     let validity = chrono::Duration::days(DEVICE_CERT_VALIDITY_DAYS);
 
     // One holder per device slot, carried by both certs.
@@ -158,12 +181,19 @@ pub async fn device_cert(
     };
     let holder = Holder::new(holder).map_err(|e| AppError::BadRequest(format!("holder: {e}")))?;
 
+    if let Some(service) = &asked {
+        if !st.store.set_service_address(service, session.account.id, &device_pub.to_typed())? {
+            return Err(AppError::BadRequest(format!("{service} is an agent's address. A name is not used twice.")).into());
+        }
+    }
+    let certified = asked.unwrap_or_else(|| identity.clone());
+
     let device_cert = DeviceCert::create(
         domain,
         &device_pub,
         Purpose::Authentication,
         holder.clone(),
-        vec![identity.clone()],
+        vec![certified.clone()],
         validity,
         &st.keypair,
         None,
@@ -189,7 +219,7 @@ pub async fn device_cert(
         success: true,
         device_cert: device_cert.encoded().to_string(),
         config_cert: config_cert.encoded().to_string(),
-        identity,
+        identity: certified,
     }))
 }
 
@@ -262,7 +292,10 @@ pub async fn access_mint(
     if ar.identity.split('@').next().is_some_and(|local| local.contains('+')) {
         match st.store.agent_by_identity(&ar.identity)? {
             Some(agent) if agent.state == AGENT_CONNECTED => {}
-            _ => return Err(AppError::Forbidden.into()),
+            Some(_) => return Err(AppError::Forbidden.into()),
+            // A service's own address: only the key last approved for it.
+            None if st.store.service_key(&ar.identity)?.as_deref() == Some(device_cert.public_key().to_typed().as_str()) => {}
+            None => return Err(AppError::Forbidden.into()),
         }
     }
 
