@@ -16,6 +16,9 @@ pub struct Config {
     /// The broker whose sign-in window the site opens, and the one fallback
     /// issuer accepted for addresses whose domain has no identity provider.
     pub broker_domain: String,
+    /// The brokers, as origins, whose approval window may be given a
+    /// service's own address (`handle+name`). Empty: the broker above.
+    pub service_brokers: Vec<String>,
     /// Where the identity provider's signing key is kept (an ML-DSA-44 seed,
     /// browserid-core's stored-keypair JSON). Generated on first start.
     pub idp_key_file: PathBuf,
@@ -123,6 +126,7 @@ impl Config {
             origin,
             handle_domain: env_or("DULYBOUND_HANDLE_DOMAIN", "users.dulybound.org").to_lowercase(),
             broker_domain: env_or("DULYBOUND_BROKER_DOMAIN", "browserid.me"),
+            service_brokers: env_or("DULYBOUND_SERVICE_BROKERS", "").split(',').map(|o| o.trim().trim_end_matches('/').to_lowercase()).filter(|o| !o.is_empty()).collect(),
             idp_key_file: std::env::var("DULYBOUND_IDP_KEY_FILE")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| home().join(".dulybound").join("idp-key.json")),
@@ -182,6 +186,14 @@ impl Config {
     /// The domain of the manager's identity: the issuer of its certs.
     pub fn manager_domain(&self) -> &str {
         self.manager_identity.rsplit('@').next().unwrap_or("")
+    }
+
+    /// Whether a window at `origin` may be given a service's own address.
+    pub fn approves_services(&self, origin: &str) -> bool {
+        match self.service_brokers.is_empty() {
+            true => origin == self.broker_origin(),
+            false => self.service_brokers.iter().any(|o| o == origin),
+        }
     }
 
     /// `scheme://host` of the broker: https, except on localhost (dev).
@@ -327,6 +339,7 @@ mod tests {
             origin: origin.into(),
             handle_domain: handle_domain.into(),
             broker_domain: "browserid.me".into(),
+            service_brokers: Vec::new(),
             idp_key_file: PathBuf::from("/nonexistent"),
             idp_contact: None,
             db_path: PathBuf::from("/nonexistent"),
@@ -417,5 +430,15 @@ mod tests {
         let second = load_or_generate_keypair(&path).unwrap();
         assert_eq!(first.public_key().key_hash(), second.public_key().key_hash());
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_services_address_goes_to_the_broker_or_to_the_ones_named() {
+        let mut c = config("https://dulybound.org", "users.dulybound.org");
+        assert!(c.approves_services("https://browserid.me"));
+        assert!(!c.approves_services("https://id-staging.example"));
+        c.service_brokers = vec!["https://id-staging.example".into()];
+        assert!(c.approves_services("https://id-staging.example"));
+        assert!(!c.approves_services("https://browserid.me"));
     }
 }

@@ -168,7 +168,7 @@ pub async fn device_cert(
         if !name.is_some_and(|n| crate::connect::agent_name(n).is_ok_and(|normal| normal == n)) {
             return Err(AppError::Forbidden.into());
         }
-        if req.return_origin.as_deref() != Some(st.config.broker_origin().as_str()) {
+        if !req.return_origin.as_deref().is_some_and(|o| st.config.approves_services(o)) {
             return Err(AppError::Forbidden.into());
         }
     }

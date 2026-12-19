@@ -143,6 +143,7 @@ pub fn config(dev: bool) -> Config {
         origin: ORIGIN.into(),
         handle_domain: HANDLE_DOMAIN.into(),
         broker_domain: "broker.example".into(),
+        service_brokers: Vec::new(),
         idp_key_file: PathBuf::from("/nonexistent"),
         idp_contact: Some("hostmaster@example.org".into()),
         db_path: PathBuf::from("/nonexistent"),
