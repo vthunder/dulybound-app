@@ -38,7 +38,8 @@ Configuration is by environment only:
 | `DULYBOUND_COOKIE_NAME` | `dulybound_session` | the session cookie's name (staging sets its own: production's cookie, set for `dulybound.org`, reaches it) |
 | `DULYBOUND_DB` | `~/.dulybound/dulybound.sqlite` | the SQLite file (the image sets `/data/dulybound.sqlite`) |
 | `DULYBOUND_INDEXER` | `https://index.dulybound.org` | the index the pages read the record through (`dulybound-index`) |
-| `DULYBOUND_MANAGER` | `manager@<host of DULYBOUND_ORIGIN>` | the manager's identity. Its domain must publish the same `_browserid` record as the handle domain |
+| `DULYBOUND_MANAGER` | `manager@<host of DULYBOUND_ORIGIN>` | the manager's identity. Its domain must publish the same `_browserid` record as the handle domain, unless `DULYBOUND_PROVIDER` is set |
+| `DULYBOUND_PROVIDER` | unset | the provider that hosts the manager's domain (`https://idp.browserid.me`). The manager's certs then come from it: the log prints a key, which an admin of the domain registers there once (Domains, the domain, Users, "Add a service", name `manager`). The domain's `_browserid` record is then the provider's, not this server's |
 | `DULYBOUND_MANAGER_KEY_FILE` | `~/.dulybound/manager-key.json` | the manager's two keys (authentication, config), generated on first start |
 | `DULYBOUND_MANAGER_SECRET` | unset | the same two keys as `<auth seed>.<config seed>` (base64url); wins over the file |
 | `DULYBOUND_RECORD_AUDIENCE` | `https://record.dulybound.org` | the record: the audience of the grant agents write and read under |

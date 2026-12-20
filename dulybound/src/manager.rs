@@ -48,9 +48,85 @@ fn internal(what: &str, e: impl std::fmt::Display) -> AppError {
     AppError::Internal(format!("{what}: {e}"))
 }
 
-/// The manager's authentication cert and config cert, issued now by the
-/// identity provider key. Cheap, so they are never stored or renewed.
+/// What an admin of the manager's domain registers with the provider that
+/// hosts it: the manager's two public keys and the holder people's grants
+/// name. Not a secret.
+#[must_use]
+pub fn hosted_registration(st: &AppState) -> String {
+    format!("{}~{}~{MANAGER_HOLDER}", st.manager_keys.auth.public_key().to_typed(), st.manager_keys.config.public_key().to_typed())
+}
+
+/// Fetches the manager's certs from the provider that hosts its domain and
+/// keeps them. Nothing a person allowed changes with them: a grant names the
+/// manager's identity and holder, and both stay.
+///
+/// # Errors
+///
+/// With what to tell the operator: the key is not registered yet, the
+/// provider cannot be reached, or what it answered is not the manager's.
+pub async fn fetch_hosted_certs(st: &AppState) -> Result<(), String> {
+    let provider = st.config.manager_provider.as_deref().ok_or("no provider is set")?;
+    let keys = browserid_agent::service::ServiceKeys {
+        device_key: browserid_agent::stored_key(&st.manager_keys.auth),
+        config_key: browserid_agent::stored_key(&st.manager_keys.config),
+    };
+    let certs = browserid_agent::service::fetch_certs(provider, &st.config.manager_identity, &keys).await.map_err(|e| {
+        if browserid_agent::service::is_not_registered(&e) { "not_registered".to_string() } else { e.to_string() }
+    })?;
+    for cert in [&certs.device_cert, &certs.config_cert] {
+        let cert = DeviceCert::parse(cert).map_err(|e| e.to_string())?;
+        if cert.holder().as_str() != MANAGER_HOLDER {
+            return Err(format!("registered with the holder {}, not {MANAGER_HOLDER}: register the whole key again, as it is printed", cert.holder().as_str()));
+        }
+    }
+    *st.manager_hosted.write().unwrap() = Some((certs.device_cert, certs.config_cert));
+    Ok(())
+}
+
+/// Keeps the manager's hosted certs: fetched at start, then each day (they
+/// last months; a day bounds how long a revocation at the provider is not
+/// followed). Until the key is registered it says what to register, once,
+/// and asks again every half minute.
+pub async fn keep_hosted_certs(st: std::sync::Arc<AppState>) {
+    let mut told = false;
+    loop {
+        let wait = match fetch_hosted_certs(&st).await {
+            Ok(()) => {
+                tracing::info!(manager = %st.config.manager_identity, "the manager's certs are from the provider that hosts its domain");
+                told = false;
+                24 * 3600
+            }
+            Err(why) if why == "not_registered" => {
+                if !told {
+                    tracing::warn!(
+                        "{} is not registered (or is disabled). An admin of {} adds the service \"{}\" where the domain is hosted (Domains, Users, Add a service) with this key:\n{}",
+                        st.config.manager_identity,
+                        st.config.manager_domain(),
+                        st.config.manager_identity.split('@').next().unwrap_or_default(),
+                        hosted_registration(&st)
+                    );
+                    told = true;
+                }
+                30
+            }
+            Err(why) => {
+                tracing::warn!("fetching the manager's certs: {why}");
+                60
+            }
+        };
+        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+    }
+}
+
+/// The manager's authentication cert and config cert. From the provider that
+/// hosts its domain, when one does; otherwise issued now by the identity
+/// provider key (cheap, so never stored or renewed).
 fn manager_certs(st: &AppState) -> Result<(String, String), AppError> {
+    if st.config.manager_provider.is_some() {
+        return st.manager_hosted.read().unwrap().clone().ok_or_else(|| {
+            AppError::Unavailable("Dulybound's manager has no certificates yet: its key is not registered where its domain is hosted.".into())
+        });
+    }
     let cert = |purpose, key: &browserid_core::KeyPair| {
         DeviceCert::create(
             st.config.manager_domain(),

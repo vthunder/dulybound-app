@@ -42,6 +42,10 @@ pub struct Config {
     /// identity provider key, so its domain publishes the same `_browserid`
     /// record as the handle domain.
     pub manager_identity: String,
+    /// The provider that hosts the manager's domain, if one does
+    /// (`https://idp.browserid.me`): the manager's certs then come from it,
+    /// by the manager's registered key, and not from this server's own key.
+    pub manager_provider: Option<String>,
     /// Where the manager's two keys are kept (authentication and
     /// authorization seeds). Generated on first start.
     pub manager_key_file: PathBuf,
@@ -114,6 +118,7 @@ impl Config {
         Self {
             bind: env_or("DULYBOUND_BIND", "0.0.0.0:7895"),
             manager_identity: env_or("DULYBOUND_MANAGER", format!("manager@{}", host_of_origin(&origin))).to_lowercase(),
+            manager_provider: std::env::var("DULYBOUND_PROVIDER").ok().map(|p| p.trim().trim_end_matches('/').to_string()).filter(|p| !p.is_empty()),
             manager_key_file: std::env::var("DULYBOUND_MANAGER_KEY_FILE")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| home().join(".dulybound").join("manager-key.json")),
@@ -365,6 +370,7 @@ mod tests {
             cookie_name: "dulybound_session".into(),
             indexer: "http://indexer.invalid".into(),
             manager_identity: format!("manager@{}", host_of_origin(origin)),
+            manager_provider: None,
             manager_key_file: PathBuf::from("/nonexistent"),
             record_audience: "https://record.test".into(),
             relay_audience: "https://relay.test".into(),

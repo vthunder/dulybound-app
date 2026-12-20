@@ -44,8 +44,12 @@ pub struct AppState {
     pub verifier: Box<dyn PresentationVerifier>,
     /// The record, as the public pages read it.
     pub indexer: Box<dyn Indexer>,
-    /// The manager's two keys (`manager.rs`). Its certs are issued by `keypair`.
+    /// The manager's two keys (`manager.rs`). Its certs are issued by
+    /// `keypair`, or by the provider that hosts its domain.
     pub manager_keys: ManagerKeys,
+    /// The manager's certs from the provider that hosts its domain
+    /// (`config.manager_provider`), once fetched: authentication, config.
+    pub manager_hosted: std::sync::RwLock<Option<(String, String)>>,
     /// Sends what is in the outbox (`mail.rs`).
     pub mailer: Box<dyn Mailer>,
     /// Wakes the outbox's background task when there is new mail.
@@ -103,6 +107,7 @@ impl AppState {
             verifier,
             indexer,
             manager_keys,
+            manager_hosted: std::sync::RwLock::new(None),
             mailer: Box::new(LogMailer),
             mail_wake: tokio::sync::Notify::new(),
             clock: Arc::new(|| chrono::Utc::now().timestamp()),

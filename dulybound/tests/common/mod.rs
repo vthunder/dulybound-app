@@ -151,6 +151,7 @@ pub fn config(dev: bool) -> Config {
         cookie_name: COOKIE.into(),
         indexer: "http://indexer.invalid".into(),
         manager_identity: MANAGER.into(),
+        manager_provider: None,
         manager_key_file: PathBuf::from("/nonexistent"),
         record_audience: RECORD_AUDIENCE.into(),
         relay_audience: RELAY_AUDIENCE.into(),
