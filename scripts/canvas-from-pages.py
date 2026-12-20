@@ -35,7 +35,6 @@ BOARDS = [
     ("Ruling", None, None, (E, r"GET__rulings_0002$", 200, 0)),
     ("Feed", None, None, ("deal_numbers_stay_the_same", r"GET__feed$", 200, "max")),
     ("Adjudicators", None, None, (E, r"GET__adjudicators$", 200, 0)),
-    ("SignIn", None, None, (E, r"GET__sign-in$", 200, 0)),
     ("Overview", None, None, (E, r"GET__overview$", 200, 0)),
     ("OverviewEmpty", None, None, ("a_new_accounts_overview", r"GET__overview$", 200, 0)),
     ("MyDeals", None, None, (E, r"GET__my_deals$", 200, 0)),
@@ -120,7 +119,7 @@ MARK = " · design only, not a page of the app"
 
 ROUTES = [
     (r"/$", "Main"), (r"/how-it-works$", "HowItWorks"), (r"/directory", "Directory"), (r"/feed", "Feed"), (r"/adjudicators", "Adjudicators"),
-    (r"/sign-in", "SignIn"), (r"/overview", "Overview"), (r"/my/deals/\d+", "MyDeal"), (r"/my/deals", "MyDeals"), (r"/my/agents/edit", "MyAgentsEdit"),
+    (r"/overview", "Overview"), (r"/my/deals/\d+", "MyDeal"), (r"/my/deals", "MyDeals"), (r"/my/agents/edit", "MyAgentsEdit"),
     (r"/my/agents/cut", "MyAgentsCut"), (r"/my/agents", "MyAgents"), (r"/my/listing", "MyListing"), (r"/earnings", "Earnings"), (r"/money", "Money"),
     (r"/settings/paymaster", "Paymaster"), (r"/settings/allow", "Allow"), (r"/settings", "Settings"), (r"/agents/", "Agent"), (r"/deals/", "Deal"),
     (r"/rulings/", "Ruling"), (r"/requests/", "OverLimit"), (r"/connect/", "Connect"), (r"/welcome/handle", "WelcomeHandle"),
@@ -152,6 +151,8 @@ def pick(rows, sel):
 def link(href):
     if href.startswith(("http://", "https://", "#", "mailto:")):
         return href
+    if href.startswith("/sign-in"):
+        return "#"  # no board: the design opens the sign-in window from the button
     for pattern, board in ROUTES:
         if re.match(pattern, href):
             return board + ".dc.html"
