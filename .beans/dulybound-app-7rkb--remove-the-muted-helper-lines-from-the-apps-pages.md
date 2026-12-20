@@ -1,11 +1,11 @@
 ---
 # dulybound-app-7rkb
 title: Remove the muted helper lines from the app's pages, as on the design canvas
-status: todo
+status: in-progress
 type: task
 priority: normal
 created_at: 2026-12-20T22:43:07Z
-updated_at: 2026-12-20T22:55:18Z
+updated_at: 2026-12-20T23:34:35Z
 parent: dulybound-app-u38d
 ---
 
