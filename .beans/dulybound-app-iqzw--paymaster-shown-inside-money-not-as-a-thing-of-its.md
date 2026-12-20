@@ -23,3 +23,14 @@ Open: what Money shows when the paymaster's card cannot be read (was PaymasterNo
 - [ ] Overview, Money, Settings templates follow the boards
 - [ ] /settings/paymaster removed or kept, as decided
 - [ ] Tests
+
+## Second drawing: payment methods (canvas version 1797808532-f87e)
+
+Dan, 20 Dec 2026: only the default paymaster exists now; soon it is extended, or a new one made, for real money; later third-party paymasters and others of ours (crypto, corporate accounts). A person will probably have several enabled at once, one preferred, e.g. USDC preferred and a card on file for sellers who do not take USDC. The tension: how much to show paymasters as a concept while there is one.
+
+Proposal drawn (Claude's, not confirmed): the person's concept is a **payment method**; a paymaster is the provider named under each method.
+- Money page: card "Payment methods", a list. Today one row: "Test money", stamp "Default", under it "Through Paymaster · fee $1.00 a deal", link "Manage" (the paymaster's own page). More methods are more rows; "Default" moves.
+- Overview's Money card: one row, "Paid with: Test money". No paymaster named.
+- Money page "Summary" card keeps only the three amounts.
+
+Follows from it, not drawn: a seller's listing and agent page say which methods it accepts rather than "Paid through <paymaster>"; a deal uses the buyer's default if the seller takes it, else another method both have; My agents' "Paid through" becomes the methods that agent may use.
