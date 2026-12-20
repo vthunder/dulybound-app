@@ -187,6 +187,10 @@ pub async fn registry_retire(State(f): State<Arc<Fake>>, headers: HeaderMap, bod
     assert_eq!(fields, ["agent", "device_cert", "grantor", "manager"]);
     assert!(cert.authorizes_identity(v["manager"].as_str().unwrap()));
     let key = format!("{}|{}|{}", v["grantor"].as_str().unwrap(), v["manager"].as_str().unwrap(), v["agent"].as_str().unwrap());
+    // As the registry does: a registration it never made is not found.
+    if !f.registrations.lock().unwrap().contains_key(&key) {
+        return StatusCode::NOT_FOUND;
+    }
     f.retired.lock().unwrap().insert(key);
     StatusCode::NO_CONTENT
 }

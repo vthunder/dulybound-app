@@ -376,8 +376,43 @@ pub enum HandleOutcome {
 }
 
 /// Whether an address is an agent's, whatever its state, or a service's.
-const TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM agents WHERE identity = ?1
+/// An address in use: an agent's that is not removed, or a service's.
+const TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM agents WHERE identity = ?1 AND state != 'removed'
     UNION ALL SELECT 1 FROM service_addresses WHERE identity = ?1)";
+
+/// Writes an agent's row inside `tx`: a new one, or, when the account had an
+/// agent of that address and removed it, that row again with the new key and
+/// registration, its limits as now given and no listing. Its history and its
+/// deals stay with it. `None`: the address is another account's.
+fn place_agent(tx: &rusqlite::Transaction<'_>, agent: &NewAgent<'_>, sealed_key: Option<&str>, now: i64) -> rusqlite::Result<Option<(i64, bool)>> {
+    let removed: Option<(i64, i64)> = tx
+        .query_row("SELECT id, account_id FROM agents WHERE identity = ?1 AND state = 'removed'", params![agent.identity], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?;
+    match removed {
+        Some((_, account)) if account != agent.account_id => Ok(None),
+        Some((id, _)) => {
+            tx.execute(
+                "UPDATE agents SET name = ?1, display = ?2, label = ?3, kind = ?4, limits = ?5, registration = ?6, public_key = ?7,
+                        holder = ?8, sealed_key = ?9, state = 'connected', paused = 0, updated_at = ?10 WHERE id = ?11",
+                params![agent.name, agent.display, agent.label, agent.kind, agent.limits.to_string(), agent.registration, agent.public_key, agent.holder, sealed_key, now, id],
+            )?;
+            tx.execute("DELETE FROM listings WHERE agent_id = ?1", params![id])?;
+            Ok(Some((id, true)))
+        }
+        None => {
+            tx.execute(
+                "INSERT INTO agents (identity, account_id, name, display, label, kind, limits, registration, public_key, holder, created_at, updated_at, sealed_key)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
+                params![agent.identity, agent.account_id, agent.name, agent.display, agent.label, agent.kind, agent.limits.to_string(), agent.registration, agent.public_key, agent.holder, now, sealed_key],
+            )?;
+            Ok(Some((tx.last_insert_rowid(), false)))
+        }
+    }
+}
+
+fn connected(again: bool) -> &'static str {
+    if again { "Connected again" } else { "Connected" }
+}
 
 /// Schema, shared by `open()` and the in-memory test constructor. Every
 /// statement is `CREATE … IF NOT EXISTS`, so it runs on every open.
@@ -1140,31 +1175,14 @@ impl Store {
         if !open || taken {
             return Ok(None);
         }
-        tx.execute(
-            "INSERT INTO agents (identity, account_id, name, display, label, kind, limits, registration, public_key, holder, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
-            params![
-                agent.identity,
-                agent.account_id,
-                agent.name,
-                agent.display,
-                agent.label,
-                agent.kind,
-                agent.limits.to_string(),
-                agent.registration,
-                agent.public_key,
-                agent.holder,
-                now
-            ],
-        )?;
-        let id = tx.last_insert_rowid();
+        let Some((id, again)) = place_agent(&tx, agent, None, now)? else { return Ok(None) };
         tx.execute(
             "UPDATE connect_links SET state = 'used', account_id = ?1, agent_id = ?2, closed_at = ?3 WHERE code = ?4",
             params![agent.account_id, id, now, code],
         )?;
         tx.execute(
-            "INSERT INTO history (account_id, agent_id, what, detail, by, at) VALUES (?1, ?2, 'Connected', ?3, ?4, ?5)",
-            params![agent.account_id, id, detail, by, now],
+            "INSERT INTO history (account_id, agent_id, what, detail, by, at) VALUES (?1, ?2, ?6, ?3, ?4, ?5)",
+            params![agent.account_id, id, detail, by, now, connected(again)],
         )?;
         tx.commit()?;
         Ok(Some(id))
@@ -1186,7 +1204,8 @@ impl Store {
         .optional()
     }
 
-    /// Whether an address was ever given to an agent or a service.
+    /// Whether an address is in use: an agent's that is not removed, or a
+    /// service's. A removed agent's can be connected again.
     pub fn address_taken(&self, identity: &str) -> rusqlite::Result<bool> {
         self.conn.lock().unwrap().query_row(TAKEN, params![identity.to_lowercase()], |r| r.get(0))
     }
@@ -1917,28 +1936,10 @@ impl Store {
         if taken {
             return Ok(None);
         }
+        let Some((id, again)) = place_agent(&tx, agent, Some(sealed_key), now)? else { return Ok(None) };
         tx.execute(
-            "INSERT INTO agents (identity, account_id, name, display, label, kind, limits, registration, public_key, holder, created_at, updated_at, sealed_key)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11, ?12)",
-            params![
-                agent.identity,
-                agent.account_id,
-                agent.name,
-                agent.display,
-                agent.label,
-                agent.kind,
-                agent.limits.to_string(),
-                agent.registration,
-                agent.public_key,
-                agent.holder,
-                now,
-                sealed_key
-            ],
-        )?;
-        let id = tx.last_insert_rowid();
-        tx.execute(
-            "INSERT INTO history (account_id, agent_id, what, detail, by, at) VALUES (?1, ?2, 'Connected', ?3, ?4, ?5)",
-            params![agent.account_id, id, detail, by, now],
+            "INSERT INTO history (account_id, agent_id, what, detail, by, at) VALUES (?1, ?2, ?6, ?3, ?4, ?5)",
+            params![agent.account_id, id, detail, by, now, connected(again)],
         )?;
         tx.commit()?;
         Ok(Some(id))

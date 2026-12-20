@@ -565,11 +565,11 @@ async fn cutting_off_retires_the_agent_and_is_final() {
     }
     assert!(!mine.body.contains(">Resume</button>") && !mine.body.contains(">Pause</button>"));
 
-    // Its name is not used twice.
+    // While it is in the list its name stays its own.
     let second = ask(app, "Scout", "hiring", hiring_wants()).await;
     let reply = allow_link(app, &browser, &second, "Scout", HIRING_LIMITS).await;
     assert_eq!(reply.status, StatusCode::CONFLICT);
-    assert!(reply.body.contains("A name is not used twice. Choose another."));
+    assert!(reply.body.contains("Remove it there to use the name again"));
     // Under another name, the same link connects.
     assert_eq!(allow_link(app, &browser, &second, "Scout-Two", HIRING_LIMITS).await.status, StatusCode::SEE_OTHER);
     assert_eq!(second.poll(app).await.json()["identity"], "ada+scout-two@users.dulybound.test");
@@ -587,6 +587,55 @@ async fn cutting_off_retires_the_agent_and_is_final() {
     post_form(app, &format!("/my/agents/{two}/remove"), Some(&browser), &csrf).await;
     assert_eq!(w.fake.retired.lock().unwrap().len(), retired_before + 1);
     assert_eq!(app.state.store.agent(two).unwrap().unwrap().state, "removed");
+}
+
+#[tokio::test]
+async fn a_removed_agents_name_can_be_connected_again() {
+    let w = world().await;
+    let app = &w.app;
+    let (browser, _) = person(&w, ADA, "ada").await;
+    let csrf = format!("csrf={}", browser.csrf);
+    let (first, handed) = connect(&w, &browser, "Scout").await;
+    let identity = handed["identity"].as_str().unwrap().to_string();
+    let before = app.state.store.agent_by_identity(&identity).unwrap().unwrap();
+    let listing = dulybound::store::Listing { agent_id: before.id, summary: "Summaries".into(), kind: "other".into(), offers: vec![], terms: vec![], listed: true, updated_at: 1, updated_by: "owner".into() };
+    app.state.store.put_listing(&listing).unwrap();
+
+    // The registry holds no registration of it under this manager (it was
+    // made when the manager went by another address): Remove still removes.
+    let key = format!("{ADA_ID}|{MANAGER}|{identity}");
+    w.fake.registrations.lock().unwrap().remove(&key);
+    let removed = post_form(app, &format!("/my/agents/{}/remove", before.id), Some(&browser), &csrf).await;
+    assert_eq!(removed.location(), "/my/agents");
+    assert_eq!(app.state.store.agent(before.id).unwrap().unwrap().state, "removed");
+    assert!(w.fake.retired.lock().unwrap().is_empty());
+
+    // The same name again: the same agent, with the new key and nothing listed.
+    let second = ask(app, "Scout", "hiring", hiring_wants()).await;
+    assert_eq!(allow_link(app, &browser, &second, "Scout", HIRING_LIMITS).await.status, StatusCode::SEE_OTHER);
+    assert_eq!(second.poll(app).await.json()["identity"], identity.as_str());
+    let after = app.state.store.agent_by_identity(&identity).unwrap().unwrap();
+    assert_eq!((after.id, after.state.as_str(), after.paused), (before.id, "connected", false));
+    assert_ne!(after.public_key, before.public_key);
+    assert!(app.state.store.listing(after.id).unwrap().is_none());
+    let history = app.state.store.history(after.account_id).unwrap();
+    for what in ["Connected", "Removed", "Connected again"] {
+        assert!(history.iter().any(|h| h.what == what && h.agent_id == Some(after.id)), "history lacks {what:?}");
+    }
+    assert!(get(app, "/my/agents", Some(&browser)).await.body.contains("<h2 class=\"h1\">Scout</h2>"));
+    // The key it had before gets nothing.
+    assert_ne!(first.credentials(app, &identity).await.status, StatusCode::OK);
+    assert_eq!(second.credentials(app, &identity).await.status, StatusCode::OK);
+
+    // Removed while registered: the registry retires it, and will not
+    // register it again. The page says so.
+    post_form(app, &format!("/my/agents/{}/remove", after.id), Some(&browser), &csrf).await;
+    assert!(w.fake.retired.lock().unwrap().contains(&key));
+    let third = ask(app, "Scout", "hiring", hiring_wants()).await;
+    let reply = allow_link(app, &browser, &third, "Scout", HIRING_LIMITS).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT);
+    assert!(reply.body.contains("will not register it again"));
+    assert_eq!(app.state.store.agent(after.id).unwrap().unwrap().state, "removed");
 }
 
 #[tokio::test]

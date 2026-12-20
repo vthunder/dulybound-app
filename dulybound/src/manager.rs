@@ -448,11 +448,21 @@ pub async fn register(st: &AppState, standing: &Standing, owner: &str, agent_ide
 
 /// Retire an agent's registration: final, at every audience. The registry
 /// is the one that signed the registration, so no grant is needed.
+///
+/// A registry that holds no registration of this agent under this manager
+/// (404) has nothing that could act: that is done too. It is so for an agent
+/// registered when the manager went by another address.
 pub async fn retire(st: &AppState, owner: &str, agent: &Agent) -> Result<(), String> {
     let registration = AgentRegistration::parse(&agent.registration).map_err(|e| e.to_string())?;
     let registry = origin_of(&registration.claims().status.uri).ok_or("the registration has no registry")?;
     let manager = manager_with(st, &[]).map_err(|e| e.to_string())?;
-    manager.retire(&registry, owner, &agent.identity).await.map_err(|e| e.to_string())
+    match manager.retire(&registry, owner, &agent.identity).await {
+        Err(AgentError::Registry { status: 404, .. }) => {
+            tracing::info!(agent = %agent.identity, "the registry holds no registration of it under this manager");
+            Ok(())
+        }
+        other => other.map_err(|e| e.to_string()),
+    }
 }
 
 /// What an agent holds for one audience.

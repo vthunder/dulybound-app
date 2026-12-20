@@ -313,8 +313,8 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
 const REGISTRY_DOWN: &str = "Your identity provider could not be reached. Nothing changed. Try again in a moment.";
 
 /// Cut an agent off: its registration is retired at the person's registry,
-/// which stops it at every audience. Final: it cannot be resumed, and its
-/// name cannot be connected again.
+/// which stops it at every audience. Final: it cannot be resumed. Its name
+/// is free again once it is removed from the list.
 async fn cut_off(st: &AppState, session: &Session, agent: &Agent) -> Response {
     if agent.state != AGENT_CONNECTED {
         return redirect(MY_AGENTS);

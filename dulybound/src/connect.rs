@@ -744,15 +744,18 @@ pub async fn allow(
     };
     let owner = format!("{handle}@{}", st.config.handle_domain);
     let identity = format!("{handle}+{name}@{}", st.config.handle_domain);
-    // An identity is never used twice: a name once cut off or removed stays
-    // retired at the registry, which would refuse it.
+    // A removed agent's name is free again: connecting it brings that agent
+    // back with this key. One cut off keeps its name until it is removed.
     match st.store.agent_by_identity(&identity) {
         Err(e) => return AppError::from(e).into_response(),
         Ok(Some(existing)) if existing.state == AGENT_CONNECTED => {
             again!(StatusCode::CONFLICT, &format!("You already have an agent named {}. Choose another name.", existing.display))
         }
-        Ok(Some(_)) => again!(StatusCode::CONFLICT, "An agent of yours had that name and was cut off or removed. A name is not used twice. Choose another."),
-        Ok(None) => match st.store.address_taken(&identity) {
+        Ok(Some(existing)) if existing.state == AGENT_CUT_OFF => again!(
+            StatusCode::CONFLICT,
+            &format!("{} was cut off and is still in your list. Remove it there to use the name again, or choose another.", existing.display)
+        ),
+        Ok(_) => match st.store.address_taken(&identity) {
             Err(e) => return AppError::from(e).into_response(),
             Ok(true) => again!(StatusCode::CONFLICT, "A service of yours has that name. Choose another."),
             Ok(false) => {}
@@ -779,7 +782,7 @@ pub async fn allow(
             }
             return redirect(&here);
         }
-        Err(Refused::CutOff) => again!(StatusCode::CONFLICT, "An agent with that name was cut off at your identity provider. A name is not used twice. Choose another."),
+        Err(Refused::CutOff) => again!(StatusCode::CONFLICT, "Your identity provider retired an agent with that name and will not register it again. Choose another name."),
         Err(Refused::Other(detail)) => {
             tracing::warn!(%identity, "registering an agent failed: {detail}");
             again!(StatusCode::BAD_GATEWAY, "Your identity provider could not be reached to connect the agent. Nothing was connected. Try again in a moment.")
