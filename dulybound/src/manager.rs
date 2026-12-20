@@ -96,10 +96,11 @@ pub async fn keep_hosted_certs(st: std::sync::Arc<AppState>) {
                 told = false;
                 24 * 3600
             }
-            Err(why) if why == "not_registered" => {
+            Err(why) => {
+                // Said once, whatever the reason: the key is what an admin needs.
                 if !told {
                     tracing::warn!(
-                        "{} is not registered (or is disabled). An admin of {} adds the service \"{}\" where the domain is hosted (Domains, Users, Add a service) with this key:\n{}",
+                        "{} has no certificates yet. An admin of {} adds the service \"{}\" where the domain is hosted (Domains, Users, Add a service) with this key:\n{}",
                         st.config.manager_identity,
                         st.config.manager_domain(),
                         st.config.manager_identity.split('@').next().unwrap_or_default(),
@@ -107,11 +108,12 @@ pub async fn keep_hosted_certs(st: std::sync::Arc<AppState>) {
                     );
                     told = true;
                 }
-                30
-            }
-            Err(why) => {
-                tracing::warn!("fetching the manager's certs: {why}");
-                60
+                if why == "not_registered" {
+                    30
+                } else {
+                    tracing::warn!("fetching the manager's certs: {why}");
+                    60
+                }
             }
         };
         tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
