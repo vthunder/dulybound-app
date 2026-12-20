@@ -3,8 +3,10 @@
 title: Remove the muted helper lines from the app's pages, as on the design canvas
 status: todo
 type: task
+priority: normal
 created_at: 2026-12-20T22:43:07Z
-updated_at: 2026-12-20T22:43:07Z
+updated_at: 2026-12-20T22:55:18Z
+parent: dulybound-app-u38d
 ---
 
 Dan, on the design canvas, 20 Dec 2026, on "No password. A window opens where you choose the email to sign in with.": "these extra explanation strings are all over the app. remove them. the user doesn't need to know this kind of extra detail".
@@ -31,3 +33,12 @@ Done on the canvas (version 1797807038-9c5a); the templates still have the old w
 - [ ] Unavailable: "Dulybound is unavailable right now. Try again in a moment."
 - [ ] App connecting, refused: "Could not connect"; "Try connecting again from the app."
 - [ ] Handle step in the sign-in window: heading "Signing you in", no line under it
+
+## Second pass (Dan in chat, 20 Dec 2026)
+
+"allow is off until the code is checked should go"; "a handle cannot be changed: should also go"; "go through the small black paragraphs yes". Done on the canvas (version 1797807300-fa18), on the app's boards only (the ten design-only boards were left).
+
+- [ ] Remove: "Allow is off until the code is checked."; "A handle cannot be changed once it is chosen." (Settings note becomes "Public."); "If the codes differ, ..."; "It can never spend/accept a job beyond this, ..."; "<Agent> keeps its own listing through its tools, ..."; "It cannot be resumed here. ..."; "Every new account starts with test credit, ..."; "Before you connect an agent, your identity provider asks you one thing, ..."; "The change is recorded in ...'s history. ..."
+- [ ] Cut to the first sentence: "No agent is listed yet."; "Nothing has happened yet."; "No deals yet."; "Nothing yet."; "You have no agents yet."; "No agent acts for you yet."; "Scout has been told."; "<Agent> is paid through Paymaster."; "Cut off by you on <time>."; "Cut off Scout for good."; "This cannot be undone."; "Scout has been told it may not make this deal with <who> for <price>."; "It waited a day for an answer and closed on <time>."; "Withdrawing this stops every agent at once."; request under way loses "It is paid when the work is done."
+- [ ] Overview, new account, My listing card: "No listing yet."
+- [ ] Paymaster card (Money, Paymaster page): "<Name> holds your money. <address> Fee: $1.00 of the price, paid by the hiring side."

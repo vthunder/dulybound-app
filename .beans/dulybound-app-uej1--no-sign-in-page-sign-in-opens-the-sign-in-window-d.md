@@ -1,10 +1,12 @@
 ---
 # dulybound-app-uej1
-title: "Sign in opens the sign-in window directly; the sign-in page is kept for two cases only"
+title: Sign in opens the sign-in window directly; the sign-in page is kept for two cases only
 status: todo
 type: feature
+priority: normal
 created_at: 2026-12-20T22:36:50Z
-updated_at: 2026-12-20T22:36:50Z
+updated_at: 2026-12-20T22:55:18Z
+parent: dulybound-app-u38d
 ---
 
 Dan, on the design canvas, 20 Dec 2026: "this page is unneccessary. we should link the sign in button directly to the popup where the user can choose the email they want to use to sign in". Then: "ok we can keep a sign in page for these two cases only (never as the first step in a regular sign in)".
