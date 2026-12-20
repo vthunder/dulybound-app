@@ -150,9 +150,11 @@
 
     // The two certs for `holder`.
     function issuePair(holder) {
-      var body = { device_pubkey: params.device_pubkey, config_pubkey: params.config_pubkey };
+      // The server issues only for a broker's window: it is told where the
+      // certs will go, which is the one place this page sends them.
+      var body = { device_pubkey: params.device_pubkey, config_pubkey: params.config_pubkey, return_origin: returnOrigin };
       if (holder) body.holder = holder;
-      if (isService) { body.identity = asked; body.return_origin = returnOrigin; }
+      if (isService) body.identity = asked;
       return fetch('/device_cert', {
         method: 'POST',
         credentials: 'same-origin',

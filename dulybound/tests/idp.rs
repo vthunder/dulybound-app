@@ -13,6 +13,8 @@ use common::{app, get, post_json, send, sign_in, sign_in_with_handle, App, Brows
 use serde_json::{json, Value};
 
 const ADA: &str = "ada@example.com";
+/// The broker of the test settings: the one origin whose window gets certs.
+const BROKER: &str = "https://broker.example";
 
 /// The key the server publishes.
 async fn published_key(app: &App) -> PublicKey {
@@ -26,7 +28,11 @@ async fn issue(app: &App, browser: &Browser, body: Value) -> common::Reply {
 }
 
 fn keys(device: &KeyPair, config: &KeyPair) -> Value {
-    json!({ "device_pubkey": device.public_key().to_typed(), "config_pubkey": config.public_key().to_typed() })
+    json!({
+        "device_pubkey": device.public_key().to_typed(),
+        "config_pubkey": config.public_key().to_typed(),
+        "return_origin": BROKER,
+    })
 }
 
 #[tokio::test]
@@ -39,7 +45,8 @@ async fn the_support_document() {
     let object = doc.as_object().unwrap();
     let mut names: Vec<_> = object.keys().map(String::as_str).collect();
     names.sort();
-    assert_eq!(names, ["access-cert", "contact", "device-authorization", "device-cert", "keys"]);
+    assert_eq!(names, ["access-cert", "contact", "device-authorization", "device-cert", "keys", "wallet-origins"]);
+    assert_eq!(doc["wallet-origins"], json!([BROKER]));
     assert_eq!(doc["device-cert"], "/device_cert");
     assert_eq!(doc["access-cert"], "/access/mint");
     assert_eq!(doc["device-authorization"], "/device-authorize");
@@ -123,7 +130,7 @@ async fn device_certs_verify_against_the_published_key() {
     assert_eq!(cert.holder().as_str(), "br123abc.main");
 
     // A key that is not one is refused.
-    let reply = issue(&app, &browser, json!({ "device_pubkey": "nonsense", "config_pubkey": "nonsense" })).await;
+    let reply = issue(&app, &browser, json!({ "device_pubkey": "nonsense", "config_pubkey": "nonsense", "return_origin": BROKER })).await;
     assert_eq!(reply.status, StatusCode::BAD_REQUEST);
 }
 
@@ -249,6 +256,42 @@ async fn whoami_names_the_handle_identity() {
     );
 }
 
+/// Any page can open the sign-in page with keys of its own. The certs let
+/// whoever holds those keys sign in as the person, so they are issued only
+/// when the page says they go to a broker this server accepts.
+#[tokio::test]
+async fn a_persons_certs_go_only_to_a_brokers_window() {
+    let app = app(false);
+    let browser = sign_in_with_handle(&app, ADA, "ada").await;
+    let (device, config) = (KeyPair::generate(), KeyPair::generate());
+    let ask = |origin: Option<&str>| {
+        let mut body = keys(&device, &config);
+        match origin {
+            Some(o) => body["return_origin"] = json!(o),
+            None => {
+                body.as_object_mut().unwrap().remove("return_origin");
+            }
+        }
+        body
+    };
+    for origin in [
+        None,
+        Some(""),
+        Some("null"),
+        Some("https://evil.example"),
+        Some("https://broker.example.evil.example"),
+        Some("http://broker.example"),
+        Some("https://broker.example/"),
+    ] {
+        let reply = issue(&app, &browser, ask(origin)).await;
+        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{origin:?}");
+        assert!(reply.json().get("device_cert").is_none(), "{origin:?}");
+    }
+    let reply = issue(&app, &browser, ask(Some(BROKER))).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    assert_eq!(reply.json()["identity"], format!("ada@{HANDLE_DOMAIN}"));
+}
+
 #[tokio::test]
 async fn a_services_own_address_is_certified_for_the_broker_only() {
     let app = app(false);
@@ -260,8 +303,11 @@ async fn a_services_own_address_is_certified_for_the_broker_only() {
         let mut body = keys(device, &config);
         body["identity"] = json!(identity);
         body["holder"] = json!("sv123abc.main");
-        if let Some(o) = origin {
-            body["return_origin"] = json!(o);
+        match origin {
+            Some(o) => body["return_origin"] = json!(o),
+            None => {
+                body.as_object_mut().unwrap().remove("return_origin");
+            }
         }
         body
     };

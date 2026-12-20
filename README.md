@@ -29,7 +29,7 @@ Configuration is by environment only:
 | `DULYBOUND_BIND` | `0.0.0.0:7895` | address to listen on (the image sets `0.0.0.0:5000`) |
 | `DULYBOUND_ORIGIN` | `http://localhost:7895` | the site's public origin; a sign-in must be addressed to it |
 | `DULYBOUND_HANDLE_DOMAIN` | `users.dulybound.org` | the domain of the handles this server issues (`handle@…`); the same server answers on this host (`make run` sets `localhost:7895`) |
-| `DULYBOUND_SERVICE_BROKERS` | the broker above | the brokers (origins, with commas between) whose approval window may be given a service's own address, `handle+name` |
+| `DULYBOUND_SERVICE_BROKERS` | the broker above | the brokers (origins, with commas between) whose approval window may be given a service's own address, `handle+name`. A person's own certs go to a window of these or of the broker below, and to no other page |
 | `DULYBOUND_BROKER_DOMAIN` | `browserid.me` | the broker whose `include.js` the sign-in page loads, and the one fallback issuer accepted for an address whose domain has no identity provider |
 | `DULYBOUND_IDP_KEY_FILE` | `~/.dulybound/idp-key.json` | the identity provider's signing key, generated on first start (the image sets `/data/idp-key.json`) |
 | `DULYBOUND_IDP_SECRET` | unset | the same key as a bare base64url seed; wins over the file |

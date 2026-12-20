@@ -256,7 +256,12 @@ pub struct Wallet {
 
 pub async fn wallet(app: &App, browser: &Browser) -> Wallet {
     let (device, config) = (KeyPair::generate(), KeyPair::generate());
-    let body = json!({ "device_pubkey": device.public_key().to_typed(), "config_pubkey": config.public_key().to_typed() });
+    let body = json!({
+        "device_pubkey": device.public_key().to_typed(),
+        "config_pubkey": config.public_key().to_typed(),
+        // The wallet is the broker's window: the only place the certs go.
+        "return_origin": app.state.config.broker_origin(),
+    });
     let reply = post_json(app, "/device_cert", Some(browser), Some(&browser.csrf), body).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     Wallet { config, config_cert: reply.json()["config_cert"].as_str().unwrap().to_string(), next_idx: Mutex::new(1) }

@@ -58,7 +58,8 @@ pub async fn well_known(State(st): State<Shared>) -> Json<Value> {
     let doc = doc
         .with_device_cert("/device_cert")
         .with_access_cert("/access/mint")
-        .with_device_authorization("/device-authorize");
+        .with_device_authorization("/device-authorize")
+        .with_wallet_origins(st.config.wallet_origins());
     Json(serde_json::to_value(&doc).unwrap_or_else(|_| serde_json::json!({})))
 }
 
@@ -77,7 +78,7 @@ pub async fn device_authorize(State(st): State<Shared>) -> Result<Html<String>, 
 
 // --------------------------------------------------------------------------
 // POST /device_cert  (session, CSRF header)
-//   { device_pubkey, config_pubkey, holder?, identity?, return_origin? }
+//   { device_pubkey, config_pubkey, return_origin, holder?, identity? }
 //   -> { success, device_cert, config_cert, identity }
 // --------------------------------------------------------------------------
 
@@ -96,8 +97,9 @@ pub struct DeviceCertReq {
     /// cert is for it. Absent, or the handle itself: for the handle.
     #[serde(default)]
     pub identity: Option<String>,
-    /// Where the page hands the certs. For a service's address it must be
-    /// the broker: any page can open ours with a key of its own.
+    /// Where the page hands the certs. It must be a broker this server
+    /// accepts: any page can open ours with a key of its own. For a service's
+    /// address, a broker that approves services.
     #[serde(default)]
     pub return_origin: Option<String>,
 }
@@ -160,6 +162,12 @@ pub async fn device_cert(
     let domain = &st.config.handle_domain;
     let identity = format!("{handle}@{domain}");
 
+    // The page hands the certs to the window that opened it, and says here
+    // where that window is. Certs over keys that window chose let it sign in
+    // as this person anywhere, so only a broker's window gets them.
+    if !req.return_origin.as_deref().is_some_and(|o| st.config.accepts_wallet(o)) {
+        return Err(AppError::Forbidden.into());
+    }
     let device_pub = parse_pubkey(&req.device_pubkey)?;
     let config_pub = parse_pubkey(&req.config_pubkey)?;
     let asked = req.identity.map(|i| i.trim().to_lowercase()).filter(|i| *i != identity);

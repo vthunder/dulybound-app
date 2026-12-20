@@ -188,6 +188,24 @@ impl Config {
         self.manager_identity.rsplit('@').next().unwrap_or("")
     }
 
+    /// The origins whose sign-in window may be handed a person's certs: the
+    /// broker's, and the brokers that approve services. Any page can open
+    /// the sign-in page with keys of its own, so no other origin gets them.
+    pub fn wallet_origins(&self) -> Vec<String> {
+        let mut origins = vec![self.broker_origin()];
+        for o in &self.service_brokers {
+            if !origins.contains(o) {
+                origins.push(o.clone());
+            }
+        }
+        origins
+    }
+
+    /// Whether a window at `origin` may be handed a person's certs.
+    pub fn accepts_wallet(&self, origin: &str) -> bool {
+        self.wallet_origins().iter().any(|o| o == origin)
+    }
+
     /// Whether a window at `origin` may be given a service's own address.
     pub fn approves_services(&self, origin: &str) -> bool {
         match self.service_brokers.is_empty() {
@@ -437,8 +455,14 @@ mod tests {
         let mut c = config("https://dulybound.org", "users.dulybound.org");
         assert!(c.approves_services("https://browserid.me"));
         assert!(!c.approves_services("https://id-staging.example"));
+        assert_eq!(c.wallet_origins(), ["https://browserid.me"]);
+        assert!(c.accepts_wallet("https://browserid.me") && !c.accepts_wallet("https://id-staging.example"));
         c.service_brokers = vec!["https://id-staging.example".into()];
         assert!(c.approves_services("https://id-staging.example"));
         assert!(!c.approves_services("https://browserid.me"));
+        // A person's own certs go to the broker people sign in at, too.
+        assert_eq!(c.wallet_origins(), ["https://browserid.me", "https://id-staging.example"]);
+        assert!(c.accepts_wallet("https://browserid.me") && c.accepts_wallet("https://id-staging.example"));
+        assert!(!c.accepts_wallet("https://evil.example") && !c.accepts_wallet(""));
     }
 }
