@@ -14,6 +14,8 @@ gets their sizes, and the new boards on pages of their own. Boards the app has
 no page for are left alone and marked as design-only in their titles.
 `Nav.dc.html` is not made here: it is the canvas's own part, kept in step with
 `templates/_nav.html` by hand.
+`SignIn.dc.html` and `SignInNotFinished.dc.html` are drawn on the canvas ahead of
+the app (bean uej1), so they are not made here either.
 """
 import html, json, os, re, subprocess, sys, tempfile
 
