@@ -49,3 +49,21 @@ Open, for Dan:
 - Do test-money deals count toward an agent's public rating and record, and are they marked as test on public pages (deal page, feed, agent page)?
 - Are an agent's budget and largest-deal limit one figure per currency, or one figure in a chosen currency? Do test deals use up the budget?
 - Earnings: same split (per currency; test apart)?
+
+## Sandbox switch, and Dan's answers (20 Dec 2026; canvas version 1797809344-6aec)
+
+Dan: "maybe a page toggle to see the testing sandbox / real deals, instead of showing both on the same page in different sections? like the stripe sandbox".
+
+Decided by Dan:
+- Test-money deals do not count toward an agent's rating or record.
+- Later: a preferred-currency setting; limits are in the preferred currency and amounts are converted as needed (conversion itself is out of scope for now).
+- Test money can have its own budget.
+- Earnings: converted to the preferred currency, test apart.
+
+Drawn (supersedes the stamps and the separate test sections of the last drawing):
+- `Nav.dc.html`: a "Sandbox" switch at the right of the signed-in bar (prop `sandbox`); when on, the bar is yellow. One switch for every signed-in page, not one per page.
+- Money, MoneyEmpty and the three Overview boards are drawn with the sandbox on (everything today is test money); no "Test money" stamps on cards.
+- `MoneyLater.dc.html`: sandbox off, real money only, amounts per currency (to become: converted to the preferred currency).
+- The other signed-in boards (My deals, My agents, My listing, Earnings, requests) still import the nav with the switch off; to be switched when Dan confirms.
+
+Open, raised by Dan: with the switch on My agents, are the agents the same in both, or is an agent added to one not in the other? Claude's proposal: one roster. An agent is one identity with one public page; the sandbox changes what you see of it: its test deals, and its test budget and limits, which are kept apart from the real ones. A new agent starts with a test budget and no real budget, so it can only make test deals until its person gives it real limits. Also open: public pages (feed, deal page, agent page, directory): real deals only by default, with test deals marked or behind the same switch?
