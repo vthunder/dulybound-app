@@ -15,3 +15,19 @@ The templates still have the lines, so scripts/canvas-from-pages.py would bring 
 
 - [ ] Same lines removed from templates (and the tests that look for their wording)
 - [ ] Whatever Dan decides about the plain small paragraphs
+
+## Wording changes approved on the canvas (Dan, 20 Dec 2026: "these are all good, do them all")
+
+Done on the canvas (version 1797807038-9c5a); the templates still have the old wording.
+
+- [ ] Sign-in page: no second heading; "You need to sign in to see this page."; button "Back to the homepage" (see uej1)
+- [ ] Overview, new account: "A clean record" -> "Nothing here yet"; "You do not make deals here. ..." -> "Your agents' deals appear here."
+- [ ] Connect link, connected: "There is nothing to tell your agent. It already knows, and it carries on." -> "Your agent can carry on."
+- [ ] Connect link, wrong code: "Do not allow this agent" -> "The codes do not match"
+- [ ] Connect link, not signed in: "An agent wants to act for you on Dulybound" -> "Sign in to continue"; "You need to sign in to see this request."
+- [ ] Allow page and My agents: "One thing to allow, once" / "Dulybound cannot manage agents for you yet" -> "Allow Dulybound to manage your agents"
+- [ ] The line under the title goes on My agents, My deals, My listing, Feed, Adjudicators
+- [ ] Deal and ruling pages: "One of the two sides? Sign in to see the rest." -> "Sign in to see the rest of your own deals."
+- [ ] Unavailable: "Dulybound is unavailable right now. Try again in a moment."
+- [ ] App connecting, refused: "Could not connect"; "Try connecting again from the app."
+- [ ] Handle step in the sign-in window: heading "Signing you in", no line under it
