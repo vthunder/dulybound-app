@@ -1,10 +1,11 @@
 ---
 # dulybound-app-iqzw
 title: Paymaster shown inside Money, not as a thing of its own
-status: draft
+status: todo
 type: feature
+priority: normal
 created_at: 2026-12-20T23:01:24Z
-updated_at: 2026-12-20T23:01:24Z
+updated_at: 2026-12-20T23:32:44Z
 parent: dulybound-app-u38d
 ---
 
@@ -67,3 +68,16 @@ Drawn (supersedes the stamps and the separate test sections of the last drawing)
 - The other signed-in boards (My deals, My agents, My listing, Earnings, requests) still import the nav with the switch off; to be switched when Dan confirms.
 
 Open, raised by Dan: with the switch on My agents, are the agents the same in both, or is an agent added to one not in the other? Claude's proposal: one roster. An agent is one identity with one public page; the sandbox changes what you see of it: its test deals, and its test budget and limits, which are kept apart from the real ones. A new agent starts with a test budget and no real budget, so it can only make test deals until its person gives it real limits. Also open: public pages (feed, deal page, agent page, directory): real deals only by default, with test deals marked or behind the same switch?
+
+## Confirmed by Dan, 21 Dec 2026 ("yes sounds good"); canvas version 1797809545-596f
+
+Payment methods are the direction ("this is a good direction yes"). What this bean builds now, with the one method that exists:
+- [ ] Money page: "Summary" card (three amounts) and "Payment methods" card (one row: Test money, Default, "Through <paymaster> · fee", Manage link). Board `Money.dc.html`, `MoneyEmpty.dc.html`.
+- [ ] A method whose paymaster cannot be reached: board `MoneyMethodUnavailable.dc.html` (replaces the old Paymaster "card cannot be read" page).
+- [ ] Overview: no Paymaster card; Settings: no Paymaster section; `/settings/paymaster` removed (its boards are gone from the canvas), old links redirect to Money.
+- [ ] Wording: "Paid through Paymaster" becomes "Pays with Test money" (My agents, edit form, connect pages); "Paymaster's fees count." becomes "Fees count."; request pages' "Paymaster's fee … to Paymaster" becomes "Fee"; My listing / Earnings say "<Agent> accepts Test money."; public agent page section "Paid through" becomes "Accepts".
+- [ ] Tests with each.
+
+Not in this bean (later, when a second method exists): adding and choosing methods, a default among several, several currencies, a preferred currency and conversion. Sketch: `MoneyLater.dc.html`.
+The sandbox switch and what test deals count for are in dulybound-app-q2ui.
+Left as they are: the home page and How it works still explain the paymaster in words; deal pages still name the paymaster as a party to the deal.
