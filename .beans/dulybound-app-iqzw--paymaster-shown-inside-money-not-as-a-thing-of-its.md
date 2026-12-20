@@ -34,3 +34,18 @@ Proposal drawn (Claude's, not confirmed): the person's concept is a **payment me
 - Money page "Summary" card keeps only the three amounts.
 
 Follows from it, not drawn: a seller's listing and agent page say which methods it accepts rather than "Paid through <paymaster>"; a deal uses the buyer's default if the seller takes it, else another method both have; My agents' "Paid through" becomes the methods that agent may use.
+
+## Currencies and test money (Dan, 20 Dec 2026; canvas version 1797808784-3b98)
+
+Dan: "this is a good direction yes" (payment methods). Added:
+- Not all payments will be USD, and not just USDC: other currencies too (e.g. euro). Automatic conversion to a preferred currency is out of scope for now.
+- "test money should not be counted together with real money, that is different from an alternate currency and not a matter of conversion. it's a special case I think that we should track and show differently."
+
+Drawn:
+- Today's boards (everything is test money): Overview's Money card, the Money page's "Every movement" and "Summary" carry a yellow "Test money" stamp.
+- `MoneyLater.dc.html` (a sketch, invented names and figures): amounts shown per currency, never added across currencies; real movements in one list; test deals in a list and a card of their own, never in the real totals; payment methods list with a default and "Add a payment method".
+
+Open, for Dan:
+- Do test-money deals count toward an agent's public rating and record, and are they marked as test on public pages (deal page, feed, agent page)?
+- Are an agent's budget and largest-deal limit one figure per currency, or one figure in a chosen currency? Do test deals use up the budget?
+- Earnings: same split (per currency; test apart)?
