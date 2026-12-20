@@ -237,11 +237,33 @@ impl Reply {
 }
 
 pub async fn send(app: &App, request: Request<Body>) -> Reply {
+    let asked = format!("{} {}", request.method(), request.uri());
     let res = app.router.clone().oneshot(request).await.unwrap();
     let status = res.status();
     let headers = res.headers().clone();
     let body = axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap();
-    Reply { status, headers, body: String::from_utf8(body.to_vec()).unwrap() }
+    let reply = Reply { status, headers, body: String::from_utf8(body.to_vec()).unwrap() };
+    keep_page(&asked, &reply);
+    reply
+}
+
+/// With `DULYBOUND_KEEP_PAGES=<folder>`, every page a test is shown is also
+/// written there, named after the test and the request: the app's pages in
+/// every state the tests reach, for bringing the design canvas up to date
+/// (`scripts/canvas-from-pages.py`).
+fn keep_page(asked: &str, reply: &Reply) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let Ok(folder) = std::env::var("DULYBOUND_KEEP_PAGES") else { return };
+    if !reply.header(header::CONTENT_TYPE).starts_with("text/html") {
+        return;
+    }
+    let clean = |s: &str| s.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect::<String>();
+    let test = std::thread::current().name().map(clean).unwrap_or_default();
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let exe = std::env::current_exe().ok().and_then(|p| p.file_stem().map(|s| clean(&s.to_string_lossy()))).unwrap_or_default();
+    let name = format!("{}__{test}__{n:04}__{}__{}.html", exe.split('-').next().unwrap_or_default(), reply.status.as_u16(), clean(&asked.chars().take(80).collect::<String>()));
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(std::path::Path::new(&folder).join(name), &reply.body).unwrap();
 }
 
 /// A signed-in browser: its cookie header and its session's CSRF value.
