@@ -52,7 +52,7 @@
 <div class="li row between"><span class="lbl">With</span><span><a href="{{ r.other.href }}">{{ r.other.name }}</a>{% if r.other.by %} <span class="sm mut">run by {{ r.other.by }}</span>{% endif %}</span></div>
 {% if r.job %}<div class="li row between"><span class="lbl">The job</span><span class="grow" style="text-align: right">{{ r.job }}</span></div>{% endif %}
 <div class="li row between"><span class="lbl">Price</span><span class="amt">{{ r.price }}</span></div>
-<div class="li row between"><span class="lbl">Paymaster&rsquo;s fee</span><span><span class="id">{{ r.paymaster_fee }}</span> to {{ r.paymaster }}</span></div>
+<div class="li row between"><span class="lbl">Fee</span><span class="id">{{ r.paymaster_fee }}</span></div>
 <div class="li row between"><span class="lbl">Adjudicator&rsquo;s fee</span><span><span class="id">{{ r.adjudicator_fee }}</span>, paid only if there is a dispute</span></div>
 <div class="li row between"><span class="lbl">Contribution</span><span><span class="id">{{ r.contribution }}</span>, so <span class="id">{{ r.total }}</span> in all</span></div>
 {% if r.due %}<div class="li row between" style="padding-bottom: 0"><span class="lbl">Due</span><span>By {{ r.due }}</span></div>{% endif %}

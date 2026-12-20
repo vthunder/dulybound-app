@@ -1,5 +1,0 @@
-{# The paymaster's card: who holds the person's money, its fee, and the way to its own pages, where
-   the balance, the ceiling and the payment method are. pay: pay_pages.rs card_vars. Shown in
-   Settings, on /settings/paymaster, on the overview and on Money. #}
-<p class="sm"><span class="b">{{ pay.name }} holds your money.</span> <span class="id mut">{{ pay.identity }}</span> It pays for your deals when the work is done{% if pay.fee %}, for a fee of <span class="id">{{ pay.fee }}</span> of the price, paid by the hiring side{% endif %}. Your balance and the most you may spend in a month are set there.{% if pay.test %} <span class="stamp t-off">Test money</span>{% endif %}</p>
-{% if pay.pages %}<p><a class="btn" href="{{ pay.pages }}">Open {{ pay.name }}</a></p>{% endif %}

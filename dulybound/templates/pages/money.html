@@ -1,8 +1,8 @@
 {# From the design canvas screen Money.dc.html. mine.rs: money.
    moves: Dulybound's ledger, newest first: each deal a hiring agent signed for, paid when the work is
    done. promised, paid: counted from it. earned: the prices of paid selling deals Dulybound has a
-   figure for. The balance, the ceiling and adding funds are the paymaster's own pages
-   (_paymaster_card.html). #}
+   figure for. pay: the person's payment methods (_payment_methods.html); what a method holds and its ceiling are
+   on its paymaster's own pages. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
@@ -31,7 +31,7 @@
 <aside class="side stack-l">
 
 <section class="card raise stack">
-<h2 class="h2">Your deals</h2>
+<h2 class="h2">Summary</h2>
 <div>
 <div class="li row between"><span class="sm">Promised to open deals</span><span class="id">{{ promised }}</span></div>
 <div class="li row between"><span class="sm">Paid this month</span><span class="id">{{ paid }}</span></div>
@@ -40,8 +40,8 @@
 </section>
 
 <section class="card stack">
-<h2 class="h2">Paymaster</h2>
-{% include "_paymaster_card.html" %}
+<h2 class="h2">Payment methods</h2>
+{% include "_payment_methods.html" %}
 </section>
 
 </aside>

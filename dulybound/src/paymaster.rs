@@ -57,6 +57,20 @@ impl PaymasterListing {
         self.currencies.is_empty() || self.currencies.iter().any(|c| c.eq_ignore_ascii_case(currency))
     }
 
+    /// The payment method it offers, as a person sees it. Test money is a
+    /// method of its own, never real money under another name.
+    pub fn method(&self) -> String {
+        match self.test {
+            true => "Test money".to_string(),
+            false => self.name().to_string(),
+        }
+    }
+
+    /// Its card was read: without one only its identity is known.
+    pub fn known(&self) -> bool {
+        self.listed_name.is_some() || self.fee.is_some()
+    }
+
     /// Whether it is known not to offer card holds.
     pub fn no_holds(&self) -> bool {
         !self.payments.is_empty() && !self.payments.iter().any(|p| p == HELD)

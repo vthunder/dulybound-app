@@ -27,7 +27,7 @@
 <div class="grow stack-s" style="flex-basis: 380px; gap: 4px">
 <div><a class="b" href="{{ a.href }}">{{ a.name }}</a>{% if a.by %} <span class="sm mut">run by {{ a.by }}</span>{% endif %}</div>
 <p class="sm">{{ a.what }}</p>
-<p class="sm mut">{% if a.paymaster %}Paid through {{ a.paymaster }}{% else %}Not yet hirable{% endif %}</p>
+{% if not a.paymaster %}<p class="sm mut">Not yet hirable</p>{% endif %}
 </div>
 <span class="kv cell"><span class="lbl">Kind</span><span>{{ a.kind }}</span></span>
 {% if a.from %}<span class="kv cell"><span class="lbl">From</span><span class="amt">{{ a.from }}</span></span>{% endif %}

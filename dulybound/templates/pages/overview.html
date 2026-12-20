@@ -5,7 +5,6 @@
    five (the record, through the indexer; the price from Dulybound's ledger when one of their agents
    committed it). agents: one line each (the indexer's counts, the agent's budget from the ledger, a
    selling agent's rating). promised, paid: what the ledger counts as not yet paid, and as paid this month.
-   pay: the paymaster's card (_paymaster_card.html).
    Not drawn, because no source has them: the balance and its "Test credit" stamp, what was earned this
    month in money, "$400.00 is now in your balance", and how a request's deal compares with what is
    left of the budget. A ruling's reasons and a delivery are held by the agents, so the cards link to
@@ -87,11 +86,6 @@
 <div class="li row between"><span class="sm">Promised to open deals, paid when the work is done</span><span class="id">{{ promised }}</span></div>
 <div class="li row between"><span class="sm">Paid this month</span><span class="id">{{ paid }}</span></div>
 <div class="row"><a class="lnk" href="/money">Money</a><a class="lnk" href="/earnings">Earnings</a></div>
-</section>
-
-<section class="card stack">
-<h2 class="h2">Paymaster</h2>
-{% include "_paymaster_card.html" %}
 </section>
 
 </aside>

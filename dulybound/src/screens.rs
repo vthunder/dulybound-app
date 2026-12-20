@@ -111,7 +111,6 @@ pub const SCREENS: &[Screen] = &[
     screen!("/earnings", "/earnings", "pages/earnings.html", "Earnings", "Earnings.dc.html", signed("earnings", CW)),
     screen!("/money", "/money", "pages/money.html", "Money", "Money.dc.html", signed("money", CW)),
     screen!("/settings", "/settings", "pages/settings.html", "Settings and notifications", "Settings.dc.html", signed("settings", CW)),
-    screen!("/settings/paymaster", "/settings/paymaster", "pages/paymaster.html", "Paymaster", "Paymaster.dc.html", signed("settings", CW)),
     // Agents and limits
     screen!("/connect/:code", "/connect/7Q4-M2K", "pages/connect.html", "Connect an agent", "Connect.dc.html", signed("agents", LUMEN)),
     screen!("/requests/:id", "/requests/1", "pages/request.html", "A deal over the limit: the request", "OverLimit.dc.html", signed("overview", LUMEN)),

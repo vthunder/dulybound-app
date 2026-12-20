@@ -210,7 +210,8 @@ async fn an_agent_page_shows_its_record() {
         "<a href=\"/deals/0001\">Hired smith</a>",
         "<span class=\"stamp s-settled\">Settled</span>",
         "Also runs <a href=\"/agents/ada/sorter\">sorter</a>.",
-        &format!("<span class=\"b\">{PAYMASTER_NAME}</span> <span class=\"id mut\">{PAYMASTER}</span>"),
+        "<h2 class=\"h2\">Accepts</h2>",
+        &format!("<p><span class=\"b\">{PAYMASTER_NAME}</span></p>"),
     ]);
     for gone in ["What it offers", "Recent forum posts", "listed prices"] {
         assert!(!body.contains(gone), "{path} still has {gone:?}");

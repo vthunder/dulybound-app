@@ -201,32 +201,50 @@ fn has(page: &str, wants: &[&str]) {
 }
 
 // --------------------------------------------------------------------------
-// The paymaster section
+// Payment methods
 // --------------------------------------------------------------------------
 
+/// A person sees payment methods, on Money: the paymaster is named under its
+/// method, and has no card or page of its own (bean iqzw).
 #[tokio::test]
-async fn the_paymaster_is_what_its_card_says() {
+async fn payment_methods_are_on_money_and_the_paymaster_is_named_under_its_method() {
     let s = scene().await;
     let app = s.app();
-    for path in ["/settings", "/settings/paymaster", "/money", "/overview"] {
-        has(&s.page(path).await, &["Paymaster holds your money.", "paymaster@pay.test", "$1.00", "href=\"https://pay.test\"", "Test money"]);
+    has(&s.page("/money").await, &[
+        "<h2 class=\"h2\">Summary</h2>",
+        "<h2 class=\"h2\">Payment methods</h2>",
+        "<span class=\"b\">Test money</span><span class=\"stamp t-off\">Default</span>",
+        "Through Paymaster · fee <span class=\"id\">$1.00</span> a deal",
+        "<a class=\"lnk sm\" href=\"https://pay.test\">Manage</a>",
+    ]);
+    // Nowhere is the paymaster a thing of its own, and nowhere does it "hold your money".
+    for path in ["/settings", "/money", "/overview", "/my/agents"] {
+        let page = s.page(path).await;
+        assert!(!page.contains("holds your money") && !page.contains("<h2 class=\"h2\">Paymaster</h2>") && !page.contains("Paid through"), "{path}");
+    }
+    has(&s.page("/my/agents").await, &["<span class=\"sm\">Pays with</span><span class=\"sm\">Test money</span>", "Fees count."]);
+    // Its old page leads to Money.
+    for who in [Some(&s.browser), None] {
+        let gone = get(app, "/settings/paymaster", who).await;
+        assert_eq!((gone.status, gone.location()), (StatusCode::SEE_OTHER, "/money"));
     }
     // Dulybound takes no money and changes no ceiling: those are the paymaster's.
     for path in ["/money/fund", "/money/ceiling", "/settings/paymaster/setup"] {
         let gone = post_form(app, path, Some(&s.browser), &format!("csrf={}&amount=50&ceiling=50", s.browser.csrf)).await;
         assert!(matches!(gone.status, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED), "{path}: {}", gone.status);
     }
-    // One that lists no card, or a record that cannot be read: its identity
-    // is still known, and the page still shows.
+    // One that lists no card, or a record that cannot be read: the method is
+    // shown as unavailable, under what is known of who handles it.
     app.indexer.set_card(None);
-    has(&s.page("/settings/paymaster").await, &["paymaster@pay.test"]);
+    let page = s.page("/money").await;
+    has(&page, &["<span class=\"stamp t-cut\">Unavailable</span>", "Through pay.test"]);
+    assert!(!page.contains("Default") && !page.contains("Test money"), "{page}");
     // A name is the paymaster's own words: escaped.
     let mut card = common::record::paymaster_card();
     card["name"] = json!("<b>Strong</b>");
     app.indexer.set_card(Some(card));
-    let page = s.page("/settings/paymaster").await;
+    let page = s.page("/money").await;
     assert!(page.contains("&lt;b&gt;Strong") && !page.contains("<b>Strong"), "{page}");
-    assert_eq!(get(app, "/settings/paymaster", None).await.status, StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]
@@ -506,7 +524,7 @@ async fn a_signed_deal_is_counted_once() {
     assert_eq!(s.sign(&agreement, "100.00").await.json(), json!({ "ok": true }));
     has(
         &s.page("/my/agents").await,
-        &["Budget used this month", "<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>", "<span class=\"id\">$393.00</span> left until", "Paymaster&rsquo;s fees count."],
+        &["Budget used this month", "<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>", "<span class=\"id\">$393.00</span> left until", "Fees count."],
     );
     has(&s.page("/money").await, &["Promised to open deals</span><span class=\"id\">$107.00</span>"]);
     // No request, no mail.
@@ -616,7 +634,7 @@ async fn over_the_limit_then_allowed_once() {
             "Scout wants a deal over its limit",
             "Needs your answer",
             "The deal is <span class=\"id\">$250.00</span>. Scout&rsquo;s largest single deal is <span class=\"id\">$200.00</span>. It fits this month&rsquo;s budget.",
-            "<span class=\"lbl\">Paymaster&rsquo;s fee</span><span><span class=\"id\">$1.00</span> to Paymaster</span>",
+            "<span class=\"lbl\">Fee</span><span class=\"id\">$1.00</span>",
             "<span class=\"lbl\">Adjudicator&rsquo;s fee</span><span><span class=\"id\">$5.00</span>, paid only if there is a dispute",
             "<span class=\"lbl\">Contribution</span><span><span class=\"id\">$2.50</span>, so <span class=\"id\">$258.50</span> in all",
             "<span class=\"amt\">92</span>",

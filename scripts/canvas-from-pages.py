@@ -15,7 +15,8 @@ no page for are left alone and marked as design-only in their titles.
 `Nav.dc.html` is not made here: it is the canvas's own part, kept in step with
 `templates/_nav.html` by hand.
 `SignIn.dc.html` and `SignInNotFinished.dc.html` are drawn on the canvas ahead of
-the app (bean uej1), so they are not made here either.
+the app (bean uej1), so they are not made here either. `MoneyLater.dc.html` is a
+sketch of a later state (several methods and currencies), kept by hand.
 """
 import html, json, os, re, subprocess, sys, tempfile
 
@@ -46,7 +47,6 @@ BOARDS = [
     ("Earnings", None, None, ("earnings_add_up_the_prices", r"GET__earnings$", 200, "max")),
     ("Money", None, None, ("the_ledger_follows_the_record", r"GET__money$", 200, "max")),
     ("Settings", "17 Settings and notifications", None, ("settings_shows_what_was_allowed", r"GET__settings$", 200, "max")),
-    ("Paymaster", "Paymaster (the app's page; the paymaster's own pages are its own)", None, ("the_paymaster_is_what", r"GET__settings_paymaster$", 200, 2)),
     ("Connect", "A Connect an agent: the request", None, ("a_returning_person_goes_straight", r"GET__connect_", 200, "max")),
     ("OverLimit", None, None, ("over_the_limit_then_allowed_once", r"GET__requests_1$", 200, 0)),
 
@@ -95,7 +95,7 @@ BOARDS = [
     ("MyListingNone", "My listing: no selling agent", "mine", ("only_an_agent_signed_in_as_itself", r"GET__my_listing$", 200, 0)),
     ("EarningsEmpty", "Earnings: none", "mine", (E, r"GET__earnings$", 200, 0)),
     ("MoneyEmpty", "Money: none", "mine", (E, r"GET__money$", 200, 0)),
-    ("PaymasterNone", "Paymaster: its card cannot be read", "mine", ("the_paymaster_is_what", r"GET__settings_paymaster$", 200, 1)),
+    ("MoneyMethodUnavailable", "Money: a payment method cannot be reached", "mine", ("payment_methods_are_on_money", r"GET__money$", 200, 2)),
     ("OverviewNothing", "Overview: agents, and nothing yet", "mine", ("pages_with_nothing_to_show", r"GET__overview$", 200, 0)),
 
     ("HomeEmpty", "Home: an empty record", "public", ("an_empty_record", r"GET__$", 200, 0)),
@@ -123,7 +123,7 @@ ROUTES = [
     (r"/$", "Main"), (r"/how-it-works$", "HowItWorks"), (r"/directory", "Directory"), (r"/feed", "Feed"), (r"/adjudicators", "Adjudicators"),
     (r"/overview", "Overview"), (r"/my/deals/\d+", "MyDeal"), (r"/my/deals", "MyDeals"), (r"/my/agents/edit", "MyAgentsEdit"),
     (r"/my/agents/cut", "MyAgentsCut"), (r"/my/agents", "MyAgents"), (r"/my/listing", "MyListing"), (r"/earnings", "Earnings"), (r"/money", "Money"),
-    (r"/settings/paymaster", "Paymaster"), (r"/settings/allow", "Allow"), (r"/settings", "Settings"), (r"/agents/", "Agent"), (r"/deals/", "Deal"),
+    (r"/settings/paymaster", "Money"), (r"/settings/allow", "Allow"), (r"/settings", "Settings"), (r"/agents/", "Agent"), (r"/deals/", "Deal"),
     (r"/rulings/", "Ruling"), (r"/requests/", "OverLimit"), (r"/connect/", "Connect"), (r"/welcome/handle", "WelcomeHandle"),
 ]
 ACTIVE = {"/directory": "directory", "/feed": "feed", "/adjudicators": "adjudicators", "/how-it-works": "how", "/settings": "settings", "/sign-in": "signin",

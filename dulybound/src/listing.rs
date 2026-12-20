@@ -462,7 +462,7 @@ async fn page(st: &AppState, session: &Session, shown: Shown<'_>, status: Status
             vars.insert("editing".into(), json!(agent.state == AGENT_CONNECTED && (shown.editing || listing.is_none())));
             vars.insert("form".into(), form_vars(listing.as_ref(), shown.typed));
             vars.insert("error".into(), json!(shown.error));
-            vars.insert("paymaster".into(), json!(crate::paymaster::listing(st).await.name()));
+            vars.insert("accepts".into(), json!(crate::paymaster::listing(st).await.method()));
             vars.insert("record".into(), record_vars(st, &agent.identity).await);
         }
         let screen = screens::by_route(MY_LISTING);

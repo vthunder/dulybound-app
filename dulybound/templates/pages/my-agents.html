@@ -5,7 +5,7 @@
    cutting off), error.
    gate: why Dulybound cannot manage agents now ("" when it can): not_yet, run_out,
    withdrawn (at the identity provider), withdrawn_here.
-   pay: the paymaster's card (pay_pages.rs), whose own pages keep the ceiling.
+   pay: the payment method agents pay with or accept (pay_pages.rs).
    Not drawn: "What it has done", the
    description of what an agent does, and the "Test credit" stamp.
    Not on the canvas: the "Cut off" button and its step (the canvas cuts off only at the
@@ -66,7 +66,7 @@
 <div class="line"><label class="lbl" for="deliver_hours">Time to deliver</label><div class="row grow"><input class="in" id="deliver_hours" name="deliver_hours" type="text" value="{{ a.values.deliver_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.deliver_hours }}</span></div>
 <div class="line"><label class="lbl" for="review_hours">Time to review</label><div class="row grow"><input class="in" id="review_hours" name="review_hours" type="text" value="{{ a.values.review_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.review_hours }}</span></div>
 <div class="line"><label class="lbl" for="max_revisions">Rounds of changes</label><div class="row grow"><input class="in" id="max_revisions" name="max_revisions" type="text" value="{{ a.values.max_revisions }}" style="max-width: 72px"><span>at most</span></div><span class="sm mut">Was {{ a.limits.max_revisions }}</span></div>
-<div class="line"><span class="lbl">Paid through</span><span class="grow">{{ pay.name }}</span><span class="sm mut">{% if pay.pages %}<a href="{{ pay.pages }}">Your ceiling is set there</a>{% else %}Your ceiling is set there{% endif %}</span></div>
+<div class="line"><span class="lbl">{% if a.selling %}Accepts{% else %}Pays with{% endif %}</span><span class="grow">{{ pay.method }}</span></div>
 </div>
 {% if a.error %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
 <div class="plain sm">Raising a limit asks you to confirm. Lowering takes effect at once.</div>
@@ -115,13 +115,13 @@
 <div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated {{ a.limits.min_rating }} or higher</span></div>
 {% endif %}
 <div class="li row between"><span class="sm">New deals</span><span class="sm">{% if a.limits.held == "1" %}Card hold{% else %}Paid when the work is done{% endif %}, {{ a.limits.deliver_hours }} h to deliver, {{ a.limits.review_hours }} h to review, up to {{ a.limits.max_revisions }} rounds of changes</span></div>
-<div class="li row between"><span class="sm">Paid through</span><span class="sm">{{ pay.name }}</span></div>
+<div class="li row between"><span class="sm">{% if a.selling %}Accepts{% else %}Pays with{% endif %}</span><span class="sm">{{ pay.method }}</span></div>
 </div>
 {% if a.budget %}
 <div class="stack-s">
 <div class="row between"><span class="lbl">Budget used this month</span><span class="sm"><span class="id">{{ a.budget.used }}</span> of <span class="id">{{ a.budget.of }}</span></span></div>
 <div class="bar" role="img" aria-label="{{ a.budget.used }} used of {{ a.budget.of }}"><div style="width: {{ a.budget.pct }}%; background: #141214"></div></div>
-<span class="sm mut"><span class="id">{{ a.budget.left }}</span> left until {{ a.budget.until }}. Paymaster&rsquo;s fees count.</span>
+<span class="sm mut"><span class="id">{{ a.budget.left }}</span> left until {{ a.budget.until }}. Fees count.</span>
 </div>
 {% endif %}
 <div>

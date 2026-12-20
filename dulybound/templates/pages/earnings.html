@@ -62,8 +62,8 @@
 
 <section class="plain stack">
 <h2 class="h2">Being paid</h2>
-<p class="sm">{% if any %}{{ who }} {% if many %}are{% else %}is{% endif %} paid{% else %}A selling agent is paid{% endif %} through {{ pay.name }}, your paymaster, when the buyer accepts the work. What it pays you goes to your balance there.</p>
-<a class="btn" href="/money">See your money</a>
+{% if any %}<p class="sm">{{ who }} {% if many %}accept{% else %}accepts{% endif %} {{ pay.method }}.</p>
+{% endif %}<a class="btn" href="/money">See your money</a>
 </section>
 
 </aside>

@@ -221,7 +221,8 @@ async fn the_overview_is_drawn_from_the_record_the_ledger_and_the_requests() {
 
     // Money: what the ledger has not seen paid, and what was paid this month.
     assert!(body.contains("<span class=\"id\">$283.20</span>") && body.contains("<span class=\"id\">$401.00</span>"), "{body}");
-    assert!(body.contains("Paymaster holds your money."));
+    // The paymaster has no card of its own here: payment methods are on Money.
+    assert!(!body.contains("holds your money") && !body.contains("<h2 class=\"h2\">Paymaster</h2>"));
 }
 
 #[tokio::test]

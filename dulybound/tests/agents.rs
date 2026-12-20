@@ -130,8 +130,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
         "name=\"name\" type=\"text\" value=\"Scout\"",
         "name=\"budget\" type=\"text\" value=\"$500.00\"",
         "Asked for $200.00",
-        "Add funds and set your ceiling there",
-        "<span class=\"b\">Paymaster</span>",
+        "<span class=\"lbl\">Pays with</span><div class=\"grow\"><span class=\"b\">Test money</span></div>",
         "id=\"allow\" disabled",
     ] {
         assert!(request.body.contains(text), "the request lacks {text:?}");

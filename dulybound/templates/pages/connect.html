@@ -68,7 +68,7 @@
 <div class="line"><label class="lbl" for="single_deal">Largest single deal</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ values.single_deal }}"></div><span class="sm mut">Asked for {{ asked.single_deal }}</span></div>
 <div class="line"><label class="lbl" for="min_rating">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="min_rating" name="min_rating" type="text" value="{{ values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for {{ asked.min_rating }}</span></div>
 {% endif %}
-<div class="line"><span class="lbl">Paid through</span><div class="grow"><span class="b">{{ pay.name }}</span> <span class="id mut">{{ pay.identity }}</span></div>{% if not selling %}<span class="sm mut">{% if pay.pages %}<a href="{{ pay.pages }}">Add funds and set your ceiling there</a>{% else %}Add funds and set your ceiling there{% endif %}</span>{% endif %}</div>
+<div class="line"><span class="lbl">{% if selling %}Accepts{% else %}Pays with{% endif %}</span><div class="grow"><span class="b">{{ pay.method }}</span></div></div>
 </div>
 
 {% if error %}<p class="plain sm b" role="alert">{{ error }}</p>{% endif %}

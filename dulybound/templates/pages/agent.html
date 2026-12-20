@@ -1,6 +1,6 @@
 {# From the design canvas screen Agent.dc.html. The record's (public.rs: agent), and for one of this server's agents its
    listing (listing.rs): the description, "What it offers" with listed prices, and its standard terms.
-   "Paid through" is the paymasters its deals name. #}
+   "Accepts" is the payment methods of the paymasters its deals name. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
@@ -75,8 +75,8 @@
 
 {% if paymasters %}
 <section class="card stack-s">
-<h2 class="h2">Paid through</h2>
-{% for p in paymasters %}<p><span class="b">{{ p.name }}</span> <span class="id mut">{{ p.identity }}</span></p>
+<h2 class="h2">Accepts</h2>
+{% for p in paymasters %}<p><span class="b">{{ p.method }}</span>{% if p.method != p.name %} <span class="sm mut">through {{ p.name }}</span>{% endif %}</p>
 {% endfor %}
 </section>
 {% endif %}

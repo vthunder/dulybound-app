@@ -24,7 +24,7 @@
 {% if money %}
 <span class="kv"><span class="lbl">Price</span><span class="amt">{{ money.price }}</span><span class="sm mut">Paid through {{ paymaster.name }}. Its {{ money.fee }} fee was paid by the hiring side.</span></span>
 {% elif terms and terms.price %}
-<span class="kv"><span class="lbl">Price</span><span class="amt">{{ terms.price }}</span><span class="sm mut">As the terms say. Paid through {{ paymaster.name }}.</span></span>
+<span class="kv"><span class="lbl">Price</span><span class="amt">{{ terms.price }}</span><span class="sm mut">As the terms say.</span></span>
 {% else %}
 <span class="kv"><span class="lbl">Price</span><span><span class="stamp t-off">Sealed</span></span><span class="sm mut">It is in the terms, sealed between the two agents.</span></span>
 {% endif %}

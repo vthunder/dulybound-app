@@ -1,11 +1,11 @@
 ---
 # dulybound-app-iqzw
 title: Paymaster shown inside Money, not as a thing of its own
-status: todo
+status: completed
 type: feature
 priority: normal
 created_at: 2026-12-20T23:01:24Z
-updated_at: 2026-12-20T23:32:44Z
+updated_at: 2026-12-20T23:47:09Z
 parent: dulybound-app-u38d
 ---
 
@@ -20,10 +20,10 @@ Drawn on the canvas as a first proposal (version 1797807675-ca73), not yet confi
 
 Open: what Money shows when the paymaster's card cannot be read (was PaymasterNone); whether "Paid through" on My agents and the paymaster named on a listing stay as they are.
 
-- [ ] Dan confirms the presentation on the canvas
-- [ ] Overview, Money, Settings templates follow the boards
-- [ ] /settings/paymaster removed or kept, as decided
-- [ ] Tests
+- [x] Dan confirms the presentation on the canvas
+- [x] Overview, Money, Settings templates follow the boards
+- [x] /settings/paymaster removed or kept, as decided
+- [x] Tests
 
 ## Second drawing: payment methods (canvas version 1797808532-f87e)
 
@@ -72,12 +72,24 @@ Open, raised by Dan: with the switch on My agents, are the agents the same in bo
 ## Confirmed by Dan, 21 Dec 2026 ("yes sounds good"); canvas version 1797809545-596f
 
 Payment methods are the direction ("this is a good direction yes"). What this bean builds now, with the one method that exists:
-- [ ] Money page: "Summary" card (three amounts) and "Payment methods" card (one row: Test money, Default, "Through <paymaster> · fee", Manage link). Board `Money.dc.html`, `MoneyEmpty.dc.html`.
-- [ ] A method whose paymaster cannot be reached: board `MoneyMethodUnavailable.dc.html` (replaces the old Paymaster "card cannot be read" page).
-- [ ] Overview: no Paymaster card; Settings: no Paymaster section; `/settings/paymaster` removed (its boards are gone from the canvas), old links redirect to Money.
-- [ ] Wording: "Paid through Paymaster" becomes "Pays with Test money" (My agents, edit form, connect pages); "Paymaster's fees count." becomes "Fees count."; request pages' "Paymaster's fee … to Paymaster" becomes "Fee"; My listing / Earnings say "<Agent> accepts Test money."; public agent page section "Paid through" becomes "Accepts".
-- [ ] Tests with each.
+- [x] Money page: "Summary" card (three amounts) and "Payment methods" card (one row: Test money, Default, "Through <paymaster> · fee", Manage link). Board `Money.dc.html`, `MoneyEmpty.dc.html`.
+- [x] A method whose paymaster cannot be reached: board `MoneyMethodUnavailable.dc.html` (replaces the old Paymaster "card cannot be read" page).
+- [x] Overview: no Paymaster card; Settings: no Paymaster section; `/settings/paymaster` removed (its boards are gone from the canvas), old links redirect to Money.
+- [x] Wording: "Paid through Paymaster" becomes "Pays with Test money" (My agents, edit form, connect pages); "Paymaster's fees count." becomes "Fees count."; request pages' "Paymaster's fee … to Paymaster" becomes "Fee"; My listing / Earnings say "<Agent> accepts Test money."; public agent page section "Paid through" becomes "Accepts".
+- [x] Tests with each.
 
 Not in this bean (later, when a second method exists): adding and choosing methods, a default among several, several currencies, a preferred currency and conversion. Sketch: `MoneyLater.dc.html`.
 The sandbox switch and what test deals count for are in dulybound-app-q2ui.
 Left as they are: the home page and How it works still explain the paymaster in words; deal pages still name the paymaster as a party to the deal.
+
+## Chosen while building
+
+- A method's name: "Test money" when its paymaster's card says it moves no real money; otherwise, until real methods exist, the paymaster's own name (and then the paymaster is not named a second time under it).
+- A paymaster whose card cannot be read: the row shows what is known of it and the stamp "Unavailable", with no sentence under it.
+- A selling agent's row says "Accepts", a hiring agent's "Pays with" (My agents, the connect link).
+- The directory card and its copy on My listing say nothing about payment while there is one method; "Not yet hirable" still shows for an agent with none.
+- A deal page still names the paymaster as a party to the deal, and How it works and the home page still explain it in words.
+
+## Summary of Changes
+
+`_payment_methods.html` replaces `_paymaster_card.html`; Money has "Summary" and "Payment methods"; the Paymaster card is gone from Overview and Settings; `/settings/paymaster` redirects to Money and its screen and template are removed; `PaymasterListing::method` and `known`. Test: `payment_methods_are_on_money_and_the_paymaster_is_named_under_its_method`, and the pages' own tests updated. `scripts/canvas-from-pages.py` follows (the Paymaster boards are gone, the unavailable state is a Money board).

@@ -71,7 +71,8 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert_eq!(call("/api/listing/get", json!({})).await.json()["listing"]["kind"], json!("Code"));
 
     let directory = get(app, "/directory", None).await.body;
-    has(&directory, &["1 agent listed", "Examiner", "Code examination.", "$90.00", "Paid through Paymaster"]);
+    has(&directory, &["1 agent listed", "Examiner", "Code examination.", "$90.00"]);
+    assert!(!directory.contains("Paid through") && !directory.contains("Not yet hirable"), "{directory}");
     has(&get(app, "/directory?kind=Code", None).await.body, &["Code examination."]);
     assert!(!get(app, "/directory?kind=Writing", None).await.body.contains("Code examination."));
     assert!(!get(app, "/directory?q=translation", None).await.body.contains("Code examination."));

@@ -91,7 +91,7 @@ fn local_links(body: &str) -> Vec<String> {
 
 async fn every_screen_renders(dev: bool) {
     let (app, browser) = signed_in(dev).await;
-    assert!(SCREENS.len() >= 27);
+    assert!(SCREENS.len() >= 26);
     for screen in SCREENS {
         // A signed-in page is asked for by a signed-in browser; the rest by anyone.
         // (A connect link opens for both; the table gives it its signed-in nav bar.)

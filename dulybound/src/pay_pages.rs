@@ -1,14 +1,12 @@
-//! The Paymaster section of Settings and its page, and the budget on My
-//! agents.
+//! The person's payment methods, and the budget on My agents.
 //!
-//! The paymaster holds the person's money, keeps their ceiling and pays for
-//! their deals when the work is done. Dulybound shows who it is and where its
-//! own pages are, and nothing of the account: the person sees that there.
+//! A person sees payment methods, on Money; a paymaster is who handles one.
+//! Today there is one method, the one this server's paymaster offers. It
+//! charges through its processor when the work is done; what a method holds
+//! and its ceiling are on the paymaster's own pages, not here.
 
-use axum::extract::State;
 use axum::response::Response;
-use serde_json::{json, Map, Value};
-use tower_cookies::Cookies;
+use serde_json::{json, Value};
 
 use crate::error::AppError;
 use crate::limits;
@@ -16,16 +14,17 @@ use crate::money;
 use crate::paymaster;
 use crate::record;
 use crate::requests::pct;
-use crate::routes::{html, nav_for, person, AppState, Shared};
+use crate::routes::{redirect, AppState};
 use crate::store::{Agent, AGENT_CONNECTED};
 
-const PAGE: &str = "/settings/paymaster";
-
-/// The paymaster, as every page that names it draws it: who it is, its fee,
-/// where the person's account is, and whether it moves real money.
+/// The payment method, as every page that names it draws it: what a person
+/// calls it, the paymaster that handles it and its fee, where it is managed,
+/// and whether its card could be read.
 pub(crate) async fn card_vars(st: &AppState) -> Value {
     let p = paymaster::listing(st).await;
     json!({
+        "method": p.method(),
+        "known": p.known(),
         "name": p.name(),
         "identity": p.identity,
         "fee": p.fee_words(),
@@ -38,14 +37,9 @@ pub(crate) async fn card_vars(st: &AppState) -> Value {
 // --------------------------------------------------------------------------
 // GET /settings/paymaster
 // --------------------------------------------------------------------------
-pub async fn paymaster_page(State(st): State<Shared>, cookies: Cookies) -> Response {
-    let session = match person(&st, &cookies, PAGE) {
-        Ok(s) => s,
-        Err(away) => return away,
-    };
-    let mut vars = Map::new();
-    vars.insert("pay".into(), card_vars(&st).await);
-    html(st.views.page("pages/paymaster.html", crate::screens::by_route(PAGE).title, nav_for(&st, "settings", Some(&session)), &st.config.origin, vars))
+/// The paymaster's page is gone: payment methods are on Money.
+pub async fn paymaster_page() -> Response {
+    redirect("/money")
 }
 
 // --------------------------------------------------------------------------

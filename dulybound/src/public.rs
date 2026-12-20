@@ -19,6 +19,7 @@ use tower_cookies::Cookies;
 
 use crate::error::AppError;
 use crate::indexer::{IndexError, Record};
+use crate::paymaster::PaymasterListing;
 use crate::record::{self, count, text, time, Names, Services, Sides, Stage};
 use crate::routes::{current_session, encode_query_value, nav_for, AppState, Shared};
 use crate::screens;
@@ -424,7 +425,10 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
     for deal in &deals.rows {
         let paymaster = text(deal, "paymaster");
         if !paymaster.is_empty() {
-            through.entry(paymaster).or_insert_with(|| json!({ "name": paymaster_names.name(&n, paymaster), "identity": paymaster }));
+            through.entry(paymaster).or_insert_with(|| {
+                let card = paymasters.iter().find(|r| text(r, "name") == paymaster).map(|r| &r["listing"]).unwrap_or(&Value::Null);
+                json!({ "name": paymaster_names.name(&n, paymaster), "identity": paymaster, "method": PaymasterListing::from_card(paymaster, card).method() })
+            });
         }
     }
 

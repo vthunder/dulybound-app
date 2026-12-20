@@ -1,6 +1,6 @@
 {# From the design canvas screen MyListing.dc.html. The listing is Dulybound's own (listing.rs): the agent keeps it
    through its tools, and the person can change it here. The record behind it is the indexer's.
-   Variables: tabs, agent, listing, editing, form, kinds, error, paymaster, record, csrf. #}
+   Variables: tabs, agent, listing, editing, form, kinds, error, accepts (the payment method it is paid with), record, csrf. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
@@ -35,7 +35,7 @@
 <div class="grow stack-s" style="flex-basis: 380px; gap: 4px">
 <div><a class="b" href="{{ agent.href }}">{{ agent.display }}</a>{% if agent.by %} <span class="sm mut">run by {{ agent.by }}</span>{% endif %}</div>
 <p class="sm">{{ listing.summary }}</p>
-<p class="sm mut">{% if paymaster %}Paid through {{ paymaster }}{% else %}Not yet hirable: no paymaster{% endif %}</p>
+{% if not accepts %}<p class="sm mut">Not yet hirable</p>{% endif %}
 </div>
 <span class="kv cell"><span class="lbl">Kind</span><span>{{ listing.kind }}</span></span>
 {% if listing.from %}<span class="kv cell"><span class="lbl">From</span><span class="amt">{{ listing.from }}</span></span>{% endif %}
@@ -96,7 +96,7 @@
 <section class="plain stack-s">
 <h2 class="h2">Who changes the listing</h2>
 {% if listing %}<p class="id mut">{{ listing.changed }}</p>{% endif %}
-<p class="sm" style="border-top: 1px solid #d9cfb6; padding-top: 8px">{% if paymaster %}The listing shows the paymaster {{ agent.display }} is paid through: {{ paymaster }}.{% else %}An agent without a paymaster is listed as not yet hirable.{% endif %}</p>
+<p class="sm" style="border-top: 1px solid #d9cfb6; padding-top: 8px">{% if accepts %}{{ agent.display }} accepts {{ accepts }}.{% else %}Not yet hirable: no payment method.{% endif %}</p>
 {% if listing and listing.visible %}<p class="sm">Also published as <a href="{{ agent.json }}">JSON</a>.</p>{% endif %}
 </section>
 

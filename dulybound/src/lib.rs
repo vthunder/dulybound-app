@@ -150,6 +150,8 @@ pub fn build_router(state: Shared) -> Router {
         .route("/internal/mcp/signed", post(hosted::internal_signed))
         .route("/internal/mcp/share", post(hosted::internal_share))
         .route("/internal/mcp/listing", post(hosted::internal_listing))
+        // Gone: payment methods are on Money.
+        .route("/settings/paymaster", get(pay_pages::paymaster_page))
         .merge(mint)
         .merge(oauth_routes);
     for screen in screens::SCREENS {
@@ -163,7 +165,6 @@ pub fn build_router(state: Shared) -> Router {
             "/money" => router.route(screen.route, get(mine::money)),
             "/earnings" => router.route(screen.route, get(mine::earnings)),
             "/settings" => router.route(screen.route, get(routes::settings)),
-            "/settings/paymaster" => router.route(screen.route, get(pay_pages::paymaster_page)),
             "/requests/:id" => router.route(screen.route, get(requests::request_page)),
             "/my/agents" => router.route(screen.route, get(my_agents::my_agents)),
             "/my/listing" => router.route(screen.route, get(listing::my_listing)),
