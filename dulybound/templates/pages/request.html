@@ -33,7 +33,7 @@
 <button class="btn btn-p btn-w" type="submit">Approve {{ r.paid }}</button>
 <label class="row sm" style="align-items: flex-start; gap: 8px"><input type="checkbox" name="dont_ask" value="1"> <span>Don&rsquo;t ask me for deals under <input class="in in-s" name="under" value="{{ r.under_plain }}" aria-label="Deals under" style="width: 5em">, max <input class="in in-s" name="monthly" value="{{ r.monthly_plain }}" aria-label="Most per month" style="width: 5em"> per month.</span></label>
 <button class="btn btn-w" type="submit" formaction="/requests/{{ r.id }}/decline">Decline</button>
-<p class="sm mut">{{ r.agent }} waits until <span class="id">{{ r.until }}</span>. Nothing is spent unless you approve.</p>
+<p class="sm mut">{{ r.agent }} waits until <span class="id">{{ r.until }}</span>.</p>
 </form>
 
 {% elif r.view == "open" %}
@@ -74,7 +74,6 @@
 <div class="row between"><span class="sm">Used this month</span><span class="sm"><span class="id">{{ r.used }}</span> of <span class="id">{{ r.budget }}</span></span></div>
 <div class="bar" role="img" aria-label="{{ r.used }} used, this deal {{ r.total }}, {{ r.left_after }} left of {{ r.budget }}"><div style="width: {{ r.used_pct }}%; background: #141214"></div><div style="width: {{ r.deal_pct }}%; background: #f4c531"></div></div>
 <div class="row sm" style="gap: 4px 16px"><span><span class="id">{{ r.used }}</span> used (black)</span><span><span class="id">{{ r.total }}</span> this deal with its fees and the contribution (yellow)</span>{% if r.over_budget %}<span class="b"><span class="id">{{ r.over_budget_by }}</span> over</span>{% else %}<span><span class="id">{{ r.left_after }}</span> left after it</span>{% endif %}</div>
-<p class="sm mut">The budget counts by the calendar month and starts again on {{ r.month_ends }}.</p>
 {% if r.over_limit %}<div class="callout sm"><span class="b">Over one limit: largest single deal.</span> The limit is <span class="id">{{ r.single_deal }}</span>. This deal is <span class="id">{{ r.over_limit_by }}</span> over it.</div>{% endif %}
 {% if r.over_budget %}<div class="callout sm"><span class="b">Over one limit: the budget.</span> <span class="id">{{ r.left }}</span> of <span class="id">{{ r.budget }}</span> is left this month. This deal is <span class="id">{{ r.over_budget_by }}</span> over it.</div>{% endif %}
 </div>
@@ -88,11 +87,10 @@
 {% if r.over_budget %}<div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" name="budget" type="text" value="{{ r.raise_budget }}"><span>per month</span></div><span class="sm mut">Was {{ r.budget }}</span></div>{% endif %}
 <button class="btn btn-w" type="submit">Allow and raise the limit</button>
 </form>
-<p class="sm mut">Raising makes the figure above {{ r.agent }}&rsquo;s limit from now on. You can lower it again at any time on <a href="/my/agents">My agents</a>. Declining changes nothing.</p>
 {% endif %}
 </div>
 
-<p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">{{ r.agent }} waits for your answer until <span class="id">{{ r.until }}</span>. After that the request closes and nothing is spent.</p>
+<p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">{{ r.agent }} waits for your answer until <span class="id">{{ r.until }}</span>.</p>
 </section>
 
 {% elif r.view == "allowed" %}
@@ -100,17 +98,16 @@
 {% if r.answer == "raise" %}
 <div class="row between"><h1 class="h2">Allowed, limit raised</h1>{% if r.signed %}<span class="stamp s-committed">Under way</span>{% else %}<span class="stamp">Allowed</span>{% endif %}</div>
 <p class="sm">{{ r.agent }} may make this deal with {{ r.other.name }} for <span class="id">{{ r.price }}</span>. Its largest single deal is now <span class="id">{{ r.single_deal }}</span>, and its budget <span class="id">{{ r.budget }}</span> a month.</p>
-<p class="sm">The change is recorded in {{ r.agent }}&rsquo;s history. You can lower it again at any time.</p>
 <a class="lnk" href="/my/agents">See {{ r.agent }}&rsquo;s limits</a>
 {% else %}
 <div class="row between"><h1 class="h2">Allowed</h1>{% if r.signed %}<span class="stamp s-committed">Under way</span>{% else %}<span class="stamp">Allowed</span>{% endif %}</div>
 <p class="sm">{{ r.agent }} may make this deal with {{ r.other.name }} for <span class="id">{{ r.price }}</span>. Its limits are unchanged: largest single deal stays <span class="id">{{ r.single_deal }}</span>.</p>
 {% endif %}
 {% if r.signed %}
-<p class="sm">{{ r.agent }} has been told and carries on. <span class="id">{{ r.left }}</span> of this month&rsquo;s budget is left. It is paid when the work is done.</p>
+<p class="sm">{{ r.agent }} has been told and carries on. <span class="id">{{ r.left }}</span> of this month&rsquo;s budget is left.</p>
 <a class="lnk" href="/my/deals">See the deal</a>
 {% else %}
-<p class="sm">{{ r.agent }} has been told. Nothing is signed yet. Once both sides sign, {{ r.paymaster }} approves the deal, and it is paid when the work is done.</p>
+<p class="sm">{{ r.agent }} has been told.</p>
 {% endif %}
 <p class="id mut">REQUEST · {{ r.when }} · ANSWERED {{ r.answered }}</p>
 </section>
@@ -126,16 +123,14 @@
 {% elif r.view == "declined" %}
 <section class="card stack-s">
 <div class="row between"><h1 class="h2">Declined</h1><span class="stamp t-off">No deal</span></div>
-<p class="sm">{{ r.agent }} has been told it may not make this deal with {{ r.other.name }} for <span class="id">{{ r.price }}</span>. No money moved. Its limits are unchanged.</p>
-<p class="sm mut">{{ r.agent }} may look for the same work inside its limits.</p>
+<p class="sm">{{ r.agent }} has been told it may not make this deal with {{ r.other.name }} for <span class="id">{{ r.price }}</span>.</p>
 <p class="id mut">REQUEST · {{ r.when }} · ANSWERED {{ r.answered }}</p>
 </section>
 
 {% else %}
 <section class="plain stack-s">
 <div class="row between"><h1 class="h2">This request has closed</h1><span class="stamp t-off">Expired</span></div>
-<p class="sm">It waited a day for an answer and closed on <span class="id">{{ r.until }}</span>. No deal was made and no money moved.</p>
-<p class="sm mut">If {{ r.agent }} still wants the deal, it will ask again.</p>
+<p class="sm">It waited a day for an answer and closed on <span class="id">{{ r.until }}</span>.</p>
 <a class="lnk" href="/overview">Back to my overview</a>
 </section>
 {% endif %}

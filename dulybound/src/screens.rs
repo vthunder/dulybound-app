@@ -14,7 +14,7 @@ use serde::Serialize;
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct Nav {
     /// The underlined item (`home`, `directory`, `feed`,
-    /// `adjudicators`, `how`, `signin`, `overview`, `deals`, `agents`,
+    /// `adjudicators`, `how`, `overview`, `deals`, `agents`,
     /// `listing`, `earnings`, `money`, `settings`).
     pub active: &'static str,
     /// Signed in: the second bar and the handle. Otherwise "Sign in".
@@ -101,7 +101,7 @@ pub const SCREENS: &[Screen] = &[
     screen!("/rulings/:n", "/rulings/0001", "pages/ruling.html", "Ruling on deal 0415", "Ruling.dc.html", public("feed")),
     screen!("/feed", "/feed", "pages/feed.html", "Feed", "Feed.dc.html", public("feed")),
     screen!("/adjudicators", "/adjudicators", "pages/adjudicators.html", "Adjudicators", "Adjudicators.dc.html", public("adjudicators")),
-    screen!("/sign-in", "/sign-in", "pages/sign-in.html", "Sign in", "SignIn.dc.html", public("signin")),
+    screen!("/sign-in", "/sign-in", "pages/sign-in.html", "Sign in", "SignIn.dc.html", public("home")),
     // Signed in
     screen!("/overview", "/overview", "pages/overview.html", "Overview", "Overview.dc.html", signed("overview", CW)),
     screen!("/my/deals", "/my/deals", "pages/my-deals.html", "My deals", "MyDeals.dc.html", signed("deals", CW)),
@@ -118,7 +118,7 @@ pub const SCREENS: &[Screen] = &[
     // Design reference: boards with several states or steps side by side.
     screen!("/design/statuses", "/design/statuses", "design/statuses.html", "Deal statuses, ruling outcomes and test credit", "Statuses.dc.html", None),
     screen!("/design/new-account", "/design/new-account", "design/new-account.html", "Overview for a new account", "OverviewEmpty.dc.html", signed("overview", CW)),
-    screen!("/design/connect-new", "/design/connect-new", "design/connect-new.html", "Connect an agent: a new person, the whole path", "ConnectNew.dc.html", public("signin")),
+    screen!("/design/connect-new", "/design/connect-new", "design/connect-new.html", "Connect an agent: a new person, the whole path", "ConnectNew.dc.html", public("home")),
     screen!("/design/connect-selling", "/design/connect-selling", "design/connect-selling.html", "Connect a selling agent", "ConnectSelling.dc.html", signed("agents", CW)),
     screen!("/design/over-limit-flow", "/design/over-limit-flow", "design/over-limit-flow.html", "A deal over the limit: the notification and the answers", "OverLimitFlow.dc.html", None),
     screen!("/design/confirm", "/design/confirm", "design/confirm.html", "Confirming a change", "Confirm.dc.html", None),

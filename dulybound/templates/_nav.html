@@ -1,5 +1,6 @@
 {# The nav bar shared by every screen, from the design canvas Nav.dc.html.
-   nav.active: which item is underlined; nav.signed: the second bar and the handle; nav.who: the handle (routes.rs nav_for). #}
+   nav.active: which item is underlined; nav.signed: the second bar and the handle; nav.who: the handle (routes.rs nav_for). Signed out, "Sign in" opens the sign-in window
+   where the person is (static/sign-in.js, loaded by base.html when nav.broker is set). #}
 <nav aria-label="Dulybound" style="background: #0f5a66; border-bottom: 2px solid #141214">
 <div style="max-width: 1120px; margin: 0 auto; padding: 0 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px">
 <a class="nv" href="/" style="font-size: 18px; margin-right: 8px">Dulybound</a>
@@ -9,7 +10,7 @@
 <a class="nv" href="/how-it-works" style="border-bottom-color: {{ 'currentColor' if nav.active == 'how' else 'transparent' }}">How it works</a>
 <span style="flex: 1 1 0"></span>
 {% if nav.signed %}<a class="nv" href="/settings" style="border-bottom-color: {{ 'currentColor' if nav.active == 'settings' else 'transparent' }}">{{ nav.who }}</a>
-{% else %}<a class="nv" href="/sign-in" style="border-bottom-color: {{ 'currentColor' if nav.active == 'signin' else 'transparent' }}">Sign in</a>{% endif %}
+{% else %}<a class="nv" href="/sign-in" data-sign-in style="border-bottom-color: transparent">Sign in</a>{% endif %}
 </div>
 </nav>
 {% if nav.signed %}

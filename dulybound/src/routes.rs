@@ -270,9 +270,10 @@ pub(crate) fn person(st: &AppState, cookies: &Cookies, back: &str) -> Result<Ses
 // --------------------------------------------------------------------------
 
 /// The nav bar of a real page: the person's handle when signed in.
-pub(crate) fn nav_for(_st: &AppState, active: &str, session: Option<&Session>) -> Value {
+pub(crate) fn nav_for(st: &AppState, active: &str, session: Option<&Session>) -> Value {
     let who = session.and_then(|s| s.account.handle.as_deref()).map(|h| format!("@{h}"));
-    json!({ "active": active, "signed": who.is_some(), "who": who.unwrap_or_default() })
+    // Signed out, every page can open the sign-in window: `broker` is where its script is.
+    json!({ "active": active, "signed": who.is_some(), "who": who.unwrap_or_default(), "broker": st.config.broker_origin() })
 }
 
 fn screen_nav(st: &AppState, screen: &Screen, session: Option<&Session>) -> Value {
@@ -340,7 +341,27 @@ pub struct NextQuery {
     pub next: Option<String>,
 }
 
-pub async fn sign_in(State(st): State<Shared>, cookies: Cookies, Query(q): Query<NextQuery>) -> Response {
+// The sign-in page is never the first step: "Sign in" opens the sign-in
+// window on the page the person is on (static/sign-in.js). The page is what a
+// signed-out visitor gets at a signed-in page's address, and where a sign-in
+// that did not finish lands (`failed`: closed, refused, unloaded, or anything).
+#[derive(Deserialize)]
+pub struct SignInQuery {
+    pub next: Option<String>,
+    pub failed: Option<String>,
+}
+
+/// Why a sign-in did not finish, in words. Only these: nothing a link carries is shown.
+fn why_not_finished(code: &str) -> &'static str {
+    match code {
+        "closed" => "The sign-in window was closed before it was done.",
+        "refused" => "The sign-in could not be verified.",
+        "unloaded" => "The sign-in window could not be opened.",
+        _ => "The sign-in could not be completed.",
+    }
+}
+
+pub async fn sign_in(State(st): State<Shared>, cookies: Cookies, Query(q): Query<SignInQuery>) -> Response {
     let next = safe_next(q.next.as_deref());
     match current_session(&st, &cookies) {
         Err(e) => return e.into_response(),
@@ -350,8 +371,8 @@ pub async fn sign_in(State(st): State<Shared>, cookies: Cookies, Query(q): Query
         Ok(None) => {}
     }
     let mut vars = Map::new();
-    vars.insert("broker".into(), json!(st.config.broker_origin()));
     vars.insert("next".into(), json!(next));
+    vars.insert("why".into(), json!(q.failed.as_deref().map(why_not_finished)));
     render_screen(&st, screens::by_route("/sign-in"), None, vars)
 }
 
@@ -472,7 +493,7 @@ fn handle_page(st: &AppState, session: &Session, page: HandlePage<'_>, status: S
     let body = st.views.page(
         "pages/welcome-handle.html",
         "Choose your handle",
-        nav_for(st, "signin", None),
+        nav_for(st, "home", None),
         &st.config.origin,
         vars,
     );

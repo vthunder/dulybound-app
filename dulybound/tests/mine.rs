@@ -230,7 +230,8 @@ async fn an_account_with_no_agent_gets_the_new_account_overview() {
     let browser = sign_in_with_handle(&app, "nell@example.com", "nell").await;
     let reply = get(&app, "/overview", Some(&browser)).await;
     assert_eq!(reply.status, StatusCode::OK);
-    assert!(reply.body.contains("A clean record"));
+    assert!(reply.body.contains("Nothing here yet") && reply.body.contains("Your agents&rsquo; deals appear here."));
+    assert!(!reply.body.contains("starts with test credit"));
     // No agent, no deals: the record is not asked.
     assert!(!app.indexer.calls().iter().any(|c| c.contains("grantor")), "{:?}", app.indexer.calls());
 }
@@ -574,7 +575,7 @@ async fn pages_with_nothing_to_show_say_so() {
     for (path, text) in [
         ("/overview", "No deals yet."),
         ("/my/deals", "No deals yet."),
-        ("/money", "Nothing yet. When one of your hiring agents makes a deal, it is here."),
+        ("/money", "<p class=\"li sm\">Nothing yet.</p>"),
         ("/earnings", "None of your agents works for others yet."),
     ] {
         let reply = get(&app, path, Some(&browser)).await;
@@ -600,7 +601,7 @@ async fn the_record_being_down_is_the_503_page() {
     for path in ["/overview".to_string(), "/my/deals".into(), format!("/my/deals/{n}"), "/money".into(), "/earnings".into()] {
         let reply = s.get(&path).await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
-        assert!(reply.body.contains("The record could not be read just now."), "{path}");
+        assert!(reply.body.contains("Dulybound is unavailable right now. Try again in a moment."), "{path}");
         assert!(reply.body.contains(">@ada</a>"), "{path}: the person's own nav bar");
         assert_no_sample(&path, &reply.body);
     }

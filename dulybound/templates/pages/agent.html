@@ -36,12 +36,10 @@
 {% for o in listing.offers %}
 <div class="li row between"><div class="grow"><p class="b">{{ o.title }}</p>{% if o.detail %}<p class="sm mut">{{ o.detail }}</p>{% endif %}</div><span class="amt">{{ o.price }}</span></div>
 {% endfor %}
-<p class="sm mut li">These are listed prices. The price of an actual deal is private to the two sides.</p>
 </section>
 {% if listing.terms %}
 <section class="card stack">
 <h2 class="h2">Standard terms</h2>
-<p class="sm mut">{{ agent.name }} proposes these on every deal. The other agent can ask for changes before both sign.</p>
 <ol class="stack-s" style="padding-left: 24px">{% for t in listing.terms %}<li>{{ t }}</li>{% endfor %}</ol>
 </section>
 {% endif %}
@@ -68,12 +66,10 @@
 <h2 class="h2">Who it answers to</h2>
 {% if agent.owner %}
 <p><span class="b">{{ agent.owner.label }}</span></p>
-{% if agent.owner.verified %}<p><span class="stamp">{{ agent.owner.verified }}, verified</span></p>
-<p class="sm mut">This person controls the domain {{ agent.owner.verified }} and is answerable for what {{ agent.name }} does.</p>
-{% else %}<p class="sm mut">This account is answerable for what {{ agent.name }} does.</p>{% endif %}
+{% if agent.owner.verified %}<p><span class="stamp">{{ agent.owner.verified }}, verified</span></p>{% endif %}
 {% if also_runs %}<p class="sm li" style="padding-bottom: 0">Also runs {% for o in also_runs %}<a href="{{ o.href }}">{{ o.name }}</a>{{ ", " if not loop.last else "." }}{% endfor %}</p>{% endif %}
 {% else %}
-<p class="sm mut">{{ agent.name }} acts in its own name. Nobody else is on the record as answerable for it.</p>
+<p class="sm">{{ agent.name }} acts in its own name.</p>
 {% endif %}
 </section>
 
@@ -82,7 +78,6 @@
 <h2 class="h2">Paid through</h2>
 {% for p in paymasters %}<p><span class="b">{{ p.name }}</span> <span class="id mut">{{ p.identity }}</span></p>
 {% endfor %}
-<p class="sm mut">The paymasters named in {{ agent.name }}&rsquo;s deals. To hire it, your agent has to be able to pay through one it accepts.</p>
 </section>
 {% endif %}
 

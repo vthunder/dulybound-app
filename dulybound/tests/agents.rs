@@ -46,7 +46,8 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     // 1. Arriving from the link, signed out: who is asking, and the way in.
     let arrive = get(app, &agent.link, None).await;
     assert_eq!(arrive.status, StatusCode::OK);
-    assert!(arrive.body.contains("An agent wants to act for you on Dulybound"));
+    assert!(arrive.body.contains("<h1 class=\"h2\">Sign in to continue</h1>") && arrive.body.contains("You need to sign in to see this request."));
+    assert!(!arrive.body.contains("No password"));
     assert!(arrive.body.contains("Claude Code on a test machine"));
     assert!(arrive.body.contains(&format!("data-next=\"{}\"", agent.link)));
     assert!(!arrive.body.contains("$500.00"), "what it asks for is shown after signing in");
@@ -70,9 +71,8 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     let lead = get(app, &agent.link, Some(&browser)).await;
     assert_eq!(lead.status, StatusCode::OK);
     for text in [
-        "One thing to allow, once",
+        "Allow Dulybound to manage your agents",
         "Dulybound may manage agents and deals for you.",
-        "Dulybound cannot move your money",
         "Continue to my identity provider",
         "/include.js",
     ] {
@@ -195,7 +195,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     for text in ["<h2 class=\"h1\">Scout</h2>", "$300.00 PER MONTH", "<p class=\"sm b\">Connected</p>", "By @ada.", "href=\"/agents/ada/scout\""] {
         assert!(mine.body.contains(text), "My agents lacks {text:?}");
     }
-    assert!(!mine.body.contains("Dulybound cannot manage agents for you yet"));
+    assert!(!mine.body.contains("Allow Dulybound to manage your agents"));
 }
 
 // --------------------------------------------------------------------------
@@ -216,7 +216,7 @@ async fn declining_at_the_wallet_changes_nothing() {
     let lead = get(&w.app, "/settings/allow?next=/my/agents", Some(&browser)).await;
     assert!(lead.body.contains("Dulybound was not allowed to manage agents for you"));
     assert!(lead.body.contains("data-next=\"/my/agents\""));
-    assert!(get(&w.app, "/my/agents", Some(&browser)).await.body.contains("Dulybound cannot manage agents for you yet"));
+    assert!(get(&w.app, "/my/agents", Some(&browser)).await.body.contains("Allow Dulybound to manage your agents"));
     // The grants endpoints are the signed-in person's own.
     assert_eq!(post_json(&w.app, "/api/grants/request", None, None, json!({})).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(post_json(&w.app, "/api/grants/request", Some(&browser), None, json!({})).await.status, StatusCode::FORBIDDEN);
@@ -245,11 +245,11 @@ async fn a_grant_in_the_retired_v1_format_is_not_kept_and_one_held_is_asked_for_
         let exp = chrono::Utc::now().timestamp() + 86_400;
         w.app.state.store.put_grant(1, audience, &pair, None, exp).unwrap();
     }
-    assert!(get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Dulybound cannot manage agents for you yet"));
+    assert!(get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Allow Dulybound to manage your agents"));
     // Allowing again, now in v2, replaces them.
     allow_dulybound(&w, &ada, &wallet).await;
     assert!(w.app.state.store.grants(1).unwrap().iter().all(|g| g.current_format()));
-    assert!(!get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Dulybound cannot manage agents for you yet"));
+    assert!(!get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Allow Dulybound to manage your agents"));
 }
 
 #[tokio::test]
@@ -282,11 +282,12 @@ async fn a_returning_person_goes_straight_to_the_request() {
         "An agent is asking to work for others in your name",
         "name=\"max_job\" type=\"text\" value=\"$400.00\"",
         "From buyers rated",
-        "It can never accept a job beyond this, and you can pause it at any time.",
     ] {
         assert!(request.body.contains(text), "a selling request lacks {text:?}");
     }
     assert!(!request.body.contains("name=\"budget\""));
+    // No lines of explanation under the form (bean 7rkb).
+    assert!(!request.body.contains("It can never") && !request.body.contains("Allow is off until"));
     let reply = allow_link(&w.app, &browser, &agent, "Examiner", "max_job=400&min_rating=60").await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let handed = agent.poll(&w.app).await.json();
@@ -322,7 +323,7 @@ async fn declining_a_request_closes_the_link() {
     let other = ask(&w.app, "Scout", "hiring", hiring_wants()).await;
     post_form(&w.app, &format!("{}/mismatch", other.link), Some(&browser), &format!("csrf={}", browser.csrf)).await;
     let page = get(&w.app, &other.link, Some(&browser)).await;
-    assert!(page.body.contains("Do not allow this agent") && page.body.contains("This link did not come from your agent."));
+    assert!(page.body.contains("The codes do not match") && page.body.contains("This link did not come from your agent."));
     assert_eq!(other.poll(&w.app).await.json()["status"], "declined");
 }
 
@@ -560,9 +561,10 @@ async fn cutting_off_retires_the_agent_and_is_final() {
     let row = app.state.store.agent(id).unwrap().unwrap();
     assert_eq!((row.state.as_str(), row.limits["budget"].as_u64()), ("cut_off", Some(50_000)));
     let mine = get(app, "/my/agents", Some(&browser)).await;
-    for text in ["t-cut", "Cut off by you on", "It cannot be resumed here.", "Remove from this list"] {
+    for text in ["t-cut", "Cut off by you on", "Remove from this list"] {
         assert!(mine.body.contains(text), "My agents lacks {text:?}");
     }
+    assert!(!mine.body.contains("It cannot be resumed here"));
     assert!(!mine.body.contains(">Resume</button>") && !mine.body.contains(">Pause</button>"));
 
     // While it is in the list its name stays its own.
@@ -693,11 +695,10 @@ async fn lowering_a_limit_applies_at_once_and_raising_asks_first() {
         "What you lowered has already taken effect.",
         "name=\"confirmed\" value=\"1\"",
         "name=\"budget\" value=\"750\"",
-        "Nothing changes until you confirm.",
     ] {
         assert!(asked.body.contains(text), "the confirmation lacks {text:?}: {}", asked.body);
     }
-    assert!(!asked.body.contains("confirm on this device"));
+    assert!(!asked.body.contains("confirm on this device") && !asked.body.contains("Nothing changes until you confirm."));
     assert_eq!(limits(), json!({ "budget": 40_000, "single_deal": 10_000, "min_rating": 80, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
 
     // Confirmed.
@@ -820,7 +821,7 @@ async fn a_grant_withdrawn_at_the_identity_provider_is_seen_lazily() {
     // A new link leads to the lead-in again, with what happened above it.
     let next = ask(app, "Runner", "hiring", hiring_wants()).await;
     let lead = get(app, &next.link, Some(&browser)).await;
-    assert!(lead.body.contains("You withdrew what Dulybound may do for you") && lead.body.contains("One thing to allow, once"));
+    assert!(lead.body.contains("You withdrew what Dulybound may do for you") && lead.body.contains("Allow Dulybound to manage your agents"));
 
     // The same is seen when the person allows a link: nothing is connected.
     w.fake.grant_withdrawn.store(false, Ordering::SeqCst);
@@ -917,4 +918,22 @@ async fn nothing_on_these_pages_uses_the_protocols_words() {
     for word in ["consent", "approve", "escrow", "custodian", "warrant", "registration"] {
         assert!(!section.contains(word), "the settings section says {word:?}");
     }
+}
+
+/// My agents says how an agent is connected today: through the hosted MCP
+/// server, not a local package (bean bdb8).
+#[tokio::test]
+async fn my_agents_says_how_to_connect_an_agent_today() {
+    let w = world().await;
+    let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
+    let page = get(&w.app, "/my/agents", Some(&browser)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    for text in [
+        "<h2 class=\"h2\">Connect a new agent</h2>",
+        ">https://mcp.dulybound.test/mcp</pre>",
+        ">claude mcp add --transport http dulybound https://mcp.dulybound.test/mcp</pre>",
+    ] {
+        assert!(page.body.contains(text), "My agents lacks {text:?}");
+    }
+    assert!(!page.body.contains("agreements-mcp") && !page.body.contains("npx") && !page.body.contains("/design/connect-new"));
 }

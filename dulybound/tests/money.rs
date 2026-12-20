@@ -652,7 +652,7 @@ async fn over_the_limit_then_allowed_once() {
     assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, format!("/requests/{id}").as_str()));
     assert_eq!(s.poll(id).await, json!({ "status": "allowed" }));
     let page = s.page(&format!("/requests/{id}")).await;
-    has(&page, &["<h1 class=\"h2\">Allowed</h1>", "largest single deal stays <span class=\"id\">$200.00</span>", "Nothing is signed yet."]);
+    has(&page, &["<h1 class=\"h2\">Allowed</h1>", "largest single deal stays <span class=\"id\">$200.00</span>", "Scout has been told.</p>"]);
     assert!(!page.contains("Allow this one</button>"));
     let history = s.app().state.store.history(s.account_id()).unwrap();
     assert!(history.iter().any(|h| h.what == "Allowed a deal over the limit, once" && h.by == "@ada"), "{history:?}");
@@ -691,7 +691,7 @@ async fn asked_before_signing_then_allowed_and_the_limit_raised() {
     assert!(history.iter().any(|h| h.what == "Allowed a deal, and raised the limit"), "{history:?}");
     has(&s.page("/my/agents").await, &["<span class=\"id\">$300.00</span>"]);
     let page = s.page(&format!("/requests/{id}")).await;
-    has(&page, &["Allowed, limit raised", "Its largest single deal is now <span class=\"id\">$300.00</span>", "Nothing is signed yet"]);
+    has(&page, &["Allowed, limit raised", "Its largest single deal is now <span class=\"id\">$300.00</span>", "Scout has been told.</p>"]);
 
     assert_eq!(s.poll(id).await, json!({ "status": "allowed" }));
     // The agent signs; with the limit raised, a deal of $280.00 is stopped by the budget alone.
@@ -730,7 +730,7 @@ async fn a_declined_request_and_one_that_runs_out() {
     assert_eq!(polled["status"], "declined");
     assert!(polled["detail"].as_str().unwrap().contains("No money moved"));
     let page = s.page(&format!("/requests/{id}")).await;
-    has(&page, &["<h1 class=\"h2\">Declined</h1>", "No deal", "No money moved. Its limits are unchanged."]);
+    has(&page, &["<h1 class=\"h2\">Declined</h1>", "No deal", "</span>.</p>"]);
     let history = s.app().state.store.history(s.account_id()).unwrap();
     assert!(history.iter().any(|h| h.what == "Declined a deal"), "{history:?}");
     // Declined is an answer: it cannot be allowed afterwards.
@@ -745,7 +745,9 @@ async fn a_declined_request_and_one_that_runs_out() {
     s.app().advance(120);
     assert_eq!(s.poll(again).await["status"], "expired");
     let page = s.page(&format!("/requests/{again}")).await;
-    has(&page, &["This request has closed", "Expired", "No deal was made and no money moved."]);
+    has(&page, &["This request has closed", "Expired", "It waited a day for an answer and closed on"]);
+    assert!(!page.contains("no money moved") && !page.contains("it will ask again"), "{page}");
+    has(&page, &["Expired"]);
     assert!(!page.contains("Allow this one</button>"));
     // Too late to allow.
     assert_eq!(s.answer(again, "once", "").await.status, StatusCode::SEE_OTHER);

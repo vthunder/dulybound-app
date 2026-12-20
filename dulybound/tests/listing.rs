@@ -98,7 +98,7 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     // My listing shows it, changed by the agent.
     let mine = get(app, "/my/listing", Some(&browser)).await;
     assert_eq!(mine.status, StatusCode::OK, "{}", mine.body);
-    has(&mine.body, &["What Examiner offers", "LAST CHANGED BY EXAMINER", "Listed", "Change the listing"]);
+    has(&mine.body, &["LAST CHANGED BY EXAMINER", "Listed", "Change the listing"]);
 
     // The person changes it: a slip is shown back with what was typed.
     let id = app.state.store.agent_by_identity(&format!("ada+examiner@{HANDLE_DOMAIN}")).unwrap().unwrap().id;

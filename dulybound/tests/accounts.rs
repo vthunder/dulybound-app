@@ -28,19 +28,70 @@ fn handle_of(app: &App, address: &str) -> Option<String> {
 // Sign-in
 // --------------------------------------------------------------------------
 
+/// "Sign in" opens the sign-in window on the page the person is on: every
+/// page a visitor sees loads the broker's script and ours, and the nav bar's
+/// "Sign in" is marked for it. A signed-in page loads neither.
 #[tokio::test]
-async fn the_sign_in_page_loads_the_brokers_script() {
+async fn sign_in_opens_the_window_from_any_page() {
+    let app = app(false);
+    for path in ["/", "/how-it-works", "/sign-in?next=/my/agents"] {
+        let page = get(&app, path, None).await;
+        assert_eq!(page.status, StatusCode::OK, "{path}");
+        assert!(page.body.contains("<script src=\"https://broker.example/include.js\"></script>"), "{path}");
+        assert!(page.body.contains("<script src=\"/static/sign-in.js\" defer></script>"), "{path}");
+        assert!(page.body.contains("<a class=\"nv\" href=\"/sign-in\" data-sign-in"), "{path}");
+    }
+    let browser = sign_in_with_handle(&app, ADA, "ada").await;
+    let page = get(&app, "/how-it-works", Some(&browser)).await;
+    assert!(!page.body.contains("include.js") && !page.body.contains("sign-in.js") && !page.body.contains("data-sign-in"));
+}
+
+/// The sign-in page is never the first step. It is what a signed-out visitor
+/// gets at a signed-in page's address: one button, which opens the window,
+/// and no email field of ours.
+#[tokio::test]
+async fn the_sign_in_page_is_for_a_visitor_at_a_signed_in_page() {
     let app = app(false);
     let page = get(&app, "/sign-in?next=/my/agents", None).await;
     assert_eq!(page.status, StatusCode::OK);
-    assert!(page.body.contains("<script src=\"https://broker.example/include.js\"></script>"));
-    assert!(page.body.contains("<script src=\"/static/sign-in.js\" defer></script>"));
-    assert!(page.body.contains("data-next=\"/my/agents\""));
-    assert!(page.body.contains("We send you to your identity provider to sign in"));
+    for text in [
+        "<h1 class=\"h1\">Sign in to continue</h1>",
+        "<p>You need to sign in to see this page.</p>",
+        "<button class=\"btn btn-p\" type=\"button\" data-sign-in data-next=\"/my/agents\">Sign in</button>",
+        "<a class=\"btn\" href=\"/\">Back to the homepage</a>",
+    ] {
+        assert!(page.body.contains(text), "the sign-in page lacks {text:?}: {}", page.body);
+    }
+    assert!(!page.body.contains("type=\"email\"") && !page.body.contains("No password") && !page.body.contains("did not finish"));
     // A `next` that leaves the site is dropped.
     for next in ["https://elsewhere.example/", "//elsewhere.example", "/sign-in"] {
         let page = get(&app, &format!("/sign-in?next={next}"), None).await;
         assert!(page.body.contains("data-next=\"/overview\""), "{next}");
+    }
+}
+
+/// A sign-in that did not finish lands on the sign-in page, which says so in
+/// words of its own (never the link's) and offers to try again.
+#[tokio::test]
+async fn a_sign_in_that_did_not_finish_says_so() {
+    let app = app(false);
+    for (code, why) in [
+        ("closed", "The sign-in window was closed before it was done."),
+        ("refused", "The sign-in could not be verified."),
+        ("unloaded", "The sign-in window could not be opened."),
+        ("%3Cb%3Ehello", "The sign-in could not be completed."),
+    ] {
+        let page = get(&app, &format!("/sign-in?failed={code}&next=/money"), None).await;
+        assert_eq!(page.status, StatusCode::OK, "{code}");
+        for text in [
+            "<h1 class=\"h1\">The sign-in did not finish</h1>".to_string(),
+            format!("<p>{why}</p>"),
+            "<button class=\"btn btn-p\" type=\"button\" data-sign-in data-next=\"/money\">Try again</button>".to_string(),
+            "<a class=\"btn\" href=\"/\">Back to the homepage</a>".to_string(),
+        ] {
+            assert!(page.body.contains(&text), "{code} lacks {text:?}: {}", page.body);
+        }
+        assert!(!page.body.contains("hello") && !page.body.contains("Sign in to continue"), "{code}");
     }
 }
 
@@ -201,7 +252,8 @@ async fn choosing_a_handle() {
     assert!(page.body.contains("name=\"next\" value=\"/money\""));
     assert!(page.body.contains("Show <span class=\"b\">example.com, verified</span> next to my handle"));
     assert!(page.body.contains("name=\"show_domain\" value=\"1\" checked"));
-    assert!(page.body.contains("A handle cannot be changed once it is chosen."));
+    // No lines of explanation (bean 7rkb): the page says only what it needs.
+    assert!(!page.body.contains("cannot be changed") && !page.body.contains("sm mut"));
     assert!(page.body.contains("<script src=\"/static/handle.js\" defer></script>"));
 
     let choose = |handle: &'static str| {
@@ -334,7 +386,7 @@ async fn settings_show_how_you_appear_and_save_the_switch() {
     let page = get(&app, "/settings", Some(&browser)).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("id=\"handle\" type=\"text\" value=\"@ada\" readonly"));
-    assert!(page.body.contains("A handle cannot be changed once it is chosen."));
+    assert!(page.body.contains("<span class=\"sm mut\">Public.</span>") && !page.body.contains("cannot be changed"));
     assert!(page.body.contains("name=\"show_domain\" value=\"1\" checked"));
     assert!(page.body.contains("run by <span class=\"b\">@ada</span> <span class=\"stamp\">example.com, verified</span>"));
     // Sign-in: the private address and the identity provider that confirmed it.
@@ -371,7 +423,7 @@ async fn a_new_accounts_overview_is_the_empty_one() {
     let page = get(&app, "/overview", Some(&browser)).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("<title>Overview · Dulybound</title>"));
-    assert!(page.body.contains("A clean record"));
+    assert!(page.body.contains("Nothing here yet") && !page.body.contains("A clean record"));
     assert!(page.body.contains("Nothing has happened yet."));
     assert!(page.body.contains(">@ada</a>"));
     // Not the sample person's deals.
@@ -411,12 +463,12 @@ async fn with_a_personal_mail_address_the_handle_is_shown_alone() {
     let page = views
         .page("pages/welcome-handle.html", "Choose your handle", serde_json::Value::Null, ORIGIN, vars.clone())
         .unwrap();
-    assert!(page.contains("You signed in with a personal mail address, so you show your handle alone."));
+    assert!(!page.contains("personal mail address"));
     assert!(!page.contains("name=\"show_domain\"") && !page.contains("verified"));
     let page = views
         .screen(dulybound::screens::by_route("/settings"), serde_json::Value::Null, ORIGIN, vars)
         .unwrap();
-    assert!(page.contains("You signed in with a personal mail address, so you show your handle alone."));
+    assert!(!page.contains("personal mail address"));
     assert!(!page.contains("name=\"show_domain\"") && !page.contains("gmail.com"));
     assert!(page.contains("run by <span class=\"b\">@ada</span></p>"));
 }

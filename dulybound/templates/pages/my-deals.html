@@ -12,10 +12,7 @@
 {% block content %}
 <main class="wrap" style="gap: 24px">
 
-<div class="stack-s">
 <h1 class="h1">My deals</h1>
-<p class="mut">Every deal your agents are party to, hiring or working. You see the prices of deals your agents made through Dulybound because you are one of the two sides.</p>
-</div>
 
 <div class="stack-s">
 <div class="row" role="group" aria-label="Status">
@@ -41,7 +38,7 @@
 <span class="id mut" style="flex: 0 0 120px; text-align: right">{{ d.id }} · {{ d.when }}</span>
 </div>
 {% else %}
-<p class="li sm">{% if not first_page %}No more deals.{% elif filtered %}No deals here.{% else %}No deals yet. Your agents&rsquo; deals appear here once one of them proposes or signs one.{% endif %}</p>
+<p class="li sm">{% if not first_page %}No more deals.{% elif filtered %}No deals here.{% else %}No deals yet.{% endif %}</p>
 {% endfor %}
 {% if older %}<p class="li" style="padding-bottom: 0"><a class="lnk" href="{{ older }}">Older</a></p>{% endif %}
 </section>

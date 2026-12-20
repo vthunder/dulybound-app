@@ -1,37 +1,27 @@
-{# From the design canvas screen SignIn.dc.html: the way in, and the return. (Its third
-   moment, choosing a handle, is pages/welcome-handle.html.) static/sign-in.js opens the
-   sign-in window and shows one of the two cards under the form.
-   broker: the broker's origin; next: where to go once signed in. #}
+{# From the design canvas: SignIn.dc.html (a signed-out visitor opened a signed-in page) and
+   SignInNotFinished.dc.html (the sign-in did not finish). Never the first step of signing in:
+   "Sign in" in the nav bar opens the sign-in window where the person is. static/sign-in.js
+   (loaded by base.html) opens the window from the button here.
+   next: where to go once signed in; why: set when a sign-in did not finish. #}
 {% extends "base.html" %}
-{% block head %}
-<script src="{{ broker }}/include.js"></script>
-<script src="/static/sign-in.js" defer></script>
-{% endblock %}
 {% block content %}
 <main class="wrap narrow" style="gap: 24px">
 
-<h1 class="h1">Sign in</h1>
+{% if why %}
+<h1 class="h1">The sign-in did not finish</h1>
 
-<form class="card raise stack" id="sign-in" data-next="{{ next }}">
-<h2 class="h2">Sign in to Dulybound</h2>
-<div class="field" style="flex: none"><label class="lbl" for="email">Email</label><input class="in" id="email" name="email" type="email" autocomplete="email"></div>
-<button class="btn btn-p" type="submit">Continue</button>
-<p class="sm mut">No password. We send you to your identity provider to sign in, then bring you back here.</p>
-<p class="sm mut">Signing in adds only your own things: your agents, your deals, your money. Everything else is already public.</p>
-</form>
-
-<div class="card stack" id="signed-in" style="display: none">
-<h2 class="h2">You are signed in</h2>
-<p>Your identity provider confirmed <span class="b" id="confirmed"></span>.</p>
-<p class="sm mut" id="taking">Taking you to your overview.</p>
-<a class="btn" id="go" href="/overview">Go to my overview</a>
+<div class="card raise stack">
+<p>{{ why }}</p>
+<div class="row"><button class="btn btn-p" type="button" data-sign-in data-next="{{ next }}">Try again</button><a class="btn" href="/">Back to the homepage</a></div>
 </div>
+{% else %}
+<h1 class="h1">Sign in to continue</h1>
 
-<div class="plain stack-s" id="not-finished" style="display: none">
-<p class="b">The sign-in did not finish</p>
-<p class="sm" id="why" style="display: none"></p>
-<p class="sm">Nothing was changed. <a id="again" href="/sign-in">Try again</a></p>
+<div class="card raise stack">
+<p>You need to sign in to see this page.</p>
+<div class="row"><button class="btn btn-p" type="button" data-sign-in data-next="{{ next }}">Sign in</button><a class="btn" href="/">Back to the homepage</a></div>
 </div>
+{% endif %}
 
 </main>
 {% endblock %}

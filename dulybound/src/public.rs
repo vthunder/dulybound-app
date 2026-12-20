@@ -32,7 +32,7 @@ const RECENT_RULINGS: usize = 10;
 /// The most the indexer gives in one page.
 const INDEXER_MAX_PAGE: u32 = 200;
 
-pub const UNAVAILABLE: &str = "The record could not be read just now.";
+pub const UNAVAILABLE: &str = "Dulybound is unavailable right now. Try again in a moment.";
 
 /// Why a public page could not be built.
 #[derive(Debug)]

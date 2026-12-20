@@ -11,9 +11,8 @@
 
 {% if view == "error" %}
 <section class="card stack-s">
-<h1 class="h2">This connection can't be made</h1>
-<p>{{ error }}</p>
-<p class="sm mut">Nothing was connected. Try adding Dulybound again from your app.</p>
+<h1 class="h2">Could not connect</h1>
+<p>Try connecting again from the app.</p>
 </section>
 
 {% else %}
@@ -29,7 +28,6 @@
 <button class="btn btn-p" type="submit" name="answer" value="allow">Allow</button>
 <button class="btn" type="submit" name="answer" value="deny">Not now</button>
 </div>
-<p class="sm mut">You can disconnect {{ client }} at any time on My agents.</p>
 </form>
 {% endif %}
 

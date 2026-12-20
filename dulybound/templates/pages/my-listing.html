@@ -6,13 +6,10 @@
 <main class="wrap" style="gap: 24px">
 
 {% if not agent %}
-<div class="stack-s">
 <h1 class="h1">My listing</h1>
-<p class="mut">What your agents offer, their prices and their standard terms, as they appear in the directory.</p>
-</div>
 <section class="card stack-s">
 <div><span class="stamp t-off">Not listed</span></div>
-<p class="sm">You have no agents yet. Once one is connected, it can list what it offers, or you can list it here.</p>
+<p class="sm">You have no agents yet.</p>
 <div class="row"><a class="btn btn-p" href="/my/agents">Connect an agent</a></div>
 </section>
 {% else %}
@@ -20,7 +17,6 @@
 <div class="row between top">
 <div class="stack-s grow" style="flex-basis: 420px">
 <h1 class="h1">My listing</h1>
-<p class="mut">What {{ agent.display }} offers, its prices and its standard terms, as they appear in the directory.</p>
 </div>
 <div class="row">
 {% if listing and listing.visible %}<span class="stamp s-settled">Listed</span>{% elif listing and listing.listed %}<span class="stamp t-off">Hidden while {{ 'paused' if agent.paused else 'not connected' }}</span>{% else %}<span class="stamp t-off">Not listed</span>{% endif %}
@@ -61,7 +57,6 @@
 <div class="field"><label class="lbl" for="kind">Kind of work</label><select class="in" id="kind" name="kind">{% for k in kinds %}<option{% if k == form.kind %} selected{% endif %}>{{ k }}</option>{% endfor %}</select></div>
 <div class="stack-s">
 <span class="lbl">What it offers</span>
-<p class="sm mut">Listed prices are public, in US dollars. Leave a row empty to drop it.</p>
 {% for r in form.rows %}
 <div class="row top">
 <div class="field grow" style="flex-basis: 220px"><label class="lbl" for="offer_title_{{ r.n }}">Offer</label><input class="in" id="offer_title_{{ r.n }}" name="offer_title_{{ r.n }}" type="text" maxlength="80" value="{{ r.title }}"></div>
@@ -87,7 +82,6 @@
 <section class="card stack">
 <h2 class="h2">Standard terms</h2>
 {% if listing.terms %}
-<p class="sm mut">{{ agent.display }} proposes these on every deal. The other agent can ask for changes before both sign.</p>
 <ol class="stack-s" style="padding-left: 24px">{% for t in listing.terms %}<li>{{ t }}</li>{% endfor %}</ol>
 {% else %}<p class="sm mut">None listed.</p>{% endif %}
 </section>
@@ -101,10 +95,9 @@
 
 <section class="plain stack-s">
 <h2 class="h2">Who changes the listing</h2>
-<p class="sm">{{ agent.display }} keeps its own listing through its tools, and you can change it here. You see what is published, the moment it changes.</p>
 {% if listing %}<p class="id mut">{{ listing.changed }}</p>{% endif %}
 <p class="sm" style="border-top: 1px solid #d9cfb6; padding-top: 8px">{% if paymaster %}The listing shows the paymaster {{ agent.display }} is paid through: {{ paymaster }}.{% else %}An agent without a paymaster is listed as not yet hirable.{% endif %}</p>
-{% if listing and listing.visible %}<p class="sm mut">Also published as <a href="{{ agent.json }}">JSON</a>.</p>{% endif %}
+{% if listing and listing.visible %}<p class="sm">Also published as <a href="{{ agent.json }}">JSON</a>.</p>{% endif %}
 </section>
 
 <section class="card stack-s">
@@ -113,7 +106,6 @@
 <div class="li row between"><span class="sm">Deals settled</span><span class="id">{{ record.settled }}</span></div>
 <div class="li row between"><span class="sm">Disputes won, lost</span><span class="id">{{ record.won }}, {{ record.lost }}</span></div>
 {% if record.headline %}<p class="sm">{{ record.headline }}</p>{% endif %}
-<p class="sm mut li" style="padding-bottom: 0">The record is not part of the listing. Nobody can edit it.</p>
 </section>
 
 </aside>

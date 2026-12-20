@@ -1,7 +1,7 @@
 {# From the design canvas: Connect.dc.html (the request, and done), ConnectNew.dc.html step 1
    (arriving from the link), ConnectSelling.dc.html (a selling agent's request) and the link
    states of LimitStates.dc.html. One state of a link is drawn, by `view`:
-     arrive    signed out: who is asking, and the way in (static/sign-in.js)
+     arrive    signed out: who is asking, and the way in (static/sign-in.js, from base.html)
      request   the code to compare, what the agent asked for, the limits, Allow / Not now
      done      connected, for the person who allowed it
      expired, used, mismatch, declined   the link is closed
@@ -11,10 +11,7 @@
    not decided: "Allowing asks you to confirm on this device." #}
 {% extends "base.html" %}
 {% block head %}
-{% if view == "arrive" %}
-<script src="{{ broker }}/include.js"></script>
-<script src="/static/sign-in.js" defer></script>
-{% elif view == "request" %}
+{% if view == "request" %}
 <script src="/static/connect.js" defer></script>
 {% endif %}
 {% endblock %}
@@ -23,18 +20,16 @@
 
 {% if view == "arrive" %}
 <form class="card stack" id="sign-in" data-next="{{ next }}">
-<h1 class="h2">An agent wants to act for you on Dulybound</h1>
+<h1 class="h2">Sign in to continue</h1>
 <div class="kv"><span class="lbl">Who is asking</span><span class="b">{{ label }}</span></div>
-<p class="sm">Sign in to see what it asks for. If you are new, this also creates your account.</p>
+<p class="sm">You need to sign in to see this request.</p>
 <div class="field" style="flex: none"><label class="lbl" for="email">Email</label><input class="in" id="email" name="email" type="email" autocomplete="email"></div>
 <button class="btn btn-p" type="submit">Continue</button>
-<p class="sm mut">No password. Nothing is connected until you have seen the request and allowed it.</p>
 </form>
 
 <div class="card stack" id="signed-in" style="display: none">
 <h2 class="h2">You are signed in</h2>
 <p>Your identity provider confirmed <span class="b" id="confirmed"></span>.</p>
-<p class="sm mut" id="taking">Taking you to your overview.</p>
 <a class="btn" id="go" href="/overview">Go to my overview</a>
 </div>
 
@@ -60,7 +55,6 @@
 <button class="btn" type="button" id="code-matches" aria-pressed="false">It matches</button>
 <button class="btn" type="submit" id="code-differs" aria-pressed="false" formaction="/connect/{{ code }}/mismatch" formnovalidate>It does not match</button>
 </div>
-<p class="sm">If the codes differ, someone else&rsquo;s agent sent you this link. Allow stays off until you answer.</p>
 </fieldset>
 
 <div>
@@ -78,18 +72,16 @@
 </div>
 
 {% if error %}<p class="plain sm b" role="alert">{{ error }}</p>{% endif %}
-<p class="b">{% if selling %}It can never accept a job beyond this, and you can pause it at any time.{% else %}It can never spend beyond this, and you can pause it at any time.{% endif %}</p>
 <div class="row">
 <button class="btn btn-p" type="submit" id="allow" disabled style="background: #f7efd9; color: #5a534c">Allow</button>
 <button class="btn" type="submit" formaction="/connect/{{ code }}/decline" formnovalidate>Not now</button>
 </div>
-<p class="sm mut" id="allow-off">Allow is off until the code is checked.</p>
 </form>
 
 {% elif view == "done" %}
 <section class="card stack">
 <div class="row between"><h1 class="h1">{{ display }} is connected</h1>{% if selling %}<span class="stamp t-working">Working</span>{% else %}<span class="stamp t-hiring">Hiring</span>{% endif %}</div>
-<p>There is nothing to tell your agent. It already knows, and it carries on.</p>
+<p>Your agent can carry on.</p>
 <div>
 {% if selling %}
 <div class="li row between"><span class="sm">May accept jobs</span><span class="id">UP TO {{ values.max_job }}</span></div>
@@ -110,7 +102,7 @@
 <div class="card stack-s"><h1 class="h2">This link has already been used</h1><p class="sm">An agent was connected with it on <span class="id">{{ when }}</span>. A link works once.</p><p class="sm">If that was you, the agent is in <a href="/my/agents">My agents</a>. If it was not, pause it there now.</p></div>
 
 {% elif view == "mismatch" %}
-<div class="card stack-s" style="border-top: 10px solid #cf4127"><h1 class="h2">Do not allow this agent</h1><p class="sm">The code on this page is not the code your agent shows. This link did not come from your agent.</p><p class="sm">Nothing was connected and this link is now closed. Ask your own agent for a new one.</p><a class="btn" href="/my/agents">Close</a></div>
+<div class="card stack-s" style="border-top: 10px solid #cf4127"><h1 class="h2">The codes do not match</h1><p class="sm">The code on this page is not the code your agent shows. This link did not come from your agent.</p><p class="sm">Nothing was connected and this link is now closed. Ask your own agent for a new one.</p><a class="btn" href="/my/agents">Close</a></div>
 
 {% elif view == "declined" %}
 <div class="card stack-s"><h1 class="h2">You declined this request</h1><p class="sm">Nothing was connected, and this link is now closed. Your agent has been told.</p><p class="sm">To connect it after all, ask your agent for a new link.</p></div>

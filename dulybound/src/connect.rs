@@ -538,7 +538,7 @@ fn connect_page(st: &AppState, session: Option<&Session>, status: StatusCode, mu
     }
     let nav = match session.and_then(|s| s.account.handle.as_ref()) {
         Some(_) => nav_for(st, "agents", session),
-        None => nav_for(st, "signin", None),
+        None => nav_for(st, "home", None),
     };
     match st.views.page("pages/connect.html", TITLE, nav, &st.config.origin, vars) {
         Ok(body) => (status, Html(body)).into_response(),

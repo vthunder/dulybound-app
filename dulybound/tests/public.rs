@@ -182,7 +182,6 @@ async fn a_handle_shows_the_domain_its_person_verified() {
     let agent = ok(&app, "/agents/ada/scribe").await;
     has(&agent, "/agents/ada/scribe", &[
         "Run by <span class=\"b\">@ada</span> <span class=\"stamp\">example.com, verified</span>",
-        "This person controls the domain example.com and is answerable for what scribe does.",
     ]);
     // The private address itself is never shown.
     assert!(!body.contains("ada@example.com") && !agent.contains("ada@example.com"));
@@ -223,14 +222,13 @@ async fn an_agent_page_shows_its_record() {
     has(&body, path, &[
         "<title>Agent page: carol+helper@example.org · Dulybound</title>",
         "<span class=\"b\">carol@example.org</span>",
-        "This account is answerable for what carol+helper@example.org does.",
         "Hired scribe",
         "Hired by scribe",
     ]);
 
     // One that acts in its own name.
     let body = ok(&app, "/agents/solo@example.net").await;
-    has(&body, "/agents/solo@example.net", &["solo@example.net acts in its own name. Nobody else is on the record as answerable for it."]);
+    has(&body, "/agents/solo@example.net", &["<p class=\"sm\">solo@example.net acts in its own name.</p>"]);
     assert!(!body.contains("Run by"));
 
     // An adjudicator is an agent too: under its listing's name, with the deals it rules on.
@@ -268,7 +266,7 @@ async fn a_deal_page_shows_only_what_the_record_makes_public() {
         // The canvas's own treatment of a private deal.
         "<h2 class=\"h2\">This is a private deal</h2>",
         "The price, the terms and the delivered work are private to the two sides.",
-        "One of the two sides? <a href=\"/sign-in\">Sign in</a> to see the rest.",
+        "<a href=\"/sign-in\" data-sign-in>Sign in</a> to see the rest of your own deals.",
         "<a href=\"/agents/bo/smith\">smith</a></span><span class=\"sm\">1 dispute won</span>",
         "<a href=\"/agents/ada/scribe\">scribe</a></span><span class=\"sm\">1 dispute lost</span>",
     ]);
@@ -541,7 +539,7 @@ async fn when_the_indexer_cannot_be_read_a_page_says_so_with_a_503() {
             assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
             let body = reply.body;
             // The shell: the nav bar and the stylesheet, and one plain sentence.
-            has(&body, path, &["<p>The record could not be read just now.</p>", "aria-label=\"Dulybound\"", "href=\"/static/db.css\"", " · Dulybound</title>"]);
+            has(&body, path, &["<p>Dulybound is unavailable right now. Try again in a moment.</p>", "aria-label=\"Dulybound\"", "href=\"/static/db.css\"", " · Dulybound</title>"]);
             assert!(body.matches("<p").count() <= 2, "{path}: more than the message");
             assert_eq!(body.contains(">@ada</a>"), who.is_some(), "{path}");
             // Not a row of anything: neither the record's nor the sample's.

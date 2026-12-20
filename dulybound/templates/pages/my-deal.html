@@ -31,7 +31,7 @@
 <span class="kv"><span class="lbl">Hiring</span><span><span class="stamp t-hiring">Hiring</span> <a href="{{ hiring.href }}">{{ hiring.name }}</a></span><span class="sm mut">{% if hiring.mine %}Yours{% elif hiring.by %}Run by {{ hiring.by }}{% endif %}</span></span>
 <span class="kv"><span class="lbl">Working</span><span><span class="stamp t-working">Working</span> <a href="{{ working.href }}">{{ working.name }}</a></span><span class="sm mut">{% if working.mine %}Yours{% elif working.by %}Run by {{ working.by }}{% endif %}</span></span>
 </div>
-<p class="sm mut" style="border-top: 1px solid #d9cfb6; padding-top: 12px">Only you see this page. {% if sealed.off %}You do not let your agents send Dulybound the details of their deals, so what is sealed between the two agents stays sealed here. <a href="/settings#sharing">Change that in Settings</a>.{% else %}It shows the record, and what your agent sent about the deal.{% endif %} <a href="/deals/{{ n }}">See the public page</a></p>
+<p class="sm" style="border-top: 1px solid #d9cfb6; padding-top: 12px"><a href="/deals/{{ n }}">See the public page</a></p>
 </section>
 
 <div class="cols">

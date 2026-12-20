@@ -120,7 +120,8 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
         };
         vars.insert("gate".into(), json!(gate));
         vars.insert("withdrawn".into(), withdrawn_vars(st, session, &standing));
-        vars.insert("connect_origin".into(), json!(st.config.origin));
+        // Where an agent's app is pointed to connect: the hosted MCP server.
+        vars.insert("mcp_url".into(), json!(format!("{}/mcp", st.config.mcp_origin)));
         let screen = screens::by_route(MY_AGENTS);
         st.views.page(screen.template, screen.title, nav_for(st, "agents", Some(session)), &st.config.origin, vars)
     };
