@@ -70,6 +70,7 @@ pub async fn open(st: &AppState, account: &Account, agent: &Agent, counterparty:
         total: money.total(),
         now,
         ttl_secs: TTL_SECS,
+        test: agent.test,
     })?;
     let request = st.store.request(id, now)?.ok_or_else(|| AppError::Internal("a request that was not kept".into()))?;
     let seen = Seen::of(st, &request, agent).await?;
@@ -108,8 +109,10 @@ pub struct Seen {
 impl Seen {
     pub async fn of(st: &AppState, request: &Request, agent: &Agent) -> Result<Self, AppError> {
         let money = Money::from_json(&request.deal["money"]).ok_or_else(|| AppError::Internal("a request without its money".into()))?;
+        // The limits, budget and ratings of the money the deal is paid with.
+        let agent = &agent.for_money(request.test);
         let names = Names { handle_domain: &st.config.handle_domain, store: &st.store };
-        let card = Record(&*st.indexer).reputation(&request.counterparty).await.ok();
+        let card = Record(&*st.indexer, request.test).reputation(&request.counterparty).await.ok();
         let other = names.who(&request.counterparty, card.as_ref().and_then(|c| c["grantor"].as_str()));
         let card = card.and_then(|c| {
             Some((c["score"].as_f64()?.round() as i64, c["counts"]["settled_ok"].as_i64().unwrap_or(0), c["counts"]["rulings_against"].as_i64().unwrap_or(0)))
@@ -424,7 +427,7 @@ pub async fn answer(
         _ => (answer, form),
     };
     let done: Result<Response, AppError> = async {
-        let agent = st.store.agent(request.agent_id)?.ok_or_else(|| AppError::Internal("a request without its agent".into()))?;
+        let agent = st.store.agent(request.agent_id)?.ok_or_else(|| AppError::Internal("a request without its agent".into()))?.for_money(request.test);
         let seen = Seen::of(&st, &request, &agent).await?;
         let now = st.now();
         match answer.as_str() {
@@ -462,7 +465,7 @@ pub async fn answer(
                 }
                 manager::device_confirmation(session.account.id, &sentence)?;
                 if let Some((new, changes)) = raised {
-                    st.store.set_agent_limits(agent.id, &new)?;
+                    st.store.set_agent_limits(agent.id, &new, request.test)?;
                     for change in &changes {
                         st.store.add_history_at(session.account.id, Some(agent.id), &change.line, &format!("For request {id}."), &by, now)?;
                     }
@@ -524,11 +527,12 @@ pub async fn api_poll(State(st): State<Shared>, headers: HeaderMap, body: String
 // The overview's "Needs your attention"
 // --------------------------------------------------------------------------
 
-/// The person's open requests, as the overview's cards.
-pub fn open_cards(st: &AppState, account_id: i64) -> Result<Vec<Value>, AppError> {
+/// The person's open requests about test deals (`test`) or about real ones,
+/// as the overview's cards.
+pub fn open_cards(st: &AppState, account_id: i64, test: bool) -> Result<Vec<Value>, AppError> {
     let names = Names { handle_domain: &st.config.handle_domain, store: &st.store };
     let mut cards = Vec::new();
-    for request in st.store.open_requests(account_id, st.now())? {
+    for request in st.store.open_requests(account_id, st.now())?.into_iter().filter(|r| r.test == test) {
         let Some(agent) = st.store.agent(request.agent_id)? else { continue };
         let what = match request.kind.as_str() {
             OVER_BUDGET => "over its budget",
@@ -570,7 +574,7 @@ pub async fn timeline(State(st): State<Shared>, cookies: Cookies, Path(id): Path
 
 async fn timeline_of(st: &AppState, request: &Request) -> Result<Value, AppError> {
     let agent = st.store.agent(request.agent_id)?.ok_or_else(|| AppError::Internal("a request without its agent".into()))?;
-    let rec = Record(&*st.indexer);
+    let rec = Record(&*st.indexer, request.test);
     let unavailable = |e: crate::indexer::IndexError| AppError::Unavailable(format!("The record could not be read: {e:?}"));
     let signed = request.result.as_ref().and_then(|r| r["deal"].as_str()).or(request.agreement_id.as_deref());
     let row = match signed {

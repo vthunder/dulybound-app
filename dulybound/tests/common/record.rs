@@ -428,6 +428,13 @@ const MAX_PAGE: usize = 200;
 /// The answer to one call: 404 and 400 as the indexer gives them.
 fn answer(canned: &Canned, path: &str, query: &[(&str, String)]) -> Result<Value, IndexError> {
     let param = |name: &str| query.iter().find(|(k, _)| *k == name).map(|(_, v)| v.as_str()).filter(|v| !v.is_empty());
+    // `test=true|false`: only test deals, or only real ones. A row says which
+    // it is with `test`; one that does not say is in both (most tests' rows).
+    let kind = param("test").map(|t| t == "true");
+    let of_kind = |row: &Value| match (kind, row["test"].as_bool()) {
+        (Some(asked), Some(is)) => asked == is,
+        _ => true,
+    };
     let envelope = |results: Value| {
         json!({
             "results": results, "references": [],
@@ -487,7 +494,7 @@ fn answer(canned: &Canned, path: &str, query: &[(&str, String)]) -> Result<Value
             })))
         }
         "/v1/agreements/recent" => {
-            let mut rows = canned.agreements.clone();
+            let mut rows: Vec<Value> = canned.agreements.iter().filter(|a| of_kind(a)).cloned().collect();
             rows.sort_by_key(|r| std::cmp::Reverse(block(r, "last_block")));
             paged(rows)
         }
@@ -508,6 +515,7 @@ fn answer(canned: &Canned, path: &str, query: &[(&str, String)]) -> Result<Value
             let mut rows: Vec<Value> = canned
                 .agreements
                 .iter()
+                .filter(|a| of_kind(a))
                 .filter(|a| roles.iter().any(|role| a[*role].as_str() == Some(party)))
                 .filter(|a| states.as_ref().is_none_or(|s| s.contains(&a["state"].as_str().unwrap())))
                 .map(plain)

@@ -656,7 +656,7 @@ async fn request_view(
     vars.insert("values".into(), values);
     vars.insert("asked".into(), asked);
     vars.insert("error".into(), json!(error));
-    vars.insert("pay".into(), crate::pay_pages::card_vars(st).await);
+    vars.insert("pay".into(), crate::pay_pages::card_vars(st, true).await);
     connect_page(st, Some(session), status, vars)
 }
 

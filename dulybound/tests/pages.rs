@@ -62,6 +62,7 @@ async fn signed_in(dev: bool) -> (App, Browser) {
             total: 26_860,
             now: chrono::Utc::now().timestamp(),
             ttl_secs: 86_400,
+            test: true,
         })
         .unwrap();
     assert_eq!(id, 1);

@@ -412,7 +412,7 @@ struct Shown<'a> {
 /// The record behind an agent: its rating, deals settled, disputes won and
 /// lost. Blank when the indexer cannot be read: it is not the listing.
 async fn record_vars(st: &AppState, identity: &str) -> Value {
-    let r = crate::indexer::Record(st.indexer.as_ref());
+    let r = crate::indexer::Record::real(st.indexer.as_ref());
     let (card, listed) = tokio::join!(r.reputation(identity), r.directory(Some(identity), 50, None));
     let card = card.unwrap_or(Value::Null);
     let row = listed.ok().and_then(|p| p.rows.into_iter().find(|a| record::text(a, "identity") == identity));

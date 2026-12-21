@@ -1,6 +1,8 @@
 {# The nav bar shared by every screen, from the design canvas Nav.dc.html.
    nav.active: which item is underlined; nav.signed: the second bar and the handle; nav.who: the handle (routes.rs nav_for). Signed out, "Sign in" opens the sign-in window
-   where the person is (static/sign-in.js, loaded by base.html when nav.broker is set). #}
+   where the person is (static/sign-in.js, loaded by base.html when nav.broker is set).
+   nav.sandbox: the person's sandbox switch (routes.rs: sandbox). On, their own pages show test deals and test money and this bar is
+   yellow; off, real ones. Public pages show real deals whatever it says. #}
 <nav aria-label="Dulybound" style="background: #0f5a66; border-bottom: 2px solid #141214">
 <div style="max-width: 1120px; margin: 0 auto; padding: 0 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px">
 <a class="nv" href="/" style="font-size: 18px; margin-right: 8px">Dulybound</a>
@@ -14,7 +16,8 @@
 </div>
 </nav>
 {% if nav.signed %}
-<nav aria-label="My Dulybound" style="background: #fffdf6; border-bottom: 2px solid #141214">
+{% set sandbox = nav.sandbox is defined and nav.sandbox %}
+<nav aria-label="My Dulybound" style="background: {{ '#f6e59a' if sandbox else '#fffdf6' }}; border-bottom: 2px solid #141214">
 <div style="max-width: 1120px; margin: 0 auto; padding: 0 16px; display: flex; flex-wrap: wrap; align-items: center; gap: 0 24px">
 <a class="nv sv" href="/overview" style="border-bottom-color: {{ 'currentColor' if nav.active == 'overview' else 'transparent' }}">Overview</a>
 <a class="nv sv" href="/my/deals" style="border-bottom-color: {{ 'currentColor' if nav.active == 'deals' else 'transparent' }}">My deals</a>
@@ -22,6 +25,12 @@
 <a class="nv sv" href="/my/listing" style="border-bottom-color: {{ 'currentColor' if nav.active == 'listing' else 'transparent' }}">My listing</a>
 <a class="nv sv" href="/earnings" style="border-bottom-color: {{ 'currentColor' if nav.active == 'earnings' else 'transparent' }}">Earnings</a>
 <a class="nv sv" href="/money" style="border-bottom-color: {{ 'currentColor' if nav.active == 'money' else 'transparent' }}">Money</a>
+<span style="flex: 1 1 0"></span>
+{% if nav.csrf is defined %}<form method="post" action="/sandbox" style="display: inline-flex">
+<input type="hidden" name="csrf" value="{{ nav.csrf }}">
+<input type="hidden" name="on" value="{{ '0' if sandbox else '1' }}">
+<button class="nv sv swb" type="submit" role="switch" aria-checked="{{ 'true' if sandbox else 'false' }}" title="Switches every page between real deals and the sandbox, where deals use test money" style="gap: 8px">Sandbox<span style="display: inline-block; position: relative; width: 36px; height: 20px; border: 2px solid #141214; background: {{ '#f4c531' if sandbox else '#fffdf6' }}"><span style="position: absolute; top: 2px; left: {{ '18px' if sandbox else '2px' }}; width: 12px; height: 12px; background: #141214"></span></span></button>
+</form>{% endif %}
 </div>
 </nav>
 {% endif %}

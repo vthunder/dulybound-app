@@ -170,7 +170,7 @@ fn ended_state(state: &str) -> bool {
 /// seen paid or ended is read from the indexer (cached a few seconds). A
 /// deal the indexer does not know yet is still open.
 pub async fn refresh_ledger(st: &AppState, account_id: i64) -> Result<(), IndexError> {
-    let r = Record(&*st.indexer);
+    let r = Record::real(&*st.indexer);
     let open = st.store.open_approvals(account_id).map_err(|e| IndexError::Unavailable(e.to_string()))?;
     // All at once: one read each, and an account can have many open (a
     // sequential pass made a check take 20 s on a busy test account).
@@ -204,10 +204,11 @@ pub async fn refresh_ledger(st: &AppState, account_id: i64) -> Result<(), IndexE
 // --------------------------------------------------------------------------
 
 /// What an agent has signed for in the calendar month that holds `now`,
-/// and when the next month starts.
+/// and when the next month starts: in test money or in real money, as the
+/// agent was read ([`Agent::for_money`]).
 pub fn budget_used(st: &AppState, agent: &Agent, now: i64) -> Result<(u64, i64), AppError> {
     let (from, until) = month_of(now);
-    Ok((st.store.committed_between(agent.id, from, until)?, until))
+    Ok((st.store.committed_between(agent.id, from, until, agent.test)?, until))
 }
 
 /// How long an offer that passed `check` holds its total against the
@@ -225,7 +226,7 @@ pub fn over_own_limits(st: &AppState, agent: &Agent, money: &Money, counterparty
         over.push(OVER_LIMIT);
     }
     let (used, _) = budget_used(st, agent, now)?;
-    let held = st.store.reserved(agent.id, now, Some((counterparty, money.total())))?;
+    let held = st.store.reserved(agent.id, now, Some((counterparty, money.total())), agent.test)?;
     if used + held + money.total() > limits::get(&agent.limits, "budget") {
         over.push(OVER_BUDGET);
     }
@@ -239,7 +240,7 @@ async fn rating_refusal(st: &AppState, agent: &Agent, counterparty: &str) -> Opt
     if minimum == 0 {
         return None;
     }
-    match Record(&*st.indexer).reputation(counterparty).await {
+    match Record(&*st.indexer, agent.test).reputation(counterparty).await {
         Ok(card) => match card["score"].as_f64() {
             Some(score) if score.round() as i64 >= minimum as i64 => None,
             Some(score) => Some(Refusal::new(
@@ -273,7 +274,7 @@ async fn open_debt_refusal(st: &AppState, agent: &Agent, buyer: &str) -> Option<
     if agent.kind != limits::SELLING || limits::get(&agent.limits, "refuse_open_debt") == 0 {
         return None;
     }
-    match Record(&*st.indexer).reputation(buyer).await {
+    match Record(&*st.indexer, agent.test).reputation(buyer).await {
         Ok(card) if card.pointer("/counts/open_debts").and_then(Value::as_i64).unwrap_or(0) > 0 => Some(Refusal::new(
             StatusCode::FORBIDDEN,
             "counterparty_open_debt",
@@ -388,6 +389,10 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
     if let Some(refusal) = gate(agent) {
         return Ok(refusal.json());
     }
+    // Test money and real money each have their own limits, budget and
+    // ratings: the deal is weighed with those of the money it is paid with.
+    let listing = crate::paymaster::listing(st).await;
+    let agent = &agent.for_money(listing.test);
     let Some(counterparty) = deal["counterparty"].as_str().map(str::trim).filter(|c| c.contains('@')) else {
         return Ok(bad_deal("deal.counterparty is the other agent's identity"));
     };
@@ -414,7 +419,6 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
         )
         .json());
     }
-    let listing = crate::paymaster::listing(st).await;
     // Only the one paymaster Dulybound works with.
     let named = deal["paymaster"].as_str().unwrap_or_default().trim();
     if !named.eq_ignore_ascii_case(&listing.identity) {
@@ -489,7 +493,7 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
     };
     let Some(kind) = over.first().copied() else {
         // The offer fits: it holds its total against the budget from now.
-        st.store.reserve(agent.id, &counterparty, money.total(), &title, now, now + RESERVE_SECS)?;
+        st.store.reserve(agent.id, &counterparty, money.total(), &title, now, now + RESERVE_SECS, agent.test)?;
         return Ok(ok(allowed.map(|a| ("allowed_by", json!(a.id)))));
     };
     if let Some(open) = st.store.open_request_for(agent.id, None, &counterparty, money.total(), now)? {
@@ -528,14 +532,16 @@ pub async fn api_signed(State(st): State<Shared>, headers: HeaderMap, body: Stri
         Ok(found) => found,
         Err(away) => return away,
     };
-    match signed(&st, &agent, &account, &req) {
+    let test = crate::paymaster::listing(&st).await.test;
+    match signed(&st, &agent, &account, &req, test) {
         Ok(Ok(())) => Json(json!({ "ok": true })).into_response(),
         Ok(Err(refusal)) => refusal.response(),
         Err(e) => crate::error::ApiError(e).into_response(),
     }
 }
 
-pub(crate) fn signed(st: &AppState, agent: &Agent, account: &Account, req: &Value) -> Result<Result<(), Refusal>, AppError> {
+/// `test`: the deal is paid with test money (the paymaster's card says so).
+pub(crate) fn signed(st: &AppState, agent: &Agent, account: &Account, req: &Value, test: bool) -> Result<Result<(), Refusal>, AppError> {
     let bad = |detail: &str| Ok(Err(Refusal::new(StatusCode::BAD_REQUEST, "bad_request", "agent", detail)));
     let Some(deal) = req["deal"].as_str().filter(|id| is_agreement_id(id)) else {
         return bad("deal is the deal's id on the record (agr_…).");
@@ -566,6 +572,7 @@ pub(crate) fn signed(st: &AppState, agent: &Agent, account: &Account, req: &Valu
         payment: money.payment.as_deref(),
         held: money.held(),
         hold_expires_at: None,
+        test,
     })?;
     if new {
         st.store.release_reservation(agent.id, &counterparty, money.total())?;

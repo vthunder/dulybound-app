@@ -10,7 +10,8 @@
 
 mod common;
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
 use browserid_core::keys::KeyPair;
 use common::record::*;
 use common::*;
@@ -132,6 +133,7 @@ fn commit(store: &Store, account_id: i64, agent_id: i64, tag: &str, money: (u64,
             payment: Some("on_completion"),
             held: false,
             hold_expires_at: None,
+            test: true,
         })
         .unwrap();
     assert!(written);
@@ -178,6 +180,7 @@ async fn scene() -> Scene {
             total: 12_720,
             now: NOW,
             ttl_secs: DAY,
+            test: true,
         })
         .unwrap();
     commit(store, account, scribe, "hire1", (12_000, 100, 500, 120), 3 * DAY - 200, Some(request));
@@ -557,6 +560,7 @@ async fn earnings_add_up_the_prices_dulybound_has_seen() {
             payment: Some("on_completion"),
             held: false,
             hold_expires_at: None,
+            test: true,
         })
         .unwrap();
     assert!(written);
@@ -624,4 +628,83 @@ async fn every_page_is_the_owners_alone() {
     assert!(money.contains("Nothing yet.") && !money.contains("$689.20"));
     let deals = get(&s.app, "/my/deals", Some(&nell)).await.body;
     assert!(deals.contains("No deals yet.") && !deals.contains(&format!("/my/deals/{n}\"")));
+}
+
+// --------------------------------------------------------------------------
+// The sandbox switch
+// --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn the_sandbox_switch_shows_test_deals_or_real_ones() {
+    let s = scene().await;
+    // The record says of two more of Scribe's deals which they are. (The
+    // scene's own do not say: an index that does not tell them apart.)
+    let mut canned = scene_record();
+    for (tag, test) in [("trial", true), ("real1", false)] {
+        let mut row = PublicDeal::approved(tag, if test { 200 } else { 210 }, DAY, (SCRIBE, ADA), (SMITH, BO)).row();
+        row["test"] = json!(test);
+        canned.agreements.push(row);
+    }
+    s.app.indexer.set(canned);
+    let (trial, real) = (s.number("trial"), s.number("real1"));
+    let listed = |body: &str, n: &str| body.contains(&format!("href=\"/my/deals/{n}\""));
+
+    // On, as an account starts: the bar is yellow, and the person's pages are about test deals.
+    let deals = s.get("/my/deals").await.body;
+    assert!(listed(&deals, &trial) && !listed(&deals, &real), "{deals}");
+    for text in ["background: #f6e59a", "action=\"/sandbox\"", "name=\"on\" value=\"0\"", "role=\"switch\" aria-checked=\"true\"", ">Sandbox<"] {
+        assert!(deals.contains(text), "the bar lacks {text:?}");
+    }
+    assert_eq!((s.get(&format!("/my/deals/{trial}")).await.status, s.get(&format!("/my/deals/{real}")).await.status), (StatusCode::OK, StatusCode::NOT_FOUND));
+    assert!(s.app.indexer.calls().iter().any(|c| c.starts_with("/v1/agreements?") && c.ends_with("test=true")), "{:?}", s.app.indexer.calls());
+
+    // Off: real deals. It is the account's, so it is the same wherever the person signs in.
+    let off = send(
+        &s.app,
+        with_cookie(Request::post("/sandbox"), Some(&s.browser))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::REFERER, format!("{ORIGIN}/my/deals?status=paid"))
+            .body(Body::from(format!("csrf={}&on=0", s.browser.csrf)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!((off.status, off.location()), (StatusCode::SEE_OTHER, "/my/deals?status=paid"));
+    let elsewhere = sign_in(&s.app, ADDRESS).await;
+    let deals = get(&s.app, "/my/deals", Some(&elsewhere)).await.body;
+    assert!(listed(&deals, &real) && !listed(&deals, &trial), "{deals}");
+    assert!(deals.contains("aria-checked=\"false\"") && deals.contains("name=\"on\" value=\"1\"") && !deals.contains("#f6e59a"));
+    assert_eq!((s.get(&format!("/my/deals/{trial}")).await.status, s.get(&format!("/my/deals/{real}")).await.status), (StatusCode::NOT_FOUND, StatusCode::OK));
+    // What the ledger holds is test money: none of it is on the real pages, nor the request about a test deal.
+    let (overview, money) = (s.get("/overview").await.body, s.get("/money").await.body);
+    assert!(!overview.contains("Scribe wants a deal over its limit") && !overview.contains("$283.20") && !money.contains("$283.20"), "{overview}");
+    assert!(s.app.indexer.calls().iter().any(|c| c.starts_with("/v1/agreements?") && c.ends_with("test=false")));
+    // A page from somewhere else sends the person nowhere but here.
+    let away = send(
+        &s.app,
+        with_cookie(Request::post("/sandbox"), Some(&s.browser))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::REFERER, "https://elsewhere.example/overview")
+            .body(Body::from(format!("csrf={}&on=1", s.browser.csrf)))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(away.location(), "/overview");
+
+    // The public pages show real deals only, whatever the switch says and whoever looks.
+    let before = s.app.indexer.calls().len();
+    for path in ["/feed", "/directory", "/", "/agents/ada/sorter"] {
+        assert_eq!(s.get(path).await.status, StatusCode::OK, "{path}");
+    }
+    let asked: Vec<String> = s.app.indexer.calls()[before..].iter().filter(|c| c.contains("test=")).cloned().collect();
+    assert!(!asked.is_empty() && asked.iter().all(|c| c.ends_with("test=false")), "{asked:?}");
+    let feed = get(&s.app, "/feed", None).await.body;
+    assert!(feed.contains(&format!("href=\"/deals/{real}\"")) && !feed.contains(&format!("href=\"/deals/{trial}\"")), "{feed}");
+    // A test deal's page is there for its two sides' people, and for nobody else.
+    let stranger = sign_in_with_handle(&s.app, "zed@example.org", "zed").await;
+    let page = format!("/deals/{trial}");
+    assert_eq!((get(&s.app, &page, None).await.status, get(&s.app, &page, Some(&stranger)).await.status), (StatusCode::NOT_FOUND, StatusCode::NOT_FOUND));
+    let own = s.get(&page).await;
+    assert!(own.status == StatusCode::OK && own.body.contains("· TEST DEAL"), "{}", own.body);
+    let open = get(&s.app, &format!("/deals/{real}"), None).await;
+    assert!(open.status == StatusCode::OK && !open.body.contains("TEST DEAL"));
 }

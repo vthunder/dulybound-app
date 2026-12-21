@@ -12,6 +12,12 @@
 //! providers; [`HttpIndexer`] turns each into the index's call, and its answer
 //! into the row the pages read ([`agreement_row`] and the functions beside it).
 //! [`Record`] is the typed surface the pages use: one method per question.
+//!
+//! Test deals and real deals are never counted together. A deal is a test
+//! deal when its paymaster's card says it moves no real money; the index
+//! tells which (`test` on a deal) and counts one kind or the other
+//! (`test=true|false`). A [`Record`] is made for one kind: the public pages
+//! read real deals, a person's own pages what their sandbox switch says.
 
 use std::collections::HashMap;
 use std::future::Future;
@@ -125,10 +131,11 @@ impl HttpIndexer {
     /// The pages' question, put to the index and answered in the pages' rows.
     async fn answer(&self, path: &str, query: &[(&str, String)]) -> Result<Value, IndexError> {
         let param = |name: &str| query.iter().find(|(k, _)| *k == name).map(|(_, v)| v.clone()).filter(|v| !v.is_empty());
-        // `limit` and `before` are the index's own words too.
-        let mut q: Vec<(&str, String)> = ["limit", "before"].into_iter().filter_map(|k| param(k).map(|v| (k, v))).collect();
+        // `limit`, `before` and `test` are the index's own words too.
+        let mut q: Vec<(&str, String)> = ["limit", "before", "test"].into_iter().filter_map(|k| param(k).map(|v| (k, v))).collect();
+        let test: Vec<(&str, String)> = param("test").map(|v| ("test", v)).into_iter().collect();
         match path {
-            "/v1/stats" => Ok(stats_body(&self.fetch(path, &[]).await?)),
+            "/v1/stats" => Ok(stats_body(&self.fetch(path, &test).await?)),
             "/v1/agreements/recent" => self.deals(&q).await,
             "/v1/agreements" => {
                 q.push(("who", param("party").ok_or(IndexError::Rejected)?));
@@ -143,7 +150,9 @@ impl HttpIndexer {
             }
             "/v1/agents" => {
                 let person = param("grantor").ok_or(IndexError::Rejected)?;
-                let mut body = self.identities(&[("person", person.clone()), ("limit", "200".into())]).await?;
+                let mut which = vec![("person", person.clone()), ("limit", "200".into())];
+                which.extend(test);
+                let mut body = self.identities(&which).await?;
                 if let Some(rows) = body["results"].as_array_mut() {
                     rows.retain(|r| r["identity"] != json!(person));
                 }
@@ -157,7 +166,7 @@ impl HttpIndexer {
             }
             "/v1/reputation" => {
                 let who = param("subject").ok_or(IndexError::Rejected)?;
-                Ok(card_body(&self.fetch(&format!("/v1/reputation/{}", crate::record::encode_segment(&who)), &[]).await?))
+                Ok(card_body(&self.fetch(&format!("/v1/reputation/{}", crate::record::encode_segment(&who)), &test).await?))
             }
             "/v1/providers/paymasters" => Ok(providers_body(&self.services().await?, "paymaster")),
             "/v1/providers/adjudicators" => Ok(providers_body(&self.services().await?, "adjudicator")),
@@ -222,6 +231,8 @@ pub fn agreement_row(d: &Value) -> Value {
     };
     json!({
         "id": d["id"], "version": 2, "mode": "commitment", "state": state,
+        // Paid with test money: never shown or counted with real deals.
+        "test": d["test"],
         "proposer": proposer, "acceptor": acceptor, "payer": payer, "payee": payee,
         "proposer_grantor": person(proposer), "acceptor_grantor": person(acceptor),
         "paymaster": d["paymaster"], "adjudicator": d["adjudicator"],
@@ -298,9 +309,10 @@ pub struct Page {
     pub now: Option<i64>,
 }
 
-/// The indexer's routes, as the pages use them.
+/// The indexer's routes, as the pages use them, for test deals (`true`) or
+/// for real ones.
 #[derive(Clone, Copy)]
-pub struct Record<'a>(pub &'a dyn Indexer);
+pub struct Record<'a>(pub &'a dyn Indexer, pub bool);
 
 fn malformed(path: &str) -> IndexError {
     IndexError::Unavailable(format!("{path}: not the documented shape"))
@@ -319,6 +331,15 @@ fn paging(limit: u32, before: Option<&str>) -> Vec<(&'static str, String)> {
 }
 
 impl<'a> Record<'a> {
+    /// The record's real deals: what every public page shows.
+    pub fn real(index: &'a dyn Indexer) -> Self {
+        Self(index, false)
+    }
+
+    fn which(&self) -> (&'static str, String) {
+        ("test", self.1.to_string())
+    }
+
     /// A route's answer. Only `/v1/agreements/<id>` has a 404 that means
     /// "no such thing"; from any other route it means the indexer does not
     /// serve that route (an older build), which is the record not being
@@ -352,16 +373,18 @@ impl<'a> Record<'a> {
 
     /// `/v1/stats`: `{ agreements: { total, by_status }, agents, grantors, identities, rulings }`.
     pub async fn stats(&self) -> Result<Value, IndexError> {
-        let body = self.body("/v1/stats", &[]).await?;
+        let body = self.body("/v1/stats", &[self.which()]).await?;
         body.get("results").filter(|r| r.is_object()).cloned().ok_or_else(|| malformed("/v1/stats"))
     }
 
     /// `/v1/agreements/recent`: everyone's agreements by their latest entry, newest first.
     pub async fn recent(&self, limit: u32, before: Option<&str>) -> Result<Page, IndexError> {
-        self.page("/v1/agreements/recent", &paging(limit, before)).await
+        let mut q = paging(limit, before);
+        q.push(self.which());
+        self.page("/v1/agreements/recent", &q).await
     }
 
-    /// `/v1/agreements/<id>`: one agreement row.
+    /// `/v1/agreements/<id>`: one agreement row, test deal or not (its `test` says).
     pub async fn agreement(&self, id: &str) -> Result<Value, IndexError> {
         let path = format!("/v1/agreements/{id}");
         let body = self.one(&path, &[]).await?;
@@ -386,12 +409,13 @@ impl<'a> Record<'a> {
             q.push(("status", status.to_string()));
         }
         q.extend(paging(limit, before));
+        q.push(self.which());
         self.page("/v1/agreements", &q).await
     }
 
     /// `/v1/agents?grantor=`: the identities seen writing under that account's grant.
     pub async fn agents(&self, grantor: &str) -> Result<Vec<Value>, IndexError> {
-        Ok(self.page("/v1/agents", &[("grantor", grantor.to_string())]).await?.rows)
+        Ok(self.page("/v1/agents", &[("grantor", grantor.to_string()), self.which()]).await?.rows)
     }
 
     /// `/v1/agents/directory`: every identity seen writing, latest first, with its score.
@@ -400,13 +424,14 @@ impl<'a> Record<'a> {
         if let Some(q) = q.filter(|q| !q.is_empty()) {
             query.push(("q", q.to_string()));
         }
+        query.push(self.which());
         self.page("/v1/agents/directory", &query).await
     }
 
     /// `/v1/reputation?subject=`: the indexer's scorecard for a subject (the
     /// card is the whole body; there is no envelope).
     pub async fn reputation(&self, subject: &str) -> Result<Value, IndexError> {
-        self.body("/v1/reputation", &[("subject", subject.to_string())]).await
+        self.body("/v1/reputation", &[("subject", subject.to_string()), self.which()]).await
     }
 
     /// `/v1/providers/<kind>`: the listings, `kind` being `paymasters` or `adjudicators`.

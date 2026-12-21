@@ -66,7 +66,7 @@
 <div class="line"><label class="lbl" for="deliver_hours">Time to deliver</label><div class="row grow"><input class="in" id="deliver_hours" name="deliver_hours" type="text" value="{{ a.values.deliver_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.deliver_hours }}</span></div>
 <div class="line"><label class="lbl" for="review_hours">Time to review</label><div class="row grow"><input class="in" id="review_hours" name="review_hours" type="text" value="{{ a.values.review_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.review_hours }}</span></div>
 <div class="line"><label class="lbl" for="max_revisions">Rounds of changes</label><div class="row grow"><input class="in" id="max_revisions" name="max_revisions" type="text" value="{{ a.values.max_revisions }}" style="max-width: 72px"><span>at most</span></div><span class="sm mut">Was {{ a.limits.max_revisions }}</span></div>
-<div class="line"><span class="lbl">{% if a.selling %}Accepts{% else %}Pays with{% endif %}</span><span class="grow">{{ pay.method }}</span></div>
+{% if pay.here %}<div class="line"><span class="lbl">{% if a.selling %}Accepts{% else %}Pays with{% endif %}</span><span class="grow">{{ pay.method }}</span></div>{% endif %}
 </div>
 {% if a.error %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
 <div class="plain sm">Raising a limit asks you to confirm. Lowering takes effect at once.</div>
@@ -115,7 +115,7 @@
 <div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated {{ a.limits.min_rating }} or higher</span></div>
 {% endif %}
 <div class="li row between"><span class="sm">New deals</span><span class="sm">{% if a.limits.held == "1" %}Card hold{% else %}Paid when the work is done{% endif %}, {{ a.limits.deliver_hours }} h to deliver, {{ a.limits.review_hours }} h to review, up to {{ a.limits.max_revisions }} rounds of changes</span></div>
-<div class="li row between"><span class="sm">{% if a.selling %}Accepts{% else %}Pays with{% endif %}</span><span class="sm">{{ pay.method }}</span></div>
+{% if pay.here %}<div class="li row between"><span class="sm">{% if a.selling %}Accepts{% else %}Pays with{% endif %}</span><span class="sm">{{ pay.method }}</span></div>{% endif %}
 </div>
 {% if a.budget %}
 <div class="stack-s">

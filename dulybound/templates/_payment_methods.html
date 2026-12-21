@@ -1,7 +1,10 @@
 {# The person's payment methods, on Money. Today there is one: the method the paymaster this
    server works with offers (pay: pay_pages.rs card_vars). The paymaster is named under the
    method as who handles it; its own pages are where the method is managed. When its card
-   cannot be read, the method is shown as unavailable. More methods are more rows. #}
+   cannot be read, the method is shown as unavailable. More methods are more rows. Test money is
+   a method of the sandbox only, and real money never one of it (pay.here). #}
 <div>
+{% if not pay.here %}<p class="sm">None yet.</p>{% else %}
 <div class="li row between"><span class="stack-s"><span class="row"><span class="b">{{ pay.method }}</span>{% if pay.known %}<span class="stamp t-off">Default</span>{% else %}<span class="stamp t-cut">Unavailable</span>{% endif %}</span><span class="sm mut">{% if pay.method != pay.name or not pay.fee %}Through {{ pay.name }}{% endif %}{% if pay.fee %}{% if pay.method != pay.name %} · fee{% else %}Fee{% endif %} <span class="id">{{ pay.fee }}</span> a deal{% endif %}</span></span>{% if pay.pages %}<a class="lnk sm" href="{{ pay.pages }}">Manage</a>{% endif %}</div>
+{% endif %}
 </div>

@@ -108,7 +108,7 @@ fn names(st: &AppState) -> Names<'_> {
 }
 
 fn rec(st: &AppState) -> Record<'_> {
-    Record(st.indexer.as_ref())
+    Record::real(st.indexer.as_ref())
 }
 
 /// The deal numbers of these agreement rows, in the rows' order. Rows
@@ -480,14 +480,36 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
 // GET /deals/:n        /v1/agreements/:id, /v1/providers/adjudicators
 // --------------------------------------------------------------------------
 pub async fn deal(State(st): State<Shared>, cookies: Cookies, Path(n): Path<String>) -> Response {
-    respond(&st, &cookies, "/deals/:n", deal_vars(&st, &n).await)
+    respond(&st, &cookies, "/deals/:n", deal_vars(&st, &cookies, &n).await)
 }
 
-async fn deal_vars(st: &AppState, n: &str) -> Built {
+/// A test deal is not public: its page and its ruling's are there for the
+/// two sides' own people, signed in, and for nobody else.
+fn test_deal_shown(st: &AppState, cookies: &Cookies, row: &Value) -> Result<bool, Fail> {
+    if !row["test"].as_bool().unwrap_or(false) {
+        return Ok(false);
+    }
+    let session = current_session(st, cookies)?.ok_or(Fail::NotFound)?;
+    let handle = session.account.handle.as_deref().unwrap_or_default();
+    let names = names(st);
+    let theirs = ["payer", "payee"].into_iter().any(|side| {
+        let identity = text(row, side);
+        let connected = st.store.agent_by_identity(identity).ok().flatten().is_some_and(|a| a.account_id == session.account.id);
+        connected || (!handle.is_empty() && names.agent_parts(identity).is_some_and(|(h, _)| h.eq_ignore_ascii_case(handle)))
+    });
+    if theirs {
+        Ok(true)
+    } else {
+        Err(Fail::NotFound)
+    }
+}
+
+async fn deal_vars(st: &AppState, cookies: &Cookies, n: &str) -> Built {
     let (number, id) = agreement_of(st, n)?;
     let r = rec(st);
     let (row, services) = tokio::join!(r.agreement(&id), adjudicator_names(st));
     let (row, services) = (row?, services?);
+    let test = test_deal_shown(st, cookies, &row)?;
     let names = names(st);
     let sides = Sides::of(&names, &row);
     let (stamp, cls) = record::stamp(&row);
@@ -513,6 +535,7 @@ async fn deal_vars(st: &AppState, n: &str) -> Built {
             // `commitment`: the terms are sealed between the two sides.
             // `public`: the proposal carries them, but the index never does.
             "private": text(&row, "mode") != "public",
+            "test": test,
             "cls": cls,
             "stamp": stamp,
             "headline": record::line(&sides, &row),
@@ -529,14 +552,15 @@ async fn deal_vars(st: &AppState, n: &str) -> Built {
 // GET /rulings/:n      /v1/agreements/:id, /v1/providers/adjudicators
 // --------------------------------------------------------------------------
 pub async fn ruling(State(st): State<Shared>, cookies: Cookies, Path(n): Path<String>) -> Response {
-    respond(&st, &cookies, "/rulings/:n", ruling_vars(&st, &n).await)
+    respond(&st, &cookies, "/rulings/:n", ruling_vars(&st, &cookies, &n).await)
 }
 
-async fn ruling_vars(st: &AppState, n: &str) -> Built {
+async fn ruling_vars(st: &AppState, cookies: &Cookies, n: &str) -> Built {
     let (number, id) = agreement_of(st, n)?;
     let r = rec(st);
     let (row, services) = tokio::join!(r.agreement(&id), adjudicator_names(st));
     let (row, services) = (row?, services?);
+    let test = test_deal_shown(st, cookies, &row)?;
     // A deal with no ruling has no ruling page.
     let ruling = row.get("ruling").filter(|r| r.is_object()).ok_or(Fail::NotFound)?;
     let names = names(st);
@@ -590,6 +614,7 @@ async fn ruling_vars(st: &AppState, n: &str) -> Built {
         format!("Ruling on deal {shown}"),
         vars(json!({
             "n": shown,
+            "test": test,
             "when": record::full(time(&row, "ruling_time")),
             "headline": if words.is_empty() { "Ruled".to_string() } else { format!("Ruled: {words}") },
             "story": story.join(" "),

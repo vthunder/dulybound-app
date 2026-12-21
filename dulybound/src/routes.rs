@@ -273,7 +273,13 @@ pub(crate) fn person(st: &AppState, cookies: &Cookies, back: &str) -> Result<Ses
 pub(crate) fn nav_for(st: &AppState, active: &str, session: Option<&Session>) -> Value {
     let who = session.and_then(|s| s.account.handle.as_deref()).map(|h| format!("@{h}"));
     // Signed out, every page can open the sign-in window: `broker` is where its script is.
-    json!({ "active": active, "signed": who.is_some(), "who": who.unwrap_or_default(), "broker": st.config.broker_origin() })
+    let mut nav = json!({ "active": active, "signed": who.is_some(), "who": who.unwrap_or_default(), "broker": st.config.broker_origin() });
+    // The sandbox switch, in the signed-in bar.
+    if let Some(s) = session.filter(|_| nav["signed"] == true) {
+        nav["sandbox"] = json!(s.account.sandbox);
+        nav["csrf"] = json!(s.csrf);
+    }
+    nav
 }
 
 fn screen_nav(st: &AppState, screen: &Screen, session: Option<&Session>) -> Value {
@@ -426,6 +432,40 @@ fn reject_handle_domain(address: &str, handle_domain: &str) -> Result<(), AppErr
         )));
     }
     Ok(())
+}
+
+// --------------------------------------------------------------------------
+// POST /sandbox  (csrf, on=1|0)  ->  303 back to the page it was sent from
+// The sandbox switch: the person's own pages show test deals and test money
+// (on) or real ones (off). Kept with the account, so it is the same on every
+// device.
+// --------------------------------------------------------------------------
+#[derive(Deserialize)]
+pub struct SandboxForm {
+    pub csrf: Option<String>,
+    pub on: Option<String>,
+}
+
+pub async fn sandbox(State(st): State<Shared>, cookies: Cookies, headers: HeaderMap, Form(form): Form<SandboxForm>) -> Response {
+    let session = match person(&st, &cookies, "/overview") {
+        Ok(s) => s,
+        Err(away) => return away,
+    };
+    if let Err(e) = check_csrf(&session, form.csrf.as_deref()) {
+        return e.into_response();
+    }
+    if let Err(e) = st.store.set_sandbox(session.account.id, form.on.as_deref() == Some("1")) {
+        return AppError::from(e).into_response();
+    }
+    // Back where the switch was: the path of this site the form came from.
+    let origin = format!("{}/", st.config.origin.trim_end_matches('/'));
+    let back = headers
+        .get(axum::http::header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|r| r.strip_prefix(&origin))
+        .filter(|path| !path.starts_with('/') && !path.contains('\\'))
+        .map(|path| format!("/{path}"));
+    redirect(back.as_deref().unwrap_or("/overview"))
 }
 
 // --------------------------------------------------------------------------
@@ -614,7 +654,6 @@ pub async fn settings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
         Ok(allowed) => vars.insert("allowed".into(), allowed),
         Err(e) => return e.into_response(),
     };
-    vars.insert("pay".into(), crate::pay_pages::card_vars(&st).await);
     render_screen(&st, screens::by_route("/settings"), Some(&session), vars)
 }
 

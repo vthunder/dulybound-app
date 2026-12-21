@@ -86,6 +86,8 @@
 .pg a.nv{color:#fffdf6}
 .pg a.nv:focus-visible{outline-color:#fffdf6}
 .pg a.sv{color:#141214}
+/* the sandbox switch: a button that looks like the bar's links */
+.pg button.swb{color:#141214;background:none;border-left:0;border-right:0;padding:0;font:inherit;font-weight:600;cursor:pointer}
 
 /* timeline */
 .tl{display:flex;gap:12px;padding:12px 0;border-top:1px solid #d9cfb6}

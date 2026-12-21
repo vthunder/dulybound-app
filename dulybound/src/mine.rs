@@ -92,8 +92,9 @@ fn names(st: &AppState) -> Names<'_> {
     Names { handle_domain: &st.config.handle_domain, store: &st.store }
 }
 
-fn rec(st: &AppState) -> Record<'_> {
-    Record(st.indexer.as_ref())
+/// The record's test deals or its real ones, as the person's sandbox switch says.
+fn rec<'a>(st: &'a AppState, session: &Session) -> Record<'a> {
+    Record(st.indexer.as_ref(), session.account.sandbox)
 }
 
 fn upper_day(t: Option<i64>) -> String {
@@ -121,6 +122,8 @@ struct Mine {
     agents: Vec<Agent>,
     /// What the person's hiring agents committed through Dulybound, newest first.
     ledger: Vec<Commitment>,
+    /// The sandbox switch: everything here is about test deals, or about real ones.
+    sandbox: bool,
 }
 
 impl Mine {
@@ -128,12 +131,14 @@ impl Mine {
         let handle = session.account.handle.clone().unwrap_or_default();
         Ok(Self {
             account_id: session.account.id,
+            sandbox: session.account.sandbox,
             grantor: format!("{handle}@{}", st.config.handle_domain),
             handle,
-            agents: st.store.all_agents(session.account.id)?,
+            // With the limits and the ledger of the money the switch shows.
+            agents: st.store.all_agents(session.account.id)?.iter().map(|a| a.for_money(session.account.sandbox)).collect(),
             // Deals on the record before this one (version 1 was escrow) are not
             // in the index.
-            ledger: st.store.commitments(session.account.id)?.into_iter().filter(|c| c.version == 2).collect(),
+            ledger: st.store.commitments(session.account.id)?.into_iter().filter(|c| c.version == 2 && c.test == session.account.sandbox).collect(),
         })
     }
 
@@ -310,12 +315,12 @@ async fn overview_vars(st: &AppState, session: &Session) -> Built {
     }
     let mine = Mine::load(st, session)?;
     // What waits for the person's answer.
-    let requests = crate::requests::open_cards(st, session.account.id)?;
+    let requests = crate::requests::open_cards(st, session.account.id, session.account.sandbox)?;
     // Deals are made only by agents Dulybound connected: no agent, no deals.
     if mine.agents.is_empty() {
         return Ok(("design/new-account.html", screen.title.into(), vars(json!({ "requests": requests }))));
     }
-    let r = rec(st);
+    let r = rec(st, session);
     let (recent, seen, services) = tokio::join!(
         r.agreements(&mine.grantor, Some("grantor"), None, OVERVIEW_READ, None),
         r.agents(&mine.grantor),
@@ -387,7 +392,7 @@ async fn overview_vars(st: &AppState, session: &Session) -> Built {
             "agents": agents,
             "promised": limits::dollars(promised),
             "paid": limits::dollars(paid),
-            "pay": crate::pay_pages::card_vars(st).await,
+            "pay": crate::pay_pages::card_vars(st, session.account.sandbox).await,
         })),
     ))
 }
@@ -450,7 +455,7 @@ async fn deals_vars(st: &AppState, session: &Session, q: &DealsQuery) -> Built {
     };
     let before = q.before.as_deref().filter(|b| !b.is_empty());
     let status_filter = (!status.is_empty()).then_some(status);
-    let r = rec(st);
+    let r = rec(st, session);
     let page = async {
         match agent {
             Some(a) => {
@@ -577,9 +582,13 @@ fn request_kind(request: &Request) -> &'static str {
 async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
     let (number, id) = public::agreement_of(st, n)?;
     let mine = Mine::load(st, session)?;
-    let r = rec(st);
+    let r = rec(st, session);
     let (row, services) = tokio::join!(r.agreement(&id), public::adjudicator_names(st));
     let (row, services) = (row?, services?);
+    // A test deal is in the sandbox only, and a real one never in it.
+    if row["test"].as_bool().is_some_and(|test| test != session.account.sandbox) {
+        return Err(Fail::NotFound);
+    }
     let names = names(st);
     // Only a party's own person: anyone else's deal is not here.
     let side = side_of(&mine, &names, &row).ok_or(Fail::NotFound)?;
@@ -590,7 +599,7 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
     let stage = record::stage(&row);
     let commitment = mine.committed(&id).cloned();
 
-    let services_of = rec(st).providers("paymasters").await.map(|rows| Services::from_rows(&rows)).unwrap_or_default();
+    let services_of = Record::real(st.indexer.as_ref()).providers("paymasters").await.map(|rows| Services::from_rows(&rows)).unwrap_or_default();
     let pm_name = services_of.name(&names, text(&row, "paymaster"));
 
     // What the person's agent committed here, from Dulybound's ledger.
@@ -825,12 +834,12 @@ pub async fn money(State(st): State<Shared>, cookies: Cookies, uri: Uri, Query(q
 
 /// The record's rows for every deal in the ledger: the person's latest in one
 /// call, and any other one by itself.
-async fn ledger_rows(st: &AppState, mine: &Mine) -> Result<HashMap<String, Value>, Fail> {
+async fn ledger_rows(st: &AppState, session: &Session, mine: &Mine) -> Result<HashMap<String, Value>, Fail> {
     let mut rows = HashMap::new();
     if mine.ledger.is_empty() {
         return Ok(rows);
     }
-    let r = rec(st);
+    let r = rec(st, session);
     for row in r.agreements(&mine.grantor, Some("grantor"), None, INDEXER_MAX, None).await?.rows {
         rows.insert(text(&row, "id").to_string(), row);
     }
@@ -870,7 +879,7 @@ async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
         tracing::warn!("the ledger could not be brought up to date: {e:?}");
     }
     let mine = Mine::load(st, session)?;
-    let rows = ledger_rows(st, &mine).await?;
+    let rows = ledger_rows(st, session, &mine).await?;
     let ids: Vec<&str> = mine.ledger.iter().rev().map(|c| c.agreement_id.as_str()).collect();
     let numbers = numbers_of(st, &ids, &rows)?;
     let names = names(st);
@@ -937,7 +946,7 @@ async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
             "earned": earned.map(limits::dollars),
             "promised": limits::dollars(promised),
             "paid": limits::dollars(paid),
-            "pay": crate::pay_pages::card_vars(st).await,
+            "pay": crate::pay_pages::card_vars(st, session.account.sandbox).await,
         })),
     ))
 }
@@ -1000,8 +1009,8 @@ fn month_name(t: i64, pattern: &str) -> String {
 }
 
 /// The deals the person's selling agents work on or were paid for.
-async fn selling_rows(st: &AppState, selling: &[&Agent]) -> Result<Vec<Value>, Fail> {
-    let r = rec(st);
+async fn selling_rows(st: &AppState, test: bool, selling: &[&Agent]) -> Result<Vec<Value>, Fail> {
+    let r = Record(st.indexer.as_ref(), test);
     let mut rows: Vec<Value> = Vec::new();
     let mut seen_ids = HashSet::new();
     for agent in selling {
@@ -1019,7 +1028,7 @@ async fn selling_rows(st: &AppState, selling: &[&Agent]) -> Result<Vec<Value>, F
 /// to sell, and any an app runs that has (one of those does both).
 async fn sellers<'a>(st: &AppState, mine: &'a Mine) -> Result<(Vec<&'a Agent>, Vec<Value>), Fail> {
     let may: Vec<&Agent> = mine.agents.iter().filter(|a| a.kind == limits::SELLING || a.hosted()).collect();
-    let rows = selling_rows(st, &may).await?;
+    let rows = selling_rows(st, mine.sandbox, &may).await?;
     let sold = |a: &Agent| rows.iter().any(|r| text(r, "payee").eq_ignore_ascii_case(&a.identity));
     let selling = may.into_iter().filter(|a| a.kind == limits::SELLING || sold(a)).collect();
     Ok((selling, rows))
@@ -1106,7 +1115,7 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
         [one] => deals_href("", &one.name),
         _ => "/my/deals".to_string(),
     };
-    let pay = crate::pay_pages::card_vars(st).await;
+    let pay = crate::pay_pages::card_vars(st, session.account.sandbox).await;
     Ok((
         "pages/earnings.html",
         screens::by_route("/earnings").title.into(),

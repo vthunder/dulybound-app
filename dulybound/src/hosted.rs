@@ -416,8 +416,9 @@ pub async fn internal_check(State(st): State<Shared>, headers: HeaderMap, Json(r
 
 // POST /internal/mcp/signed  { identity, deal, counterparty, money }
 pub async fn internal_signed(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+    let test = crate::paymaster::listing(&st).await.test;
     answered((|| match named_agent(&st, &headers, &req)? {
-        Ok((agent, account)) => Ok(match crate::money::signed(&st, &agent, &account, &req)? {
+        Ok((agent, account)) => Ok(match crate::money::signed(&st, &agent, &account, &req, test)? {
             Ok(()) => Json(json!({ "ok": true })).into_response(),
             Err(refusal) => refusal.response(),
         }),

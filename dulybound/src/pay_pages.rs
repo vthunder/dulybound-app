@@ -20,7 +20,9 @@ use crate::store::{Agent, AGENT_CONNECTED};
 /// The payment method, as every page that names it draws it: what a person
 /// calls it, the paymaster that handles it and its fee, where it is managed,
 /// and whether its card could be read.
-pub(crate) async fn card_vars(st: &AppState) -> Value {
+/// `sandbox`: the person's switch. `here` says the method belongs on the
+/// pages it shows: test money in the sandbox, real money out of it.
+pub(crate) async fn card_vars(st: &AppState, sandbox: bool) -> Value {
     let p = paymaster::listing(st).await;
     json!({
         "method": p.method(),
@@ -30,6 +32,7 @@ pub(crate) async fn card_vars(st: &AppState) -> Value {
         "fee": p.fee_words(),
         "pages": p.pages,
         "test": p.test,
+        "here": p.test == sandbox,
         "hold": p.hold_secs.map(record::span),
     })
 }

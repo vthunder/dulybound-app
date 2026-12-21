@@ -111,15 +111,28 @@ impl PaymasterListing {
 }
 
 /// The paymaster Dulybound works with. The index keeps its card; one that
-/// cannot be read costs the page its name and fee, nothing more.
+/// cannot be read costs the page its name and fee, nothing more. Whether it
+/// moves test money or real money is remembered from the last card read, so
+/// a card that cannot be read never turns test deals into real ones.
 pub async fn listing(st: &AppState) -> PaymasterListing {
     let identity = &st.config.paymaster;
-    let rows = Record(&*st.indexer).providers("paymasters").await.unwrap_or_else(|e| {
+    let rows = Record::real(&*st.indexer).providers("paymasters").await.unwrap_or_else(|e| {
         tracing::warn!("the paymaster's card could not be read: {e:?}");
         Vec::new()
     });
     let card = rows.iter().find(|r| r["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case(identity))).map(|r| &r["listing"]).unwrap_or(&Value::Null);
     let mut found = PaymasterListing::from_card(identity, card);
+    let key = format!("paymaster_test:{identity}");
+    let remembered = st.store.meta(&key).ok().flatten().map(|v| v == "1");
+    match card.is_null() {
+        true => found.test = remembered.unwrap_or(false),
+        false if remembered != Some(found.test) => {
+            if let Err(e) = st.store.set_meta(&key, if found.test { "1" } else { "0" }) {
+                tracing::warn!("the paymaster's kind of money could not be kept: {e}");
+            }
+        }
+        false => {}
+    }
     if found.pages.is_none() {
         found.pages = st.config.paymaster_pages.clone();
     }

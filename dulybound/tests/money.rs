@@ -237,8 +237,9 @@ async fn payment_methods_are_on_money_and_the_paymaster_is_named_under_its_metho
     // shown as unavailable, under what is known of who handles it.
     app.indexer.set_card(None);
     let page = s.page("/money").await;
-    has(&page, &["<span class=\"stamp t-cut\">Unavailable</span>", "Through pay.test"]);
-    assert!(!page.contains("Default") && !page.contains("Test money"), "{page}");
+    // It is still test money: what its card last said is remembered.
+    has(&page, &["<span class=\"b\">Test money</span><span class=\"stamp t-cut\">Unavailable</span>", "Through pay.test"]);
+    assert!(!page.contains("Default"), "{page}");
     // A name is the paymaster's own words: escaped.
     let mut card = common::record::paymaster_card();
     card["name"] = json!("<b>Strong</b>");
@@ -482,6 +483,7 @@ async fn over_the_budget_and_without_leave() {
             payment: None,
             held: false,
             hold_expires_at: None,
+            test: true,
         })
         .unwrap();
     let answer = s.check("100.00").await;
@@ -967,4 +969,78 @@ async fn without_a_test_hooks_secret_there_are_no_test_hooks() {
     let app = app_with_config(config, dulybound::store::Store::open_in_memory().unwrap(), Canned::tests_record());
     let reply = hook(&app, "/test/requests", Some(TEST_HOOKS_SECRET), json!({ "agent": "x@y" })).await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
+}
+
+// --------------------------------------------------------------------------
+// The sandbox: test money apart from real money
+// --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn real_money_has_its_own_limits_budget_and_requests() {
+    let mut s = scene().await;
+    let (agent_id, account_id) = (s.agent_id(), s.account_id());
+    // Two deals on the record, both signed by the two sides.
+    let (one, two) = (s.signed("one"), s.signed("two"));
+    let switch = |on: &'static str| {
+        let (app, browser) = (s.app(), s.browser.clone());
+        async move { post_form(app, "/sandbox", Some(&browser), &format!("csrf={}&on={on}", browser.csrf)).await }
+    };
+    let limits = |budget: &'static str| {
+        let (app, browser) = (s.app(), s.browser.clone());
+        async move { post_form(app, &format!("/my/agents/{agent_id}/limits"), Some(&browser), &format!("csrf={}&budget={budget}&single_deal=200&min_rating=0&confirmed=1", browser.csrf)).await }
+    };
+
+    // Test money: $107.00 signed for, inside the agent's limits ($200.00 a deal, $500.00 a month).
+    assert_eq!(s.check("100.00").await["ok"], true);
+    assert_eq!(s.sign(&one, "100.00").await.status, StatusCode::OK);
+    has(&s.page("/my/agents").await, &["<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>"]);
+
+    // The paymaster's card now says real money. The agent has no limits for
+    // it, so its person is asked: about a real deal, which the sandbox does not show.
+    let mut card = common::record::paymaster_card();
+    card["test"] = json!(false);
+    s.app().indexer.set_card(Some(card));
+    let answer = s.check("100.00").await;
+    assert_eq!((answer["ok"].clone(), answer["error"].clone()), (json!(false), json!("over_limit")), "{answer}");
+    let asked = s.app().state.store.open_requests(account_id, s.app().state.now()).unwrap();
+    assert_eq!(asked.iter().map(|r| r.test).collect::<Vec<_>>(), [false]);
+    assert!(!s.page("/overview").await.contains("wants a deal over its limit"));
+
+    // The switch, off: the request is there, and the agent's real limits and budget, both nothing.
+    assert_eq!(post_form(s.app(), "/sandbox", Some(&s.browser), "csrf=x&on=0").await.status, StatusCode::FORBIDDEN);
+    assert_eq!(switch("0").await.location(), "/overview");
+    has(&s.page("/overview").await, &["Scout wants a deal over its limit", "aria-checked=\"false\""]);
+    has(&s.page("/my/agents").await, &["<span class=\"id\">$0.00</span> of <span class=\"id\">$0.00</span>"]);
+    has(&s.page(&format!("/requests/{}", asked[0].id)).await, &["Over one limit: largest single deal.</span> The limit is <span class=\"id\">$0.00</span>", "<span class=\"id\">$0.00</span> of <span class=\"id\">$0.00</span> is left this month"]);
+
+    // Its person sets them, here: the real ones, and the test ones stay as they were.
+    assert_eq!(limits("300").await.location(), "/my/agents");
+    let agent = s.app().state.store.agent(agent_id).unwrap().unwrap();
+    assert_eq!((agent.real_limits["budget"].clone(), agent.real_limits["single_deal"].clone(), agent.limits["budget"].clone()), (json!(30_000), json!(20_000), json!(50_000)));
+    has(&s.page("/my/agents").await, &["<span class=\"id\">$0.00</span> of <span class=\"id\">$300.00</span>"]);
+
+    // What was signed for in test money does not count against real money,
+    // and what is signed for in real money does.
+    assert_eq!(s.check("150.00").await["ok"], true);
+    assert_eq!(s.sign(&two, "150.00").await.status, StatusCode::OK);
+    has(&s.page("/my/agents").await, &["<span class=\"id\">$157.50</span> of <span class=\"id\">$300.00</span>"]);
+    let answer = s.check("140.00").await;
+    assert_eq!(answer["error"], "over_budget", "{answer}");
+    let ledger = s.app().state.store.commitments(account_id).unwrap();
+    assert_eq!(ledger.iter().map(|c| (c.agreement_id.as_str(), c.test)).collect::<Vec<_>>(), [(two.as_str(), false), (one.as_str(), true)]);
+
+    // Money shows one or the other, never both.
+    let real = s.page("/money").await;
+    assert!(real.contains("$157.50") && !real.contains("$107.00"), "{real}");
+    // A payment method is on the pages of its own money only.
+    has(&real, &["<span class=\"b\">Paymaster</span><span class=\"stamp t-off\">Default</span>"]);
+    assert!(!real.contains("Test money") && !s.page("/my/agents").await.contains("Test money"));
+    assert_eq!(switch("1").await.status, StatusCode::SEE_OTHER);
+    let sandbox = s.page("/money").await;
+    assert!(sandbox.contains("$107.00") && !sandbox.contains("$157.50") && sandbox.contains("background: #f6e59a"), "{sandbox}");
+    has(&sandbox, &["<h2 class=\"h2\">Payment methods</h2>", "<p class=\"sm\">None yet.</p>"]);
+    // A card that cannot be read leaves the deals what they were: real ones.
+    s.app().indexer.set_card(None);
+    assert_eq!(s.check("140.00").await["error"], "over_budget");
+    has(&s.page("/my/agents").await, &["<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>", "aria-checked=\"true\""]);
 }

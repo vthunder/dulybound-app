@@ -10,7 +10,7 @@
 
 <section class="card raise stack">
 <div class="row between">
-<span class="id mut">DEAL {{ n }}{% if private %} · PRIVATE DEAL{% endif %}</span>
+<span class="id mut">DEAL {{ n }}{% if private %} · PRIVATE DEAL{% endif %}{% if test %} · TEST DEAL{% endif %}</span>
 <span class="stamp {{ cls }}">{{ stamp }}</span>
 </div>
 <h1 class="h1">{{ headline }}</h1>

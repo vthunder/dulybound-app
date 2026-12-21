@@ -101,7 +101,8 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
     let build = async {
         let account = &session.account;
         let standing = Standing::load(st, account.id)?;
-        let agents = st.store.agents(account.id)?;
+        // Each agent with its limits and budget for the money the switch shows.
+        let agents: Vec<Agent> = st.store.agents(account.id)?.iter().map(|a| a.for_money(account.sandbox)).collect();
         let history = st.store.history(account.id)?;
         let cards: Vec<Value> = agents.iter().map(|a| agent_card(st, session, a, &history, &open)).collect::<Result<_, _>>()?;
         let mut vars = Map::new();
@@ -109,7 +110,7 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
         vars.insert("agents".into(), json!(cards));
         vars.insert("any_running".into(), json!(agents.iter().any(|a| a.state == AGENT_CONNECTED && !a.paused)));
         vars.insert("apps".into(), json!(st.store.account_apps(session.account.id, st.now())?.join(", ")));
-        vars.insert("pay".into(), crate::pay_pages::card_vars(st).await);
+        vars.insert("pay".into(), crate::pay_pages::card_vars(st, account.sandbox).await);
         // Why Dulybound cannot manage agents now, when it cannot.
         let gate = match (standing.manages(), standing.manager_withdrawn()) {
             (true, _) => "",
@@ -224,7 +225,8 @@ pub async fn agent_action(
     }
     // Only the person's own agent, and never one already removed.
     let agent = match st.store.agent(id) {
-        Ok(Some(agent)) if agent.account_id == session.account.id && agent.state != AGENT_REMOVED => agent,
+        // Its limits are those of the money the switch shows: changed here, they are the ones changed.
+        Ok(Some(agent)) if agent.account_id == session.account.id && agent.state != AGENT_REMOVED => agent.for_money(session.account.sandbox),
         Ok(_) => return AppError::NotFound.into_response(),
         Err(e) => return AppError::from(e).into_response(),
     };
@@ -287,7 +289,7 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
         for change in &apply {
             limits[change.key] = json!(change.to);
         }
-        st.store.set_agent_limits(agent.id, &limits)?;
+        st.store.set_agent_limits(agent.id, &limits, agent.test)?;
         for change in &apply {
             st.store.add_history(session.account.id, Some(agent.id), &change.line, "", &by(session))?;
         }

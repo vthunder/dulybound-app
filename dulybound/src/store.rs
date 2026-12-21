@@ -39,6 +39,9 @@ pub struct Account {
     /// Let the person's agents send Dulybound what the record does not show
     /// about their deals (`sharing.rs`). On unless the person turned it off.
     pub share_deals: bool,
+    /// The sandbox switch: the person's own pages show test deals and test
+    /// money (on, as an account starts) or real ones.
+    pub sandbox: bool,
 }
 
 impl Account {
@@ -134,9 +137,26 @@ pub struct Agent {
     /// A hosted agent's key, sealed (`hosted.rs`); `None` for an agent that
     /// holds its own.
     pub sealed_key: Option<String>,
+    /// Its limits for real money; `limits` are for test money. A new agent
+    /// has none, so every real deal is over them until its person sets them.
+    pub real_limits: serde_json::Value,
+    /// Which money `limits` are for: test money, as an agent is read from
+    /// the store; real money after [`Agent::for_money`].
+    pub test: bool,
 }
 
 impl Agent {
+    /// The agent with the limits that count for test money or for real
+    /// money as its `limits`.
+    pub fn for_money(&self, test: bool) -> Agent {
+        let mut agent = self.clone();
+        if test != agent.test {
+            std::mem::swap(&mut agent.limits, &mut agent.real_limits);
+            agent.test = test;
+        }
+        agent
+    }
+
     pub fn hosted(&self) -> bool {
         self.sealed_key.is_some()
     }
@@ -222,6 +242,8 @@ pub struct Request {
     pub expires_at: i64,
     pub answered_at: Option<i64>,
     pub used_at: Option<i64>,
+    /// The deal would be paid with test money.
+    pub test: bool,
 }
 
 pub const REQUEST_OPEN: &str = "open";
@@ -244,6 +266,7 @@ pub struct NewRequest<'a> {
     pub total: u64,
     pub now: i64,
     pub ttl_secs: i64,
+    pub test: bool,
 }
 
 /// One deal in Dulybound's ledger: committed (v1, escrow) or approved (v2,
@@ -275,6 +298,8 @@ pub struct Commitment {
     pub ended_at: Option<i64>,
     /// It ended with no dispute: the adjudicator's fee was never charged.
     pub fee_released: bool,
+    /// Paid with test money.
+    pub test: bool,
 }
 
 impl Commitment {
@@ -308,6 +333,7 @@ pub struct NewCommitment<'a> {
     pub payment: Option<&'a str>,
     pub held: bool,
     pub hold_expires_at: Option<i64>,
+    pub test: bool,
 }
 
 /// A message in the outbox.
@@ -708,6 +734,13 @@ const MIGRATIONS: &[&str] = &[
     // entries in order. (The ceiling is the paymaster's to keep now; an older
     // database still has its `ceilings` table, unused and left as it was.)
     "ALTER TABLE deal_shares ADD COLUMN entries TEXT NOT NULL DEFAULT '[]'",
+    // The sandbox: test money is kept apart from real money. Everything
+    // before this was test money; an agent's limits were its test limits.
+    "ALTER TABLE accounts ADD COLUMN sandbox INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE agents ADD COLUMN real_limits TEXT NOT NULL DEFAULT '{}'",
+    "ALTER TABLE commitments ADD COLUMN test INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE requests ADD COLUMN test INTEGER NOT NULL DEFAULT 1",
+    "ALTER TABLE reservations ADD COLUMN test INTEGER NOT NULL DEFAULT 1",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -718,6 +751,7 @@ fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         show_domain: r.get::<_, i64>(3)? != 0,
         created_at: r.get(4)?,
         share_deals: r.get::<_, i64>(5)? != 0,
+        sandbox: r.get::<_, i64>(6)? != 0,
     })
 }
 
@@ -741,7 +775,7 @@ fn grant_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Grant> {
 }
 
 const AGENT_COLUMNS: &str = "id, identity, account_id, name, display, label, kind, limits, paused, state, \
-                             registration, public_key, holder, created_at, updated_at, sealed_key";
+                             registration, public_key, holder, created_at, updated_at, sealed_key, real_limits";
 
 fn agent_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -761,6 +795,8 @@ fn agent_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Agent> {
         created_at: r.get(13)?,
         updated_at: r.get(14)?,
         sealed_key: r.get(15)?,
+        real_limits: json_column(r.get(16)?),
+        test: true,
     })
 }
 
@@ -785,7 +821,7 @@ fn link_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ConnectLink> {
 }
 
 const REQUEST_COLUMNS: &str = "id, account_id, agent_id, kind, origin, agreement_id, terms, deal, counterparty, currency, price, \
-                               total, state, answer, raising, result, created_at, expires_at, answered_at, used_at";
+                               total, state, answer, raising, result, created_at, expires_at, answered_at, used_at, test";
 
 fn request_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Request> {
     Ok(Request {
@@ -809,12 +845,13 @@ fn request_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Request> {
         expires_at: r.get(17)?,
         answered_at: r.get(18)?,
         used_at: r.get(19)?,
+        test: r.get::<_, i64>(20)? != 0,
     })
 }
 
 const COMMITMENT_COLUMNS: &str = "id, account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee, \
                                   adjudicator_fee, contribution, total, request_id, at, version, payment, held, \
-                                  hold_expires_at, paid_at, ended_at, fee_released";
+                                  hold_expires_at, paid_at, ended_at, fee_released, test";
 
 fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
     Ok(Commitment {
@@ -838,6 +875,7 @@ fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
         paid_at: r.get(17)?,
         ended_at: r.get(18)?,
         fee_released: r.get::<_, i64>(19)? != 0,
+        test: r.get::<_, i64>(20)? != 0,
     })
 }
 
@@ -860,7 +898,7 @@ fn listing_from_row_at(r: &rusqlite::Row<'_>, at: usize) -> rusqlite::Result<Lis
     })
 }
 
-const ACCOUNT_COLUMNS: &str = "a.id, a.address, a.handle, a.show_domain, a.created_at, a.share_deals";
+const ACCOUNT_COLUMNS: &str = "a.id, a.address, a.handle, a.show_domain, a.created_at, a.share_deals, a.sandbox";
 
 impl Store {
     pub fn open(path: &Path) -> rusqlite::Result<Self> {
@@ -957,6 +995,25 @@ impl Store {
             params![handle, show_domain, account_id],
         )?;
         Ok(HandleOutcome::Set)
+    }
+
+    /// A fact the app keeps for itself, by name.
+    pub fn meta(&self, key: &str) -> rusqlite::Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT value FROM meta WHERE key = ?1", params![key], |r| r.get(0)).optional()
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("INSERT INTO meta (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = excluded.value", params![key, value])?;
+        Ok(())
+    }
+
+    /// The sandbox switch, for every page of the person's own.
+    pub fn set_sandbox(&self, account_id: i64, on: bool) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE accounts SET sandbox = ?1 WHERE id = ?2", params![on as i64, account_id])?;
+        Ok(())
     }
 
     pub fn set_show_domain(&self, account_id: i64, show_domain: bool) -> rusqlite::Result<()> {
@@ -1357,10 +1414,11 @@ impl Store {
         rows.collect()
     }
 
-    pub fn set_agent_limits(&self, id: i64, limits: &serde_json::Value) -> rusqlite::Result<()> {
+    /// An agent's limits for test money (`test`) or for real money.
+    pub fn set_agent_limits(&self, id: i64, limits: &serde_json::Value, test: bool) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "UPDATE agents SET limits = ?1, updated_at = ?2 WHERE id = ?3",
+            if test { "UPDATE agents SET limits = ?1, updated_at = ?2 WHERE id = ?3" } else { "UPDATE agents SET real_limits = ?1, updated_at = ?2 WHERE id = ?3" },
             params![limits.to_string(), Self::now(), id],
         )?;
         Ok(())
@@ -1433,8 +1491,8 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         conn.execute(
             "INSERT INTO requests (account_id, agent_id, kind, origin, agreement_id, terms, deal, counterparty, currency,
-                                   price, total, created_at, expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                                   price, total, created_at, expires_at, test)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
             params![
                 new.account_id,
                 new.agent_id,
@@ -1448,7 +1506,8 @@ impl Store {
                 new.price as i64,
                 new.total as i64,
                 new.now,
-                new.now + new.ttl_secs
+                new.now + new.ttl_secs,
+                new.test as i64
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -1567,8 +1626,8 @@ impl Store {
         let n = conn.execute(
             "INSERT OR IGNORE INTO commitments (account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee,
                                                 adjudicator_fee, contribution, total, request_id, at, version, payment, held,
-                                                hold_expires_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                                                hold_expires_at, test)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
                 new.account_id,
                 new.agent_id,
@@ -1585,7 +1644,8 @@ impl Store {
                 new.version,
                 new.payment,
                 new.held as i64,
-                new.hold_expires_at
+                new.hold_expires_at,
+                new.test as i64
             ],
         )?;
         Ok(n == 1)
@@ -1653,16 +1713,19 @@ impl Store {
     /// What an agent committed from `from` up to (not including) `until`, in cents.
     /// Hold `total` for an offer `agent_id` is about to make. The same offer
     /// checked again (same other side, total and title) keeps one hold, renewed.
-    pub fn reserve(&self, agent_id: i64, counterparty: &str, total: u64, title: &str, now: i64, expires_at: i64) -> rusqlite::Result<()> {
+    /// `test`: which money it would be paid with; a hold counts only against
+    /// that money's budget.
+    #[allow(clippy::too_many_arguments)]
+    pub fn reserve(&self, agent_id: i64, counterparty: &str, total: u64, title: &str, now: i64, expires_at: i64, test: bool) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         let renewed = conn.execute(
-            "UPDATE reservations SET expires_at = ?5 WHERE agent_id = ?1 AND counterparty = ?2 AND total = ?3 AND title = ?4 AND expires_at > ?6",
-            params![agent_id, counterparty, total as i64, title, expires_at, now],
+            "UPDATE reservations SET expires_at = ?5 WHERE agent_id = ?1 AND counterparty = ?2 AND total = ?3 AND title = ?4 AND expires_at > ?6 AND test = ?7",
+            params![agent_id, counterparty, total as i64, title, expires_at, now, test as i64],
         )?;
         if renewed == 0 {
             conn.execute(
-                "INSERT INTO reservations (agent_id, counterparty, total, title, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![agent_id, counterparty, total as i64, title, now, expires_at],
+                "INSERT INTO reservations (agent_id, counterparty, total, title, created_at, expires_at, test) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![agent_id, counterparty, total as i64, title, now, expires_at, test as i64],
             )?;
         }
         Ok(())
@@ -1671,10 +1734,10 @@ impl Store {
     /// What `agent_id`'s open offers hold, leaving out one offer to
     /// `except` (the other side and total of the deal being weighed: its own
     /// hold is not counted against it).
-    pub fn reserved(&self, agent_id: i64, now: i64, except: Option<(&str, u64)>) -> rusqlite::Result<u64> {
+    pub fn reserved(&self, agent_id: i64, now: i64, except: Option<(&str, u64)>, test: bool) -> rusqlite::Result<u64> {
         let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT counterparty, total FROM reservations WHERE agent_id = ?1 AND expires_at > ?2 ORDER BY id")?;
-        let rows = stmt.query_map(params![agent_id, now], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?;
+        let mut stmt = conn.prepare("SELECT counterparty, total FROM reservations WHERE agent_id = ?1 AND expires_at > ?2 AND test = ?3 ORDER BY id")?;
+        let rows = stmt.query_map(params![agent_id, now, test as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?;
         let mut skip = except;
         let mut sum = 0;
         for row in rows {
@@ -1699,12 +1762,13 @@ impl Store {
         Ok(())
     }
 
-    pub fn committed_between(&self, agent_id: i64, from: i64, until: i64) -> rusqlite::Result<u64> {
+    /// What an agent signed for in test money (`test`) or in real money.
+    pub fn committed_between(&self, agent_id: i64, from: i64, until: i64, test: bool) -> rusqlite::Result<u64> {
         let conn = self.conn.lock().unwrap();
         let sum: i64 = conn.query_row(
             "SELECT COALESCE(SUM(total - CASE WHEN fee_released = 1 THEN adjudicator_fee ELSE 0 END), 0) FROM commitments
-             WHERE agent_id = ?1 AND at >= ?2 AND at < ?3",
-            params![agent_id, from, until],
+             WHERE agent_id = ?1 AND at >= ?2 AND at < ?3 AND test = ?4",
+            params![agent_id, from, until, test as i64],
             |r| r.get(0),
         )?;
         Ok(sum as u64)
@@ -1856,6 +1920,7 @@ impl Store {
                             show_domain: r.get::<_, i64>(6)? != 0,
                             created_at: r.get(7)?,
                             share_deals: r.get::<_, i64>(8)? != 0,
+                            sandbox: r.get::<_, i64>(9)? != 0,
                         },
                     ))
                 },

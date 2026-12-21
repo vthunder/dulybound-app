@@ -273,7 +273,7 @@ pub struct Browser {
     pub csrf: String,
 }
 
-fn with_cookie(mut builder: axum::http::request::Builder, browser: Option<&Browser>) -> axum::http::request::Builder {
+pub fn with_cookie(mut builder: axum::http::request::Builder, browser: Option<&Browser>) -> axum::http::request::Builder {
     if let Some(b) = browser {
         builder = builder.header(header::COOKIE, &b.cookie);
     }

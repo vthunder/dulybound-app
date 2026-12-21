@@ -47,9 +47,14 @@ fn deal() -> Value {
     })
 }
 
-async fn stats(State(hits): State<Hits>) -> Json<Value> {
+/// Asked for test deals only (`test=true`).
+fn sandbox(q: &std::collections::HashMap<String, String>) -> bool {
+    q.get("test").map(String::as_str) == Some("true")
+}
+
+async fn stats(State(hits): State<Hits>, Query(q): Q) -> Json<Value> {
     let n = hits.fetch_add(1, Ordering::SeqCst) + 1;
-    Json(json!({ "deals": 3, "by_state": { "paid": 2, "unpaid": 1 }, "identities": n, "people": 2, "rulings": 1, "by_outcome": { "payee": 1 }, "time_ms": AT * 1000 }))
+    Json(json!({ "deals": if sandbox(&q) { 8 } else { 3 }, "by_state": { "paid": 2, "unpaid": 1 }, "identities": n, "people": 2, "rulings": 1, "by_outcome": { "payee": 1 }, "time_ms": AT * 1000 }))
 }
 
 async fn deals(Query(q): Q) -> Response {
@@ -58,7 +63,8 @@ async fn deals(Query(q): Q) -> Response {
     }
     let mut row = deal();
     // So a test can see what was asked.
-    row["paymaster"] = json!(format!("{:?} {:?} {:?} {:?}", q.get("who"), q.get("role"), q.get("state"), q.get("before")));
+    row["paymaster"] = json!(format!("{:?} {:?} {:?} {:?} test={:?}", q.get("who"), q.get("role"), q.get("state"), q.get("before"), q.get("test")));
+    row["test"] = json!(sandbox(&q));
     Json(json!({ "deals": [row], "next": 11, "time_ms": AT * 1000 })).into_response()
 }
 
@@ -69,9 +75,10 @@ async fn one(Path(asked): Path<String>) -> Response {
     }
 }
 
-async fn identities() -> Json<Value> {
+async fn identities(Query(q): Q) -> Json<Value> {
+    let (paid, score) = if sandbox(&q) { (9, 12.0) } else { (2, 71.5) };
     Json(json!({ "identities": [
-        { "identity": SELLER, "person": "bo@users.dulybound.test", "first_ms": 1_000, "last_ms": AT * 1000, "deals": 3, "states": { "paid": 2 }, "score": 71.5 },
+        { "identity": SELLER, "person": "bo@users.dulybound.test", "first_ms": 1_000, "last_ms": AT * 1000, "deals": 3, "states": { "paid": paid }, "score": score },
         { "identity": "judge@example.net", "person": "judge@example.net", "first_ms": 1_000, "last_ms": 2_000, "deals": 0, "states": {}, "score": 50.0 },
     ], "next": null }))
 }
@@ -83,8 +90,8 @@ async fn services() -> Json<Value> {
     ] }))
 }
 
-async fn reputation(Path(who): Path<String>) -> Json<Value> {
-    Json(json!({ "subject": who, "score": 71.5, "counts": { "completed": 2, "rulings_for": 1, "rulings_against": 0 }, "paid_on_time_pct": 50.0, "usual_band": "1-10" }))
+async fn reputation(Path(who): Path<String>, Query(q): Q) -> Json<Value> {
+    Json(json!({ "subject": who, "score": if sandbox(&q) { 12.0 } else { 71.5 }, "counts": { "completed": 2, "rulings_for": 1, "rulings_against": 0 }, "paid_on_time_pct": 50.0, "usual_band": "1-10" }))
 }
 
 async fn serve(router: Router) -> String {
@@ -112,7 +119,7 @@ async fn the_indexs_rows_become_the_pages_rows() {
     let (base, hits) = index().await;
     // A trailing slash on the configured base is harmless.
     let indexer = HttpIndexer::new(&format!("{base}/")).unwrap();
-    let record = Record(&indexer);
+    let record = Record::real(&indexer);
 
     // The same answer twice inside a few seconds is one round trip.
     let stats = record.stats().await.unwrap();
@@ -135,6 +142,10 @@ async fn the_indexs_rows_become_the_pages_rows() {
     let page = record.agreements("ada@users.dulybound.test", Some("grantor"), Some("paid,ruled"), 7, Some("30")).await.unwrap();
     let asked = page.rows[0]["paymaster"].as_str().unwrap();
     assert!(asked.contains("ada@users.dulybound.test") && asked.contains("paid,ruled") && asked.contains("30"), "{asked}");
+    // Real deals only: the index is asked for them, and says of each deal which it is.
+    assert!(asked.contains("test=Some(\"false\")") && page.rows[0]["test"] == false, "{asked}");
+    // A deal the index does not say it of (an older index) is left unsaid, not called real.
+    assert!(row["test"].is_null());
     assert_eq!((page.next.as_deref(), page.now), (Some("11"), Some(AT)));
 
     // Identities, with the services they list and the person behind each.
@@ -147,13 +158,23 @@ async fn the_indexs_rows_become_the_pages_rows() {
     let card = record.reputation(SELLER).await.unwrap();
     assert_eq!((card["score"].clone(), card["counts"]["ruled_mostly_for"].clone()), (json!(71.5), json!(1)));
     assert_eq!(dulybound::record::headline(&card), "2 completed deals, paid 50% on time, mostly $1\u{2013}10");
+
+    // The sandbox reads the same routes for test deals only: its own lists, counts and ratings.
+    let sandbox = Record(&indexer, true);
+    let page = sandbox.recent(7, None).await.unwrap();
+    assert!(page.rows[0]["paymaster"].as_str().unwrap().contains("test=Some(\"true\")") && page.rows[0]["test"] == true, "{:?}", page.rows[0]);
+    assert_eq!(sandbox.stats().await.unwrap()["agreements"]["total"], 8);
+    assert_eq!(sandbox.reputation(SELLER).await.unwrap()["score"], 12.0);
+    let seen = sandbox.directory(None, 5, None).await.unwrap().rows;
+    assert_eq!((seen[0]["score"].clone(), seen[0]["agreements"]["by_status"]["paid"].clone()), (json!(12.0), json!(9)));
+    assert_eq!(sandbox.agents("bo@users.dulybound.test").await.unwrap()[0]["agreements"]["by_status"]["paid"], 9);
 }
 
 #[tokio::test]
 async fn failures_are_told_apart() {
     let (base, _) = index().await;
     let indexer = HttpIndexer::new(&base).unwrap();
-    let record = Record(&indexer);
+    let record = Record::real(&indexer);
     assert_eq!(record.agreement(&id("nope")).await.unwrap_err(), IndexError::NotFound);
     assert_eq!(record.agreement("not-an-id").await.unwrap_err(), IndexError::NotFound);
     assert_eq!(record.recent(7, Some("garbage")).await.unwrap_err(), IndexError::Rejected);
@@ -164,7 +185,7 @@ async fn failures_are_told_apart() {
         .route("/v1/services", get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "boom") }))
         .route("/v1/stats", get(|| async { "not json" }));
     let indexer = HttpIndexer::new(&serve(broken).await).unwrap();
-    let record = Record(&indexer);
+    let record = Record::real(&indexer);
     assert!(matches!(record.providers("adjudicators").await, Err(IndexError::Unavailable(_))));
     assert!(matches!(record.stats().await, Err(IndexError::Unavailable(_))));
     assert!(matches!(record.recent(5, None).await, Err(IndexError::Unavailable(_))));
@@ -174,5 +195,5 @@ async fn failures_are_told_apart() {
     let base = format!("http://{}", listener.local_addr().unwrap());
     drop(listener);
     let indexer = HttpIndexer::new(&base).unwrap();
-    assert!(matches!(Record(&indexer).stats().await, Err(IndexError::Unavailable(_))));
+    assert!(matches!(Record::real(&indexer).stats().await, Err(IndexError::Unavailable(_))));
 }

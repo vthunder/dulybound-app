@@ -62,7 +62,7 @@
 
 <section class="plain stack">
 <h2 class="h2">Being paid</h2>
-{% if any %}<p class="sm">{{ who }} {% if many %}accept{% else %}accepts{% endif %} {{ pay.method }}.</p>
+{% if any and pay.here %}<p class="sm">{{ who }} {% if many %}accept{% else %}accepts{% endif %} {{ pay.method }}.</p>
 {% endif %}<a class="btn" href="/money">See your money</a>
 </section>
 

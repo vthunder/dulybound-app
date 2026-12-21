@@ -1,10 +1,11 @@
 ---
 # dulybound-app-q2ui
 title: 'Sandbox: one switch between test deals and real deals'
-status: todo
+status: completed
 type: feature
+priority: normal
 created_at: 2026-12-20T23:32:44Z
-updated_at: 2026-12-20T23:32:44Z
+updated_at: 2026-12-20T23:52:49Z
 parent: dulybound-app-u38d
 ---
 
@@ -21,9 +22,28 @@ To settle while building (simplest thing, written under "Chosen while building")
 
 Consequence to tell Dan before it ships: until real money exists, the public feed, directory counts and every rating are empty.
 
-- [ ] A deal is marked test or real from its payment method
-- [ ] Switch in the nav, remembered; yellow bar
-- [ ] Signed-in pages filter by it
-- [ ] Budgets and limits: test kept apart from real
-- [ ] Ratings and public pages leave test deals out
-- [ ] Tests with each
+- [x] A deal is marked test or real from its payment method
+- [x] Switch in the nav, remembered; yellow bar
+- [x] Signed-in pages filter by it
+- [x] Budgets and limits: test kept apart from real
+- [x] Ratings and public pages leave test deals out
+- [x] Tests with each
+
+## Chosen while building
+
+- A deal is a test deal when its paymaster's card says it moves no real money (`test`). The index tells it of each deal and counts one kind or the other (`test=true|false` on deals, identities, reputation and stats: dulybound-index `a6fb450`). A paymaster once seen to be a test paymaster stays one while its card cannot be read, in the index and in the app, so a card that cannot be read never turns test deals into real ones.
+- The switch is kept with the account, not the browser: it is the same wherever the person signs in. It starts on.
+- It is in the signed-in bar wherever that bar is, public pages included. Public pages show real deals whatever it says.
+- The sandbox has ratings of its own, counted from test deals. They are seen only on a person's own pages, and an agent's minimum-rating limit on a test deal reads them. Public ratings count real deals only.
+- A test deal's public addresses (`/deals/N`, `/rulings/N`): its two sides' people, signed in, see the page, marked TEST DEAL. Anyone else gets the not-found page.
+- `/my/deals/N` for a deal of the other kind is not found.
+- An agent's limits for real money start empty, so every real deal is over them and its person is asked. They are set on My agents with the switch off. The connect link's form sets the test limits.
+- Overview lists the requests of the kind the switch shows. A request's own page and its mail work either way.
+- A payment method is listed on the pages of its own money only: with the switch off and only test money to pay with, Payment methods says "None yet."
+- An agent's history is one list for both.
+- A deal an older index says nothing of shows in both (so the app can be promoted before or after the index).
+- Left as it is: a request the person allowed is matched to the deal by agent, other side and total, not by kind of money. There is one paymaster, so the two cannot meet.
+
+## Summary of Changes
+
+Index: test filter and `test` on a deal. App: `accounts.sandbox`, `agents.real_limits`, `test` on commitments, requests and reservations (all existing rows are test); `Record(index, test)`; `Agent::for_money`; `POST /sandbox` and the switch in `_nav.html`; own pages, budgets, limits, requests and payment methods by the switch; public pages on real deals. Tests: `the_sandbox_switch_shows_test_deals_or_real_ones` (mine), `real_money_has_its_own_limits_budget_and_requests` (money), the index client's sandbox reads, and the index's own.
