@@ -33,7 +33,7 @@ use crate::indexer::Record;
 use crate::limits;
 use crate::paymaster::month_of;
 use crate::public::{self, Fail, UNAVAILABLE};
-use crate::record::{self, count, text, time, Names, Services, Sides, Stage, STAGES, V2_STATES};
+use crate::record::{self, count, text, time, Names, Services, Sides, Stage};
 use crate::routes::{nav_for, path_and_query, person, AppState, Shared};
 use crate::screens;
 use crate::store::{Agent, Commitment, Request, Session, AGENT_CUT_OFF, AGENT_REMOVED};
@@ -223,25 +223,20 @@ impl Cx<'_> {
         let sides = Sides::of(&self.names, row);
         let (stamp, cls) = record::stamp(row);
         let id = text(row, "id");
-        let (role, side_cls, pair) = match side_of(self.mine, &self.names, row) {
-            Some(Side::Working) => ("Seller", "t-working", format!("{}, for {}", sides.payee.name, sides.payer.name)),
-            Some(Side::Both) => ("Both sides", "", format!("{} and {}", sides.payer.name, sides.payee.name)),
-            _ => ("Buyer", "t-hiring", format!("{}, from {}", sides.payer.name, sides.payee.name)),
-        };
         let line = record::line(&sides, row);
+        let note = record::more(&self.names, &self.services, &sides, row);
         let job = job(self.st, self.account_id, id)?;
         let shown = record::deal_number(n);
         Ok(json!({
             "cls": cls,
             "stamp": stamp,
+            // Under a title, who bought from whom comes before the note.
+            "note": if job.is_empty() { note } else { format!("{line}. {note}") },
             "what": if job.is_empty() { line.clone() } else { job },
             "line": line,
-            "note": record::more(&self.names, &self.services, &sides, row),
-            "side": side_cls,
-            "role": role,
-            "pair": pair,
-            // The price, when one of the person's agents committed it here.
-            "amount": self.mine.committed(id).map(|c| limits::dollars(c.price)).unwrap_or_default(),
+            // The price: what the person's agent committed, else what the
+            // terms it shared say.
+            "amount": price_seen(self.st, self.mine, row).map(limits::dollars).unwrap_or_default(),
             "id": shown,
             "n": shown,
             "when": upper_day(record::latest_time(row)),
@@ -416,8 +411,8 @@ async fn overview_vars(st: &AppState, session: &Session) -> Built {
 // --------------------------------------------------------------------------
 #[derive(Deserialize, Default)]
 pub struct DealsQuery {
-    pub status: Option<String>,
-    pub agent: Option<String>,
+    /// `buying` (the default) or `selling`.
+    pub side: Option<String>,
     pub before: Option<String>,
 }
 
@@ -430,108 +425,65 @@ pub async fn my_deals(State(st): State<Shared>, cookies: Cookies, uri: Uri, Quer
     respond(&st, &session, "/my/deals", built)
 }
 
-/// `/my/deals` with these filters (the empty ones left off).
-fn deals_href(status: &str, agent: &str) -> String {
-    let mut params = Vec::new();
-    if !status.is_empty() {
-        params.push(format!("status={}", crate::routes::encode_query_value(status)));
-    }
-    if !agent.is_empty() {
-        params.push(format!("agent={}", crate::routes::encode_query_value(agent)));
-    }
-    if params.is_empty() {
-        "/my/deals".to_string()
-    } else {
-        format!("/my/deals?{}", params.join("&"))
-    }
-}
-
-/// The agent wrote on this agreement: it proposed, or it signed. (An offer
-/// made to it that it has not signed names nobody of the person's yet.)
-fn written_by(row: &Value, identity: &str) -> bool {
-    text(row, "proposer") == identity || (text(row, "acceptor") == identity && !text(row, "acceptor_grantor").is_empty())
-}
-
 async fn deals_vars(st: &AppState, session: &Session, q: &DealsQuery) -> Built {
     let mine = Mine::load(st, session)?;
-    let status = q.status.as_deref().unwrap_or("");
-    if !status.is_empty() && !STAGES.iter().any(|s| s.state() == status) && !V2_STATES.iter().any(|(s, _)| *s == status) {
-        return Err(Fail::NotFound);
-    }
-    let agent_name = q.agent.as_deref().unwrap_or("");
-    let agent = match agent_name {
-        "" => None,
-        name => Some(mine.agents.iter().find(|a| a.name == name).ok_or(Fail::NotFound)?),
+    let selling = match q.side.as_deref().unwrap_or("") {
+        "" | "buying" => false,
+        "selling" => true,
+        _ => return Err(Fail::NotFound),
     };
+    let on_tab = |side: Option<Side>| matches!((selling, side), (false, Some(Side::Hiring | Side::Both)) | (true, Some(Side::Working | Side::Both)));
     let before = q.before.as_deref().filter(|b| !b.is_empty());
-    let status_filter = (!status.is_empty()).then_some(status);
     let r = rec(st, session);
-    let page = async {
-        match agent {
-            Some(a) => r.agreements(&a.identity, None, status_filter, DEALS_PAGE, before).await,
-            None => r.agreements(&mine.grantor, Some("grantor"), status_filter, DEALS_PAGE, before).await,
-        }
-    };
+    let names = names(st);
     // Deals are made only by agents Dulybound connected: with none, there
     // is nothing to ask the record.
-    let (mut page, seen, services) = if mine.agents.is_empty() {
-        (crate::indexer::Page::default(), HashMap::new(), Services::default())
+    let mut rows: Vec<Value> = Vec::new();
+    let mut next: Option<String> = None;
+    let (mut buying_n, mut selling_n) = (0, 0);
+    let services = if mine.agents.is_empty() {
+        Services::default()
     } else {
-        let (page, seen, services) = tokio::join!(page, r.agents(&mine.grantor), public::adjudicator_names(st));
-        (page?, by_identity(seen?), services?)
-    };
-    if let Some(a) = agent {
-        page.rows.retain(|row| written_by(row, &a.identity));
-    }
-
-    // The counts on the buttons: what the record counts for each agent
-    // (the agreements it proposed or signed for the person), by state.
-    let counted: Vec<&Value> = match agent {
-        Some(a) => seen.get(&a.identity).into_iter().collect(),
-        None => mine.agents.iter().filter_map(|a| seen.get(&a.identity)).collect(),
-    };
-    let tally = |pointer: &str| counted.iter().map(|row| count(row, pointer)).sum::<i64>();
-    let total = tally("/agreements/total");
-    let mut statuses = vec![json!({ "label": format!("All {total}"), "href": deals_href("", agent_name), "on": status.is_empty() })];
-    let escrow = STAGES.iter().map(|s| (s.state(), s.word()));
-    // A v2 state that shares an escrow state's name is one button.
-    let v2 = V2_STATES.iter().copied().filter(|(s, _)| !STAGES.iter().any(|x| x.state() == *s));
-    for (state, word) in escrow.chain(v2) {
-        let n = tally(&format!("/agreements/by_status/{state}"));
-        if n > 0 || state == status {
-            statuses.push(json!({ "label": format!("{word} {n}"), "href": deals_href(state, agent_name), "on": state == status }));
+        // The counts on the two tabs: the person's latest deals, by side.
+        let (all, services) = tokio::join!(r.agreements(&mine.grantor, Some("grantor"), None, INDEXER_MAX, None), public::adjudicator_names(st));
+        for row in &all?.rows {
+            match side_of(&mine, &names, row) {
+                Some(Side::Hiring) => buying_n += 1,
+                Some(Side::Working) => selling_n += 1,
+                Some(Side::Both) => (buying_n, selling_n) = (buying_n + 1, selling_n + 1),
+                None => {}
+            }
         }
-    }
-    let shown_total = match status {
-        "" => total,
-        s => tally(&format!("/agreements/by_status/{s}")),
+        // A page of this side's deals: the record's pages hold both sides,
+        // so it is read on until this page is full or the record runs out.
+        let mut cursor = before.map(str::to_string);
+        loop {
+            let page = r.agreements(&mine.grantor, Some("grantor"), None, DEALS_PAGE, cursor.as_deref()).await?;
+            rows.extend(page.rows.into_iter().filter(|row| on_tab(side_of(&mine, &names, row))));
+            next = page.next;
+            if next.is_none() || rows.len() >= DEALS_PAGE as usize {
+                break;
+            }
+            cursor = next.clone();
+        }
+        services?
     };
-    let mut sides = vec![json!({ "label": "Both sides", "href": deals_href(status, ""), "on": agent.is_none() })];
-    for a in mine.agents.iter().filter(|a| a.state != AGENT_REMOVED || seen.contains_key(&a.identity)) {
-        sides.push(json!({ "label": format!("By {}", a.display), "href": deals_href(status, &a.name), "on": Some(a.id) == agent.map(|x| x.id) }));
-    }
 
-    let cx = Cx { st, mine: &mine, names: names(st), services, account_id: session.account.id };
-    let given = public::numbers(st, &page.rows)?;
-    let deals = page.rows.iter().zip(given).map(|(row, n)| cx.deal_row(row, n)).collect::<Result<Vec<Value>, AppError>>()?;
-    let mut params = Vec::new();
-    if !status.is_empty() {
-        params.push(("status", status));
-    }
-    if !agent_name.is_empty() {
-        params.push(("agent", agent_name));
-    }
+    let cx = Cx { st, mine: &mine, names, services, account_id: session.account.id };
+    let given = public::numbers(st, &rows)?;
+    let deals = rows.iter().zip(given).map(|(row, n)| cx.deal_row(row, n)).collect::<Result<Vec<Value>, AppError>>()?;
+    let params: Vec<(&str, &str)> = if selling { vec![("side", "selling")] } else { Vec::new() };
     Ok((
         "pages/my-deals.html",
         screens::by_route("/my/deals").title.into(),
         vars(json!({
-            "statuses": statuses,
-            "sides": sides,
-            "heading": plural(shown_total.max(0) as usize, "deal", "deals"),
+            "tabs": [
+                { "label": format!("Buying {buying_n}"), "href": "/my/deals", "on": !selling },
+                { "label": format!("Selling {selling_n}"), "href": "/my/deals?side=selling", "on": selling },
+            ],
             "deals": deals,
-            "filtered": !status.is_empty() || agent.is_some(),
             "first_page": before.is_none(),
-            "older": public::older("/my/deals", &params, page.next.as_deref()),
+            "older": public::older("/my/deals", &params, next.as_deref()),
         })),
     ))
 }
@@ -1147,10 +1099,7 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
             format!("{} and {}", rest.iter().map(|a| a.display.as_str()).collect::<Vec<_>>().join(", "), last.display)
         }
     };
-    let all_href = match selling.as_slice() {
-        [one] => deals_href("", &one.name),
-        _ => "/my/deals".to_string(),
-    };
+    let all_href = "/my/deals?side=selling";
     let pay = crate::pay_pages::card_vars(st, session.account.sandbox).await;
     Ok((
         "pages/earnings.html",
@@ -1188,13 +1137,5 @@ mod tests {
         assert_eq!(month_back(t(2026, 12, 10), 0), (first(2026, 12), "DEC".to_string()));
         assert_eq!(month_back(t(2026, 12, 10), 5), (first(2026, 7), "JUL".to_string()));
         assert_eq!(month_back(t(2027, 2, 3), 3), (first(2026, 11), "NOV".to_string()));
-    }
-
-    #[test]
-    fn deal_filters_make_links() {
-        assert_eq!(deals_href("", ""), "/my/deals");
-        assert_eq!(deals_href("settled", ""), "/my/deals?status=settled");
-        assert_eq!(deals_href("", "scribe"), "/my/deals?agent=scribe");
-        assert_eq!(deals_href("ruled", "scribe"), "/my/deals?status=ruled&agent=scribe");
     }
 }

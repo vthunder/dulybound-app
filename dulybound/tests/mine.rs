@@ -244,6 +244,12 @@ async fn an_account_with_no_agent_gets_the_new_account_overview() {
 // My deals
 // --------------------------------------------------------------------------
 
+fn has(body: &str, wants: &[&str]) {
+    for want in wants {
+        assert!(body.contains(want), "the page lacks {want:?}:\n{body}");
+    }
+}
+
 #[tokio::test]
 async fn my_deals_lists_every_deal_the_agents_made() {
     let s = scene().await;
@@ -251,39 +257,28 @@ async fn my_deals_lists_every_deal_the_agents_made() {
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let body = &reply.body;
     assert_no_sample("/my/deals", body);
-    for tag in ["hire1", "hire2", "hire3", "work1", "work2", "work3", "work4"] {
-        assert!(body.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), "{tag}");
+    // Two tabs, always both: Buying first.
+    has(body, &["aria-selected=\"true\" style=\"background: #141214; color: #fffdf6\">Buying 3</a>", "href=\"/my/deals?side=selling\">Selling 4</a>"]);
+    for (tag, here) in [("hire1", true), ("hire2", true), ("hire3", true), ("work1", false), ("work2", false), ("other", false)] {
+        assert_eq!(body.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), here, "{tag}");
     }
-    assert!(!body.contains(&format!("href=\"/my/deals/{}\"", s.number("other"))), "a deal of other people's");
-    assert!(body.contains(">7 deals</h2>"));
-    for label in ["All 7", "Under way 2", "Disputed 1", "Paid 3", "Refunded 1", "Both sides", "By Scribe", "By Sorter"] {
-        assert!(body.contains(&format!(">{label}</a>")), "{label}: {body}");
-    }
-    assert!(!body.contains(">Proposed 0</a>"), "a state with nothing in it has no button");
     // The job, where a request named it; the price, where the ledger has it.
     assert!(body.contains("Clean a product feed") && body.contains("$120.00") && body.contains("$400.00"));
-    assert!(body.contains("scribe, from smith") && body.contains("sorter, for carol+helper@example.org"), "{body}");
-    assert!(body.contains(">Seller</span>") && body.contains(">Buyer</span>"));
+    assert!(body.contains("scribe bought from smith. "), "who bought from whom, under a title: {body}");
+    for gone in [">Seller</span>", ">Buyer</span>", "Both sides", ">All ", "deals</h2>"] {
+        assert!(!body.contains(gone), "{gone}");
+    }
     assert!(!body.contains("Older"));
 
-    // By status.
-    let paid = s.get("/my/deals?status=paid").await.body;
-    assert!(paid.contains(">3 deals</h2>") && paid.contains("color: #fffdf6\">Paid 3</a>"));
-    assert!(paid.contains(&s.number("hire2")) && !paid.contains(&format!("/my/deals/{}\"", s.number("hire1"))));
-
-    // By agent: Sorter's deals as the seller.
-    let sorter = s.get("/my/deals?agent=sorter").await.body;
-    assert!(sorter.contains(">4 deals</h2>"), "{sorter}");
-    for tag in ["work1", "work2", "work3", "work4"] {
-        assert!(sorter.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), "{tag}");
+    // Selling.
+    let selling = s.get("/my/deals?side=selling").await.body;
+    has(&selling, &["href=\"/my/deals\">Buying 3</a>", "color: #fffdf6\">Selling 4</a>"]);
+    for (tag, here) in [("work1", true), ("work2", true), ("work3", true), ("work4", true), ("hire1", false)] {
+        assert_eq!(selling.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), here, "{tag}");
     }
-    assert!(!sorter.contains(&format!("href=\"/my/deals/{}\"", s.number("hire1"))));
-    let both = s.get("/my/deals?status=approved&agent=sorter").await.body;
-    assert!(both.contains(">1 deal</h2>") && both.contains(&s.number("work3")));
 
-    // Nothing the record has no word for.
-    assert_eq!(s.get("/my/deals?status=nonsense").await.status, StatusCode::NOT_FOUND);
-    assert_eq!(s.get("/my/deals?agent=smith").await.status, StatusCode::NOT_FOUND);
+    // Nothing the page has no word for.
+    assert_eq!(s.get("/my/deals?side=nonsense").await.status, StatusCode::NOT_FOUND);
     assert_eq!(s.get("/my/deals?before=nonsense").await.status, StatusCode::NOT_FOUND);
 }
 
@@ -295,17 +290,17 @@ async fn my_deals_pages_on_the_indexers_cursor() {
     add_agent(&app.state.store, account, "scribe", "hiring");
     let first = get(&app, "/my/deals", Some(&browser)).await;
     assert_eq!(first.status, StatusCode::OK);
-    assert_eq!(first.body.matches("<a class=\"b\" href=\"/my/deals/").count(), 20);
+    assert_eq!(first.body.matches("<a class=\"li row\" href=\"/my/deals/").count(), 20);
     let older = first.body.split("href=\"").find(|h| h.starts_with("/my/deals?before=")).expect("an Older link");
     let older = older.split('"').next().unwrap().replace("&amp;", "&");
     assert_eq!(older, "/my/deals?before=cur20");
     let second = get(&app, &older, Some(&browser)).await;
     assert_eq!(second.status, StatusCode::OK);
-    assert_eq!(second.body.matches("<a class=\"b\" href=\"/my/deals/").count(), 10);
+    assert_eq!(second.body.matches("<a class=\"li row\" href=\"/my/deals/").count(), 10);
     assert!(!second.body.contains(">Older</a>"));
     // The two pages are different deals.
     let links = |body: &str| -> Vec<String> {
-        body.split("<a class=\"b\" href=\"").skip(1).map(|r| r.split('"').next().unwrap().to_string()).collect()
+        body.split("<a class=\"li row\" href=\"").skip(1).map(|r| r.split('"').next().unwrap().to_string()).collect()
     };
     let (a, b) = (links(&first.body), links(&second.body));
     assert!(a.iter().all(|l| !b.contains(l)));
@@ -483,17 +478,17 @@ async fn v2_scene() -> (App, Browser, Vec<(&'static str, Value)>) {
 async fn deals_paid_at_completion_say_where_they_stand() {
     let (app, browser, rows) = v2_scene().await;
     let number = |tag: &str| format!("{:04}", app.state.store.deal_numbers(&[&agreement_id(tag)]).unwrap()[0]);
-    // My deals: the v2 words, one button per state.
+    // My deals: the v2 words, on the tab of the side the person is on.
     let list = get(&app, "/my/deals", Some(&browser)).await;
     assert_eq!(list.status, StatusCode::OK, "{}", list.body);
-    for stamp in ["Under way", "Delivered", "Changes asked", "Paid", "Paid late", "Payment failed", "Unpaid debt", "Ended"] {
+    for stamp in ["Under way", "Delivered", "Changes asked", "Payment failed", "Unpaid debt", "Ended"] {
         assert!(list.body.contains(&format!(">{stamp}</span>")), "{stamp}: {}", list.body);
     }
-    for label in ["Changes asked 1", "Paid 1", "Payment failed 1", "Unpaid debt 1", "Ended 1"] {
-        assert!(list.body.contains(&format!(">{label}</a>")), "{label}");
+    assert!(list.body.contains(">Buying 6</a>") && list.body.contains(">Selling 2</a>"), "{}", list.body);
+    let selling = get(&app, "/my/deals?side=selling", Some(&browser)).await.body;
+    for stamp in ["Paid", "Paid late"] {
+        assert!(selling.contains(&format!(">{stamp}</span>")) && !list.body.contains(&format!(">{stamp}</span>")), "{stamp}: {selling}");
     }
-    let failed = get(&app, "/my/deals?status=failed", Some(&browser)).await.body;
-    assert!(failed.contains(">1 deal</h2>"), "{failed}");
 
     // Each deal's page says where it stands, in plain words.
     let wants = [
@@ -589,7 +584,7 @@ async fn pages_with_nothing_to_show_say_so() {
         assert_no_sample(path, &reply.body);
     }
     let deals = get(&app, "/my/deals", Some(&browser)).await.body;
-    assert!(deals.contains(">0 deals</h2>") && deals.contains(">All 0</a>"));
+    assert!(deals.contains(">Buying 0</a>") && deals.contains(">Selling 0</a>"), "both tabs, even empty");
     assert_eq!(get(&app, "/my/deals?status=ruled", Some(&browser)).await.status, StatusCode::OK);
 }
 

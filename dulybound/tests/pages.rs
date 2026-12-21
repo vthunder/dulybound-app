@@ -150,7 +150,7 @@ async fn pages_carry_their_sample_content() {
     }
     // Slashes in links are left alone.
     let (_, _, deals) = get(&app, "/my/deals", Some(&browser)).await;
-    assert!(deals.contains("href=\"/my/deals?status=settled\"") && !deals.contains("&#x2f;"));
+    assert!(deals.contains("href=\"/my/deals?side=selling\"") && !deals.contains("&#x2f;"));
     // The person's own pages are theirs, not the sample's (mine.rs has the rest).
     for path in ["/overview", "/my/deals", "/money", "/earnings", "/my/listing"] {
         let (_, _, body) = get(&app, path, Some(&browser)).await;
