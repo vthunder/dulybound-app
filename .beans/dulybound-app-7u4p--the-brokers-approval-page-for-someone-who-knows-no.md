@@ -1,7 +1,7 @@
 ---
 # dulybound-app-7u4p
 title: The broker's approval page, for someone who knows nothing of identity
-status: draft
+status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T18:07:30Z
@@ -13,10 +13,14 @@ In browserid-ng (browserid-broker/static/authorize.html). What Dulybound's reque
 
 Dan: needs a careful look, for a person who has never seen it and is not technical.
 
-- [ ] See the real page on staging, with Dan's screenshots or a signed-in walk-through
-- [ ] Draw a simpler card; agree it
+- [x] See the real page on staging, with Dan's screenshots or a signed-in walk-through
+- [x] Draw a simpler card; agree it
 - [ ] Build in browserid-ng; push stages, promote only when Dan asks
 
 ## Seen on staging (Dan's screenshots, 2026-12-21)
 
 As read from the code, plus: the window is titled 'Sign In'; the corner shows dan@users.staging.dulybound.org; two raw addresses (record-staging, relay-staging), each repeating the chip 'May connect agents for you and set their limits. You can see and cut off each agent here.', which breaks mid-word; 'Calls itself “Dulybound”. Not checked by browserid.' Dan: consider every kind of BrowserID request, since the page serves all its users.
+
+## Built, 2026-12-21
+
+In browserid-ng (its own bean, 'Approval cards in plain words'), pushed to main, which stages. The title is the address that gets the power, not its domain: a grant to bob@gmail.com is not a grant to gmail.com. The sites are named on the card by host, since where the power applies is not a detail. To do: Dan looks at it on staging; promote only when Dan asks.
