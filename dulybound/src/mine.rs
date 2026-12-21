@@ -184,9 +184,21 @@ fn side_of(mine: &Mine, names: &Names<'_>, row: &Value) -> Option<Side> {
     }
 }
 
-/// The job's title, when the person's agent gave one asking before signing
-/// (or a request was made at commit): the only place Dulybound learns it.
+/// The title in a deal's terms: `work.title` as agents write them now, or
+/// a bare `title`.
+fn terms_title(terms: &Value) -> &str {
+    match text(&terms["work"], "title").trim() {
+        "" => text(terms, "title").trim(),
+        title => title,
+    }
+}
+
+/// The job's title: from the terms the person's agent shared, else the one
+/// it gave asking before signing (or in a request made at commit).
 fn job(st: &AppState, account_id: i64, agreement: &str) -> Result<String, AppError> {
+    if let Some(title) = crate::sharing::open(st, account_id, agreement)?.terms.as_ref().map(terms_title).filter(|t| !t.is_empty()) {
+        return Ok(title.to_string());
+    }
     Ok(st
         .store
         .requests_for_agreement(account_id, agreement)?
@@ -749,11 +761,7 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
             "stamp": stamp,
             "private": private,
             "side_line": side_line,
-            "headline": match terms.as_ref().map(|t| text(t, "title")).filter(|t| !t.is_empty()) {
-                Some(title) => title.to_string(),
-                None if job.is_empty() => record::line(&sides, &row),
-                None => job,
-            },
+            "headline": if job.is_empty() { record::line(&sides, &row) } else { job },
             "summary": match record::v2_words(&names, &services, &sides, &row) {
                 Some(words) => format!("{} {words}", record::summary(&sides, &row)),
                 None => record::summary(&sides, &row),
@@ -798,6 +806,37 @@ fn terms_vars(terms: &Value, sides: &Sides) -> Value {
         (amount, currency) if !amount.is_empty() => format!("{amount} {currency}"),
         _ => String::new(),
     });
+    // What the work is, beyond its title: the description first, then
+    // whatever else the two agents wrote.
+    let words = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    };
+    let work = terms.get("work").and_then(Value::as_object);
+    let description = work.and_then(|w| w.get("description")).map(&words).unwrap_or_default();
+    let more: Vec<Value> = work
+        .into_iter()
+        .flatten()
+        .filter(|(k, v)| !matches!(k.as_str(), "title" | "description") && !v.is_null())
+        .map(|(k, v)| json!({ "label": k.replace('_', " "), "text": words(v) }))
+        .collect();
+    // The clock and how it is paid.
+    let mut rules: Vec<Value> = Vec::new();
+    let secs = |k: &str| terms["schedule"].get(k).and_then(Value::as_i64);
+    if let Some(s) = secs("deliver_secs") {
+        rules.push(json!({ "label": "Time to deliver", "text": record::span(s) }));
+    }
+    if let Some(s) = secs("review_secs") {
+        rules.push(json!({ "label": "Time to review each delivery", "text": record::span(s) }));
+    }
+    if let Some(n) = secs("max_revisions") {
+        rules.push(json!({ "label": "Requests for changes", "text": if n == 0 { "None".to_string() } else { format!("Up to {n}") } }));
+    }
+    match text(terms, "payment") {
+        "held" => rules.push(json!({ "label": "Payment", "text": "A card hold at approval, charged when the work is accepted" })),
+        "on_completion" => rules.push(json!({ "label": "Payment", "text": "Charged when the work is accepted" })),
+        _ => {}
+    }
     // The salts are what makes the hash private; nothing to read in them.
     let mut shown = terms.clone();
     if let Some(m) = shown.as_object_mut() {
@@ -805,7 +844,10 @@ fn terms_vars(terms: &Value, sides: &Sides) -> Value {
         m.remove("money_salt");
     }
     json!({
-        "title": text(terms, "title"),
+        "title": terms_title(terms),
+        "description": description,
+        "more": more,
+        "rules": rules,
         "obligations": obligations,
         "price": price.filter(|p| !p.is_empty()),
         "evidence": text(terms, "evidence"),

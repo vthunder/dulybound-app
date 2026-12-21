@@ -41,10 +41,17 @@
 <div class="row between"><h2 class="h2">Terms</h2><span class="id mut">{{ terms_when }}</span></div>
 {% if terms %}
 {% if terms.title %}<p class="b">{{ terms.title }}</p>{% endif %}
+{% if terms.description %}<p class="sm" style="white-space: pre-wrap">{{ terms.description }}</p>{% endif %}
+{% for m in terms.more %}
+<div class="stack-s"><span class="lbl">{{ m.label }}</span><p class="sm" style="white-space: pre-wrap">{{ m.text }}</p></div>
+{% endfor %}
 {% for o in terms.obligations %}
 <div class="li row between"><span class="sm"><span class="b">{{ o.who }}</span> {{ o.what }}</span>{% if o.due %}<span class="id mut">BY {{ o.due|upper }}</span>{% endif %}</div>
 {% endfor %}
 {% if terms.price %}<div class="li row between"><span class="sm">Price</span><span class="amt">{{ terms.price }}</span></div>{% endif %}
+{% for r in terms.rules %}
+<div class="li row between"><span class="sm">{{ r.label }}</span><span class="sm">{{ r.text }}</span></div>
+{% endfor %}
 {% if terms.evidence %}<p class="sm"><span class="lbl">How delivery is shown</span> {{ terms.evidence }}</p>{% endif %}
 <details><summary class="sm lnk">The terms in full</summary><pre class="sm" style="white-space: pre-wrap">{{ terms.full }}</pre></details>
 {% else %}

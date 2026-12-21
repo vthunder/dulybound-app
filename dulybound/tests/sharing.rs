@@ -77,6 +77,27 @@ async fn a_person_sees_what_their_own_agent_shared() {
         "The last chapter is missing.",
         "Delivered in full and on time.",
     ]);
+    // The terms as agents write them now: the work in `work`, a schedule,
+    // and how it is paid. The deals list takes its title from them too.
+    let now = json!({
+        "v": 1, "work": { "title": "Translate the product manual into German", "description": "All twelve chapters, in formal German.", "glossary": "Use the attached word list." },
+        "price": { "amount": "400.00", "currency": "USD" }, "payment": "on_completion",
+        "schedule": { "deliver_secs": 6 * 3600, "review_secs": 2 * 86_400, "max_revisions": 1 },
+    });
+    assert_eq!(call("/api/deals/share", json!({ "deal": id, "terms": now, "entries": entries })).await.status, StatusCode::OK);
+    has(&get(app, &path, Some(&browser)).await.body, &[
+        "<h1 class=\"h1\">Translate the product manual into German</h1>",
+        "All twelve chapters, in formal German.",
+        "<span class=\"lbl\">glossary</span>",
+        "Use the attached word list.",
+        "Time to deliver</span><span class=\"sm\">6 hours",
+        "Time to review each delivery</span><span class=\"sm\">2 days",
+        "Requests for changes</span><span class=\"sm\">Up to 1",
+        "Charged when the work is accepted",
+    ]);
+    has(&get(app, "/my/deals", Some(&browser)).await.body, &["Translate the product manual into German"]);
+    assert!(!get(app, "/my/deals", Some(&bo)).await.body.contains("Translate the product manual"), "Bo sees the title in the list");
+
     // Bo, behind the other side, sees only what Glossa shares: nothing yet.
     let theirs = get(app, &path, Some(&bo)).await;
     assert_eq!(theirs.status, StatusCode::OK);
