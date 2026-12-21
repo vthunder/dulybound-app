@@ -767,7 +767,7 @@ async fn settings_shows_what_was_allowed_and_withdraws_it() {
     assert!(!live.contains("Not allowed") && !live.contains("Withdrawn"));
 
     // Nothing more to ask: the lead-in goes on, and no request is filed.
-    assert_eq!(get(app, "/settings/allow?next=/money", Some(&browser)).await.location(), "/money");
+    assert_eq!(get(app, "/settings/allow?next=/payments", Some(&browser)).await.location(), "/payments");
     let more = post_json(app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({})).await;
     assert_eq!(more.status, StatusCode::BAD_REQUEST);
     let whats: Vec<String> = app.state.store.history(1).unwrap().into_iter().filter(|h| h.agent_id.is_none()).map(|h| h.what).collect();

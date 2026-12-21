@@ -23,8 +23,7 @@
 <a class="nv sv" href="/my/deals" style="border-bottom-color: {{ 'currentColor' if nav.active == 'deals' else 'transparent' }}">My deals</a>
 <a class="nv sv" href="/my/agents" style="border-bottom-color: {{ 'currentColor' if nav.active == 'agents' else 'transparent' }}">My agents</a>
 <a class="nv sv" href="/my/listing" style="border-bottom-color: {{ 'currentColor' if nav.active == 'listing' else 'transparent' }}">My listing</a>
-<a class="nv sv" href="/earnings" style="border-bottom-color: {{ 'currentColor' if nav.active == 'earnings' else 'transparent' }}">Earnings</a>
-<a class="nv sv" href="/money" style="border-bottom-color: {{ 'currentColor' if nav.active == 'money' else 'transparent' }}">Money</a>
+<a class="nv sv" href="/payments" style="border-bottom-color: {{ 'currentColor' if nav.active == 'payments' else 'transparent' }}">Payments</a>
 <span style="flex: 1 1 0"></span>
 {% if nav.csrf is defined %}<form method="post" action="/sandbox" style="display: inline-flex">
 <input type="hidden" name="csrf" value="{{ nav.csrf }}">

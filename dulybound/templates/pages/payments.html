@@ -1,0 +1,51 @@
+{# From the design canvas board PaymentsNext.dc.html. mine.rs: payments.
+   moves: newest first, what the person's agents pay (Dulybound's ledger: everything the deal costs
+   them) and what they are paid (the record; the price is in the terms the person's agent shared).
+   paid, received, to_pay, to_receive: this month's, and what is pending. pay: the payment methods
+   (_payment_methods.html). #}
+{% extends "base.html" %}
+{% block content %}
+<main class="wrap" style="gap: 24px">
+
+<h1 class="h1">Payments</h1>
+
+<div class="cols">
+<div class="main stack-l">
+
+<section class="card">
+{% for m in moves %}
+<a class="li row" href="{{ m.href }}" style="color: #141214; text-decoration: none">
+<span class="id mut" style="flex: 0 0 70px">{{ m.when }}</span>
+<div class="grow" style="flex-basis: 300px"><p class="b">{{ m.what }}</p><p class="sm mut">{{ m.who }}</p></div>
+<span class="sm" style="flex: 0 0 90px">{{ m.state }}</span>
+<span class="amt" style="flex: 0 0 130px; text-align: right; font-size: 16px">{{ m.amount }}</span>
+</a>
+{% else %}
+<p class="li sm">Nothing yet.</p>
+{% endfor %}
+{% if earlier %}<p class="li" style="padding-bottom: 0"><a class="btn" href="{{ earlier }}">Show earlier</a></p>{% endif %}
+</section>
+
+</div>
+<aside class="side stack-l">
+
+<section class="card raise stack-s">
+<h2 class="h2">{{ month }}</h2>
+<div>
+<div class="li row between"><span class="sm">Paid</span><span class="id">{{ paid }}</span></div>
+<div class="li row between"><span class="sm">Received</span><span class="id">{{ received }}</span></div>
+<div class="li row between"><span class="sm">Pending, to pay</span><span class="id">{{ to_pay }}</span></div>
+<div class="li row between" style="padding-bottom: 0"><span class="sm">Pending, to receive</span><span class="id">{{ to_receive }}</span></div>
+</div>
+</section>
+
+<section class="card stack">
+<h2 class="h2">Payment methods</h2>
+{% include "_payment_methods.html" %}
+</section>
+
+</aside>
+</div>
+
+</main>
+{% endblock %}

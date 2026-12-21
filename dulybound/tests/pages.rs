@@ -92,7 +92,7 @@ fn local_links(body: &str) -> Vec<String> {
 
 async fn every_screen_renders(dev: bool) {
     let (app, browser) = signed_in(dev).await;
-    assert!(SCREENS.len() >= 26);
+    assert!(SCREENS.len() >= 25);
     for screen in SCREENS {
         // A signed-in page is asked for by a signed-in browser; the rest by anyone.
         // (A connect link opens for both; the table gives it its signed-in nav bar.)
@@ -152,7 +152,7 @@ async fn pages_carry_their_sample_content() {
     let (_, _, deals) = get(&app, "/my/deals", Some(&browser)).await;
     assert!(deals.contains("href=\"/my/deals?side=selling\"") && !deals.contains("&#x2f;"));
     // The person's own pages are theirs, not the sample's (mine.rs has the rest).
-    for path in ["/overview", "/my/deals", "/money", "/earnings", "/my/listing"] {
+    for path in ["/overview", "/my/deals", "/payments", "/my/listing"] {
         let (_, _, body) = get(&app, path, Some(&browser)).await;
         // (The nav bar's "Test credit" stamp is the canvas's own, on every page.)
         let body = &body[body.find("<main").unwrap()..];

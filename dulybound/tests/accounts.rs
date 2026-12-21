@@ -81,12 +81,12 @@ async fn a_sign_in_that_did_not_finish_says_so() {
         ("unloaded", "The sign-in window could not be opened."),
         ("%3Cb%3Ehello", "The sign-in could not be completed."),
     ] {
-        let page = get(&app, &format!("/sign-in?failed={code}&next=/money"), None).await;
+        let page = get(&app, &format!("/sign-in?failed={code}&next=/payments"), None).await;
         assert_eq!(page.status, StatusCode::OK, "{code}");
         for text in [
             "<h1 class=\"h1\">The sign-in did not finish</h1>".to_string(),
             format!("<p>{why}</p>"),
-            "<button class=\"btn btn-p\" type=\"button\" data-sign-in data-next=\"/money\">Try again</button>".to_string(),
+            "<button class=\"btn btn-p\" type=\"button\" data-sign-in data-next=\"/payments\">Try again</button>".to_string(),
             "<a class=\"btn\" href=\"/\">Back to the homepage</a>".to_string(),
         ] {
             assert!(page.body.contains(&text), "{code} lacks {text:?}: {}", page.body);
@@ -191,7 +191,7 @@ async fn on_the_handle_domains_host_the_audience_is_that_origin() {
 async fn signed_in_pages_send_a_visitor_to_sign_in() {
     let app = app(false);
     let gated: Vec<_> = SCREENS.iter().filter(|s| s.needs_sign_in()).collect();
-    assert_eq!(gated.len(), 9);
+    assert_eq!(gated.len(), 8);
     for screen in &gated {
         let reply = get(&app, screen.example, None).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", screen.example);
@@ -220,8 +220,8 @@ async fn without_a_handle_every_signed_in_page_leads_to_choosing_one() {
         assert!(reply.location().starts_with("/welcome/handle?next=%2F"), "{}: {}", screen.example, reply.location());
     }
     // And so does the sign-in page, for someone already signed in.
-    let reply = get(&app, "/sign-in?next=/money", Some(&browser)).await;
-    assert_eq!(reply.location(), "/welcome/handle?next=%2Fmoney");
+    let reply = get(&app, "/sign-in?next=/payments", Some(&browser)).await;
+    assert_eq!(reply.location(), "/welcome/handle?next=%2Fpayments");
 }
 
 #[tokio::test]
@@ -241,15 +241,15 @@ async fn an_expired_session_is_signed_out() {
 async fn choosing_a_handle() {
     let app = app(false);
     // A visitor is sent to sign in first, and back.
-    let reply = get(&app, "/welcome/handle?next=/money", None).await;
-    assert_eq!(reply.location(), "/sign-in?next=%2Fwelcome%2Fhandle%3Fnext%3D%252Fmoney");
+    let reply = get(&app, "/welcome/handle?next=/payments", None).await;
+    assert_eq!(reply.location(), "/sign-in?next=%2Fwelcome%2Fhandle%3Fnext%3D%252Fpayments");
 
     let browser = sign_in(&app, ADA).await;
-    let page = get(&app, "/welcome/handle?next=/money", Some(&browser)).await;
+    let page = get(&app, "/welcome/handle?next=/payments", Some(&browser)).await;
     assert_eq!(page.status, StatusCode::OK);
     assert!(page.body.contains("<title>Choose your handle · Dulybound</title>"));
     assert!(page.body.contains(&format!("name=\"csrf\" value=\"{}\"", browser.csrf)));
-    assert!(page.body.contains("name=\"next\" value=\"/money\""));
+    assert!(page.body.contains("name=\"next\" value=\"/payments\""));
     assert!(page.body.contains("Show <span class=\"b\">example.com, verified</span> next to my handle"));
     assert!(page.body.contains("name=\"show_domain\" value=\"1\" checked"));
     // No lines of explanation (bean 7rkb): the page says only what it needs.
@@ -259,7 +259,7 @@ async fn choosing_a_handle() {
     let choose = |handle: &'static str| {
         let (app, browser) = (&app, browser.clone());
         async move {
-            let body = format!("csrf={}&next=/money&show_domain=1&handle={handle}", browser.csrf);
+            let body = format!("csrf={}&next=/payments&show_domain=1&handle={handle}", browser.csrf);
             post_form(app, "/welcome/handle", Some(&browser), &body).await
         }
     };
@@ -298,21 +298,21 @@ async fn choosing_a_handle() {
 
     // Free: saved, normalised, and on to where they were going.
     let reply = choose("%40Ada.L-1_x").await;
-    assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/money"));
+    assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/payments"));
     let account = app.state.store.find_or_create_account(ADA).unwrap();
     assert_eq!((account.handle.as_deref(), account.show_domain), (Some("ada.l-1_x"), true));
 
     // The nav bar now shows it, on their own pages and on public ones.
-    for path in ["/overview", "/money", "/directory", "/"] {
+    for path in ["/overview", "/payments", "/directory", "/"] {
         let page = get(&app, path, Some(&browser)).await;
         assert!(page.body.contains(">@ada.l-1_x</a>"), "{path}");
         assert!(!page.body.contains(">@codewright</a>") && !page.body.contains(">Sign in</a>"), "{path}");
     }
 
     // A handle is chosen once: the page is skipped, and a second choice changes nothing.
-    assert_eq!(get(&app, "/welcome/handle?next=/money", Some(&browser)).await.location(), "/money");
+    assert_eq!(get(&app, "/welcome/handle?next=/payments", Some(&browser)).await.location(), "/payments");
     let reply = choose("another").await;
-    assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/money"));
+    assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/payments"));
     assert_eq!(handle_of(&app, ADA).as_deref(), Some("ada.l-1_x"));
     assert!(!app.state.store.handle_taken("another").unwrap());
 }

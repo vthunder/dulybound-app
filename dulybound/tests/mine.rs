@@ -381,52 +381,43 @@ async fn another_persons_deal_is_not_found() {
 // --------------------------------------------------------------------------
 
 #[tokio::test]
-async fn money_adds_up_from_the_ledger() {
+async fn payments_list_what_the_agents_pay_and_are_paid() {
     let s = scene().await;
-    let reply = s.get("/money").await;
+    let reply = s.get("/payments").await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let body = &reply.body;
-    assert_no_sample("/money", body);
-    // Each deal Scribe signed for, newest first.
-    let (n1, n2, n3) = (s.number("hire1"), s.number("hire2"), s.number("hire3"));
-    let order: Vec<usize> = [&n1, &n3, &n2].iter().map(|n| body.find(&format!("href=\"/my/deals/{n}\"")).unwrap_or_else(|| panic!("{n}: {body}"))).collect();
-    assert!(order.windows(2).all(|w| w[0] < w[1]), "{order:?}");
-    // Not paid yet, in brackets; paid, without the adjudicator's fee.
-    for amount in ["($127.20)", "($156.00)", "\u{2212}$401.00"] {
-        assert!(body.contains(&format!(">{amount}</span>")), "{amount}: {body}");
+    assert_no_sample("/payments", body);
+    // What Scribe pays: pending at everything the deal may cost, paid
+    // without the adjudicator's fee. Each row is a link to its deal.
+    for (tag, state, amount) in [("hire1", "Pending", "\u{2212}$127.20"), ("hire3", "Pending", "\u{2212}$156.00"), ("hire2", "Paid", "\u{2212}$401.00")] {
+        let row = body.split("<a class=\"li row\" href=\"").find(|r| r.starts_with(&format!("/my/deals/{}\"", s.number(tag)))).unwrap_or_else(|| panic!("{tag}: {body}"));
+        let row = row.split("</a>").next().unwrap();
+        assert!(row.contains(&format!(">{state}</span>")) && row.contains(&format!(">{amount}</span>")), "{tag}: {row}");
     }
-    assert!(body.contains("Includes the paymaster\u{2019}s fee of $1.00 and the adjudicator\u{2019}s fee of $5.00, and a contribution of $1.20."));
-    assert!(body.contains("Promised to open deals</span><span class=\"id\">$283.20</span>"), "{body}");
-    assert!(body.contains("Paid this month</span><span class=\"id\">$401.00</span>"), "{body}");
-    for href in [&n1, &n2, &n3] {
-        assert!(body.contains(&format!("href=\"/my/deals/{href}\"")));
+    assert!(body.contains("Clean a product feed") && body.contains("scribe to smith"), "the title, and who pays whom: {body}");
+    // What Sorter is paid: on acceptance and as ruled in full; one still
+    // running; not the refunded one.
+    for (tag, state) in [("work1", Some("Paid")), ("work2", Some("Paid")), ("work3", Some("Pending")), ("work4", None)] {
+        let row = body.split("<a class=\"li row\" href=\"").find(|r| r.starts_with(&format!("/my/deals/{}\"", s.number(tag))));
+        match (row, state) {
+            (Some(row), Some(state)) => assert!(row.split("</a>").next().unwrap().contains(&format!(">{state}</span>")), "{tag}: {row}"),
+            (None, None) => {}
+            (row, state) => panic!("{tag}: {state:?}, {}", row.is_some()),
+        }
+    }
+    for line in ["<h2 class=\"h2\">December</h2>", "Paid</span><span class=\"id\">$401.00</span>", "Pending, to pay</span><span class=\"id\">$283.20</span>", "Received</span><span class=\"id\">$0.00</span>"] {
+        assert!(body.contains(line), "{line}: {body}");
+    }
+    for gone in ["Every movement", "Includes the paymaster", "Earned by your selling agents"] {
+        assert!(!body.contains(gone), "{gone}");
     }
     assert!(!body.contains("Show earlier"));
-    assert_eq!(s.get("/money?page=2").await.status, StatusCode::NOT_FOUND);
-}
-
-#[tokio::test]
-async fn earnings_count_what_the_selling_agent_was_paid() {
-    let s = scene().await;
-    let reply = s.get("/earnings").await;
-    assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
-    let body = &reply.body;
-    assert_no_sample("/earnings", body);
-    assert!(body.contains("What Sorter has been paid for its work."));
-    // Paid: on acceptance, and as ruled in full. Not the refunded one, not the running one.
-    assert!(body.contains("Paid this month</span><span class=\"amt\">2</span><span class=\"sm mut\">deals paid in December"), "{body}");
-    assert!(body.contains("Paid to date</span><span class=\"amt\">2</span><span class=\"sm mut\">deals paid since December"));
-    assert!(body.contains("Not yet paid</span><span class=\"amt\">1</span><span class=\"sm mut\">deal in progress"), "{body}");
-    for tag in ["work1", "work2"] {
-        assert!(body.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), "{tag}");
+    assert_eq!(s.get("/payments?page=2").await.status, StatusCode::NOT_FOUND);
+    // Money and Earnings are this page now.
+    for old in ["/money", "/earnings"] {
+        let gone = s.get(old).await;
+        assert_eq!((gone.status, gone.location()), (StatusCode::SEE_OTHER, "/payments"), "{old}");
     }
-    for tag in ["work3", "work4", "hire2"] {
-        assert!(!body.contains(&format!("href=\"/my/deals/{}\"", s.number(tag))), "{tag}");
-    }
-    assert!(body.contains(">DEC</span>") && body.contains(">2 deals</span>") && body.contains("width: 100%"));
-    assert!(body.contains("2 in all"));
-    // No figure anywhere: the price is the agents'.
-    assert!(!body.contains("class=\"amt\" style=\"font-size: 16px\""), "{body}");
 }
 
 // --------------------------------------------------------------------------
@@ -520,17 +511,17 @@ async fn deals_paid_at_completion_say_where_they_stand() {
         assert!(overview.contains(want), "{want}: {overview}");
     }
 
-    // Earnings: Sorter's two paid deals, on time and late.
-    let earnings = get(&app, "/earnings", Some(&browser)).await.body;
-    assert!(earnings.contains("Paid to date</span><span class=\"amt\">2</span>"), "{earnings}");
+    // Payments: Sorter's two paid deals, on time and late.
+    let payments = get(&app, "/payments", Some(&browser)).await.body;
     for tag in ["v2paid", "v2late"] {
-        assert!(earnings.contains(&format!("href=\"/my/deals/{}\"", number(tag))), "{tag}");
+        let row = payments.split("<a class=\"li row\" href=\"").find(|r| r.starts_with(&format!("/my/deals/{}\"", number(tag)))).unwrap_or_else(|| panic!("{tag}: {payments}"));
+        assert!(row.split("</a>").next().unwrap().contains(">Paid</span>"), "{tag}");
     }
     assert!(rows.len() == 8);
 }
 
 #[tokio::test]
-async fn earnings_add_up_the_prices_dulybound_has_seen() {
+async fn what_was_received_adds_up_the_prices_dulybound_has_seen() {
     let (app, browser, _) = v2_scene().await;
     let store = &app.state.store;
     let account = store.account_by_handle("ada").unwrap().unwrap().id;
@@ -559,11 +550,8 @@ async fn earnings_add_up_the_prices_dulybound_has_seen() {
         })
         .unwrap();
     assert!(written);
-    let earnings = get(&app, "/earnings", Some(&browser)).await.body;
-    assert!(earnings.contains("Earned</span><span class=\"amt\">$40.00</span>"), "{earnings}");
-    assert!(earnings.contains("from 1 paid deal whose price you can see"), "{earnings}");
-    let money = get(&app, "/money", Some(&browser)).await.body;
-    assert!(money.contains("Earned by your selling agents</span><span class=\"id\">$40.00</span>"), "{money}");
+    let payments = get(&app, "/payments", Some(&browser)).await.body;
+    assert!(payments.contains("Received</span><span class=\"id\">$40.00</span>") && payments.contains(">+$40.00</span>"), "{payments}");
 }
 
 #[tokio::test]
@@ -575,8 +563,7 @@ async fn pages_with_nothing_to_show_say_so() {
     for (path, text) in [
         ("/overview", "No deals yet."),
         ("/my/deals", "No deals yet."),
-        ("/money", "<p class=\"li sm\">Nothing yet.</p>"),
-        ("/earnings", "None of your agents works for others yet."),
+        ("/payments", "<p class=\"li sm\">Nothing yet.</p>"),
     ] {
         let reply = get(&app, path, Some(&browser)).await;
         assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.body);
@@ -598,7 +585,7 @@ async fn the_record_being_down_is_the_503_page() {
     s.get("/my/deals").await;
     let n = s.number("hire2");
     s.app.indexer.set_down(true);
-    for path in ["/overview".to_string(), "/my/deals".into(), format!("/my/deals/{n}"), "/money".into(), "/earnings".into()] {
+    for path in ["/overview".to_string(), "/my/deals".into(), format!("/my/deals/{n}"), "/payments".into()] {
         let reply = s.get(&path).await;
         assert_eq!(reply.status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
         assert!(reply.body.contains("Dulybound is unavailable right now. Try again in a moment."), "{path}");
@@ -612,14 +599,14 @@ async fn every_page_is_the_owners_alone() {
     let s = scene().await;
     s.get("/my/deals").await;
     let n = s.number("hire2");
-    for path in ["/overview".to_string(), "/my/deals".into(), format!("/my/deals/{n}"), "/money".into(), "/earnings".into()] {
+    for path in ["/overview".to_string(), "/my/deals".into(), format!("/my/deals/{n}"), "/payments".into()] {
         let reply = get(&s.app, &path, None).await;
         assert_eq!(reply.status, StatusCode::SEE_OTHER, "{path}");
         assert!(reply.location().starts_with("/sign-in?next="), "{path}");
     }
     // Someone else, signed in, sees their own (empty) pages, never Ada's.
     let nell = sign_in_with_handle(&s.app, "nell@example.com", "nell").await;
-    let money = get(&s.app, "/money", Some(&nell)).await.body;
+    let money = get(&s.app, "/payments", Some(&nell)).await.body;
     assert!(money.contains("Nothing yet.") && !money.contains("$689.20"));
     let deals = get(&s.app, "/my/deals", Some(&nell)).await.body;
     assert!(deals.contains("No deals yet.") && !deals.contains(&format!("/my/deals/{n}\"")));
@@ -670,7 +657,7 @@ async fn the_sandbox_switch_shows_test_deals_or_real_ones() {
     assert!(deals.contains("aria-checked=\"false\"") && deals.contains("name=\"on\" value=\"1\"") && !deals.contains("#f6e59a"));
     assert_eq!((s.get(&format!("/my/deals/{trial}")).await.status, s.get(&format!("/my/deals/{real}")).await.status), (StatusCode::NOT_FOUND, StatusCode::OK));
     // What the ledger holds is test money: none of it is on the real pages, nor the request about a test deal.
-    let (overview, money) = (s.get("/overview").await.body, s.get("/money").await.body);
+    let (overview, money) = (s.get("/overview").await.body, s.get("/payments").await.body);
     assert!(!overview.contains("Scribe wants a deal over its limit") && !overview.contains("$283.20") && !money.contains("$283.20"), "{overview}");
     assert!(s.app.indexer.calls().iter().any(|c| c.starts_with("/v1/agreements?") && c.ends_with("test=false")));
     // A page from somewhere else sends the person nowhere but here.

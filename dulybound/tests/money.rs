@@ -210,15 +210,15 @@ fn has(page: &str, wants: &[&str]) {
 async fn payment_methods_are_on_money_and_the_paymaster_is_named_under_its_method() {
     let s = scene().await;
     let app = s.app();
-    has(&s.page("/money").await, &[
-        "<h2 class=\"h2\">Summary</h2>",
+    has(&s.page("/payments").await, &[
+        "Pending, to pay</span>",
         "<h2 class=\"h2\">Payment methods</h2>",
         "<span class=\"b\">Test money</span><span class=\"stamp t-off\">Default</span>",
         "Through Paymaster · fee <span class=\"id\">$1.00</span> a deal",
         "<a class=\"lnk sm\" href=\"https://pay.test\">Manage</a>",
     ]);
     // Nowhere is the paymaster a thing of its own, and nowhere does it "hold your money".
-    for path in ["/settings", "/money", "/overview", "/my/agents"] {
+    for path in ["/settings", "/payments", "/overview", "/my/agents"] {
         let page = s.page(path).await;
         assert!(!page.contains("holds your money") && !page.contains("<h2 class=\"h2\">Paymaster</h2>") && !page.contains("Paid through"), "{path}");
     }
@@ -226,17 +226,17 @@ async fn payment_methods_are_on_money_and_the_paymaster_is_named_under_its_metho
     // Its old page leads to Money.
     for who in [Some(&s.browser), None] {
         let gone = get(app, "/settings/paymaster", who).await;
-        assert_eq!((gone.status, gone.location()), (StatusCode::SEE_OTHER, "/money"));
+        assert_eq!((gone.status, gone.location()), (StatusCode::SEE_OTHER, "/payments"));
     }
     // Dulybound takes no money and changes no ceiling: those are the paymaster's.
-    for path in ["/money/fund", "/money/ceiling", "/settings/paymaster/setup"] {
+    for path in ["/payments/fund", "/payments/ceiling", "/settings/paymaster/setup"] {
         let gone = post_form(app, path, Some(&s.browser), &format!("csrf={}&amount=50&ceiling=50", s.browser.csrf)).await;
         assert!(matches!(gone.status, StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED), "{path}: {}", gone.status);
     }
     // One that lists no card, or a record that cannot be read: the method is
     // shown as unavailable, under what is known of who handles it.
     app.indexer.set_card(None);
-    let page = s.page("/money").await;
+    let page = s.page("/payments").await;
     // It is still test money: what its card last said is remembered.
     has(&page, &["<span class=\"b\">Test money</span><span class=\"stamp t-cut\">Unavailable</span>", "Through pay.test"]);
     assert!(!page.contains("Default"), "{page}");
@@ -244,7 +244,7 @@ async fn payment_methods_are_on_money_and_the_paymaster_is_named_under_its_metho
     let mut card = common::record::paymaster_card();
     card["name"] = json!("<b>Strong</b>");
     app.indexer.set_card(Some(card));
-    let page = s.page("/money").await;
+    let page = s.page("/payments").await;
     assert!(page.contains("&lt;b&gt;Strong") && !page.contains("<b>Strong"), "{page}");
 }
 
@@ -255,7 +255,7 @@ async fn the_ledger_follows_the_record() {
     for id in [&one, &two, &three] {
         assert_eq!(s.sign(id, "100.00").await.json(), json!({ "ok": true }));
     }
-    has(&s.page("/money").await, &["Promised to open deals</span><span class=\"id\">$321.00</span>", "Paid this month</span><span class=\"id\">$0.00</span>"]);
+    has(&s.page("/payments").await, &["Pending, to pay</span><span class=\"id\">$321.00</span>", "Paid</span><span class=\"id\">$0.00</span>"]);
     // Ended undelivered: nothing charged. Paid with no dispute: without the
     // adjudicator's $5.00. Paid after a dispute: with it.
     s.set_state(&one, "ended");
@@ -265,7 +265,7 @@ async fn the_ledger_follows_the_record() {
         row["ruling_block"] = json!(40);
     }
     s.set_state(&three, "paid");
-    has(&s.page("/money").await, &["Promised to open deals</span><span class=\"id\">$0.00</span>", "Paid this month</span><span class=\"id\">$209.00</span>"]);
+    has(&s.page("/payments").await, &["Pending, to pay</span><span class=\"id\">$0.00</span>", "Paid</span><span class=\"id\">$209.00</span>"]);
     let of = |id: &str| s.app().state.store.commitment(s.agent_id(), id).unwrap().unwrap();
     assert!(of(&one).ended_at.is_some() && of(&one).paid_at.is_none());
     assert!(of(&two).paid_at.is_some() && of(&two).fee_released);
@@ -554,7 +554,7 @@ async fn a_signed_deal_is_counted_once() {
         &s.page("/my/agents").await,
         &["Budget used this month", "<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>", "<span class=\"id\">$393.00</span> left until", "Fees count."],
     );
-    has(&s.page("/money").await, &["Promised to open deals</span><span class=\"id\">$107.00</span>"]);
+    has(&s.page("/payments").await, &["Pending, to pay</span><span class=\"id\">$107.00</span>"]);
     // No request, no mail.
     assert!(s.app().state.store.outbox().unwrap().is_empty());
 
@@ -1056,13 +1056,13 @@ async fn real_money_has_its_own_limits_budget_and_requests() {
     assert_eq!(ledger.iter().map(|c| (c.agreement_id.as_str(), c.test)).collect::<Vec<_>>(), [(two.as_str(), false), (one.as_str(), true)]);
 
     // Money shows one or the other, never both.
-    let real = s.page("/money").await;
+    let real = s.page("/payments").await;
     assert!(real.contains("$157.50") && !real.contains("$107.00"), "{real}");
     // A payment method is on the pages of its own money only.
     has(&real, &["<span class=\"b\">Paymaster</span><span class=\"stamp t-off\">Default</span>"]);
     assert!(!real.contains("Test money") && !s.page("/my/agents").await.contains("Test money"));
     assert_eq!(switch("1").await.status, StatusCode::SEE_OTHER);
-    let sandbox = s.page("/money").await;
+    let sandbox = s.page("/payments").await;
     assert!(sandbox.contains("$107.00") && !sandbox.contains("$157.50") && sandbox.contains("background: #f6e59a"), "{sandbox}");
     has(&sandbox, &["<h2 class=\"h2\">Payment methods</h2>", "<p class=\"sm\">None yet.</p>"]);
     // A card that cannot be read leaves the deals what they were: real ones.

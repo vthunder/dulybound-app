@@ -1,6 +1,6 @@
 //! The person's payment methods, and the budget on My agents.
 //!
-//! A person sees payment methods, on Money; a paymaster is who handles one.
+//! A person sees payment methods, on Payments; a paymaster is who handles one.
 //! Today there is one method, the one this server's paymaster offers. It
 //! charges through its processor when the work is done; what a method holds
 //! and its ceiling are on the paymaster's own pages, not here.
@@ -40,9 +40,9 @@ pub(crate) async fn card_vars(st: &AppState, sandbox: bool) -> Value {
 // --------------------------------------------------------------------------
 // GET /settings/paymaster
 // --------------------------------------------------------------------------
-/// The paymaster's page is gone: payment methods are on Money.
+/// The paymaster's page is gone: payment methods are on Payments.
 pub async fn paymaster_page() -> Response {
-    redirect("/money")
+    redirect("/payments")
 }
 
 // --------------------------------------------------------------------------

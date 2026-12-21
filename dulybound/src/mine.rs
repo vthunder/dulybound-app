@@ -1,5 +1,5 @@
 //! The person's own views: Overview, My deals, one deal (the private view),
-//! Money and Earnings.
+//! Payments.
 //!
 //! Two sources, and nothing else:
 //!
@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Response};
-use chrono::{Datelike, TimeZone, Utc};
+use chrono::{TimeZone, Utc};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tower_cookies::Cookies;
@@ -45,8 +45,6 @@ const OVERVIEW_LISTED: usize = 5;
 const OVERVIEW_ATTENTION: usize = 5;
 const DEALS_PAGE: u32 = 20;
 const MOVES_PAGE: usize = 25;
-const PAID_LISTED: usize = 10;
-const MONTHS_SHOWN: usize = 6;
 /// The most the indexer gives in one page.
 const INDEXER_MAX: u32 = 200;
 /// The states of a deal a selling agent is working on or has been paid
@@ -802,22 +800,29 @@ fn terms_vars(terms: &Value, sides: &Sides) -> Value {
 }
 
 // --------------------------------------------------------------------------
-// GET /money?page=
-// What the person's agents signed for through Dulybound and what it came to,
-// from its ledger and the record.
+// GET /payments?page=
+// What the person's agents pay and are paid, in one list: what they signed
+// for through Dulybound (its ledger), and the deals they sell (the record,
+// where the paymaster writes when it pays; the price is in the terms the
+// person's agent shared).
 // --------------------------------------------------------------------------
 #[derive(Deserialize, Default)]
 pub struct MoneyQuery {
     pub page: Option<usize>,
 }
 
-pub async fn money(State(st): State<Shared>, cookies: Cookies, uri: Uri, Query(q): Query<MoneyQuery>) -> Response {
+pub async fn payments(State(st): State<Shared>, cookies: Cookies, uri: Uri, Query(q): Query<MoneyQuery>) -> Response {
     let session = match person(&st, &cookies, path_and_query(&uri)) {
         Ok(s) => s,
         Err(away) => return away,
     };
-    let built = money_vars(&st, &session, q.page.unwrap_or(1).max(1)).await;
-    respond(&st, &session, "/money", built)
+    let built = payments_vars(&st, &session, q.page.unwrap_or(1).max(1)).await;
+    respond(&st, &session, "/payments", built)
+}
+
+/// Money and Earnings are one page now.
+pub async fn to_payments() -> Response {
+    crate::routes::redirect("/payments")
 }
 
 /// The record's rows for every deal in the ledger: the person's latest in one
@@ -861,58 +866,78 @@ fn numbers_of(st: &AppState, ids: &[&str], rows: &HashMap<String, Value>) -> Res
     Ok(out)
 }
 
-async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
+async fn payments_vars(st: &AppState, session: &Session, page: usize) -> Built {
     // The ledger is brought up to date with the record first (paid, ended).
     if let Err(e) = crate::money::refresh_ledger(st, session.account.id).await {
         tracing::warn!("the ledger could not be brought up to date: {e:?}");
     }
     let mine = Mine::load(st, session)?;
-    let rows = ledger_rows(st, session, &mine).await?;
-    let ids: Vec<&str> = mine.ledger.iter().rev().map(|c| c.agreement_id.as_str()).collect();
+    let mut rows = ledger_rows(st, session, &mine).await?;
+    let (_, sold) = sellers(st, &mine).await?;
+    for row in &sold {
+        rows.entry(text(row, "id").to_string()).or_insert_with(|| row.clone());
+    }
+    let mut ids: Vec<&str> = mine.ledger.iter().rev().map(|c| c.agreement_id.as_str()).collect();
+    ids.extend(sold.iter().map(|r| text(r, "id")).filter(|id| mine.committed(id).is_none()));
     let numbers = numbers_of(st, &ids, &rows)?;
     let names = names(st);
-    let services = if mine.ledger.is_empty() { Services::default() } else { public::adjudicator_names(st).await? };
+    let (from, until) = month_of(st.now());
+    let this_month = |at: i64| at >= from && at < until;
+    let (mut paid_out, mut received, mut to_pay, mut to_receive) = (0u64, 0u64, 0u64, 0u64);
 
+    // One line per payment: its title, who pays whom, and the signed amount.
+    let line = |id: &str, at: i64, state: &str, amount: String| -> Result<(i64, Value), AppError> {
+        let shown = record::deal_number(numbers[id]);
+        let row = rows.get(id);
+        let job = job(st, session.account.id, id)?;
+        let sides = row.map(|row| Sides::of(&names, row));
+        Ok((
+            at,
+            json!({
+                "when": upper_day(Some(at)),
+                "what": if job.is_empty() { format!("Deal {shown}") } else { job },
+                "who": sides.map(|s| format!("{} to {}", s.payer.name, s.payee.name)).unwrap_or_default(),
+                "state": state,
+                "amount": amount,
+                "href": format!("/my/deals/{shown}"),
+            }),
+        ))
+    };
     let mut moves: Vec<(i64, Value)> = Vec::new();
+    // What the person's agents pay: everything the deal costs them.
     for c in &mine.ledger {
-        let shown = record::deal_number(numbers[&c.agreement_id]);
-        let row = rows.get(&c.agreement_id);
-        let story = row.map(|row| {
-            let sides = Sides::of(&names, row);
-            format!("{}. {}", record::line(&sides, row), record::more(&names, &services, &sides, row))
-        });
-        let contribution = if c.contribution > 0 { format!(", and a contribution of {}", limits::dollars(c.contribution)) } else { String::new() };
-        let fees = if c.fee_released {
-            format!(
-                "Includes the paymaster\u{2019}s fee of {}{contribution}. No dispute, so no adjudicator\u{2019}s fee.",
-                limits::dollars(c.paymaster_fee),
-            )
-        } else {
-            format!(
-                "Includes the paymaster\u{2019}s fee of {} and the adjudicator\u{2019}s fee of {}{contribution}.",
-                limits::dollars(c.paymaster_fee),
-                limits::dollars(c.adjudicator_fee),
-            )
-        };
-            let (what, at) = match (c.paid_at, c.ended_at) {
-                (Some(at), _) => (format!("Paid for deal {shown}"), at),
-                (None, Some(at)) => (format!("Deal {shown} ended, nothing charged"), at),
-                (None, None) => (format!("Deal {shown} under way, paid when the work is done"), c.at),
-            };
-            moves.push((
-                at,
-                json!({
-                    "when": upper_day(Some(at)),
-                    "what": what,
-                    "note": match &story { Some(s) => format!("{s} {fees}"), None => fees.clone() },
-                    "amount": match (c.paid_at, c.ended_at) {
-                        (Some(_), _) => format!("\u{2212}{}", limits::dollars(c.counted())),
-                        (None, Some(_)) => limits::dollars(0),
-                        (None, None) => format!("({})", limits::dollars(c.total)),
-                    },
-                    "href": format!("/my/deals/{shown}"),
-                }),
-            ));
+        match (c.paid_at, c.ended_at) {
+            (Some(at), _) => {
+                if this_month(at) {
+                    paid_out += c.counted();
+                }
+                moves.push(line(&c.agreement_id, at, "Paid", format!("\u{2212}{}", limits::dollars(c.counted())))?);
+            }
+            // It ended with nothing charged: no payment.
+            (None, Some(_)) => {}
+            (None, None) => {
+                to_pay += c.total;
+                moves.push(line(&c.agreement_id, c.at, "Pending", format!("\u{2212}{}", limits::dollars(c.total)))?);
+            }
+        }
+    }
+    // What they are paid: the price, where the terms were shared.
+    for row in &sold {
+        let price = price_seen(st, &mine, row);
+        let amount = price.map(|p| format!("+{}", limits::dollars(p))).unwrap_or_default();
+        let id = text(row, "id");
+        if paid(row) {
+            let at = paid_time(row).unwrap_or(0);
+            if this_month(at) {
+                received += price.unwrap_or(0);
+            }
+            moves.push(line(id, at, "Paid", amount)?);
+        } else if matches!(text(row, "state"), "failed" | "unpaid") {
+            moves.push(line(id, record::latest_time(row).unwrap_or(0), "Not paid", amount)?);
+        } else if record::stage(row) != Stage::Settled {
+            to_receive += price.unwrap_or(0);
+            moves.push(line(id, record::latest_time(row).unwrap_or(0), "Pending", amount)?);
+        }
     }
     moves.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let more = moves.len() > page * MOVES_PAGE;
@@ -920,42 +945,23 @@ async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
     if page > 1 && shown_moves.is_empty() {
         return Err(Fail::NotFound);
     }
-
-    let earned = earned_total(st, &mine).await.ok();
-
-    let (promised, paid) = promised_and_paid(&mine, st.now());
     Ok((
-        "pages/money.html",
-        screens::by_route("/money").title.into(),
+        "pages/payments.html",
+        screens::by_route("/payments").title.into(),
         vars(json!({
             "moves": shown_moves,
-            "first_page": page == 1,
-            "earlier": more.then(|| format!("/money?page={}", page + 1)),
-            "earned": earned.map(limits::dollars),
-            "promised": limits::dollars(promised),
-            "paid": limits::dollars(paid),
+            "earlier": more.then(|| format!("/payments?page={}", page + 1)),
+            "month": month_name(from, "%B"),
+            "paid": limits::dollars(paid_out),
+            "received": limits::dollars(received),
+            "to_pay": limits::dollars(to_pay),
+            "to_receive": limits::dollars(to_receive),
             "pay": crate::pay_pages::card_vars(st, session.account.sandbox).await,
         })),
     ))
 }
 
-// --------------------------------------------------------------------------
-// GET /earnings
-// The selling side: the deals the person's selling agents were bought from for,
-// from the record, where the paymaster writes when it pays. How much each was
-// paid is in the terms: there is a figure when one of the person's agents
-// shared them.
-// --------------------------------------------------------------------------
-pub async fn earnings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> Response {
-    let session = match person(&st, &cookies, path_and_query(&uri)) {
-        Ok(s) => s,
-        Err(away) => return away,
-    };
-    let built = earnings_vars(&st, &session).await;
-    respond(&st, &session, "/earnings", built)
-}
-
-/// The working side was paid, in time or late.
+/// The selling side was paid, in time or late.
 fn paid(row: &Value) -> bool {
     matches!(text(row, "state"), "paid" | "settled")
 }
@@ -976,19 +982,6 @@ fn price_seen(st: &AppState, mine: &Mine, row: &Value) -> Option<u64> {
     }
     let terms = crate::sharing::open(st, mine.account_id, id).ok()?.terms?;
     limits::parse_money(terms.pointer("/price/amount")?.as_str()?)
-}
-
-/// The first second of the month `back` months before the one holding `now`,
-/// and its short name.
-fn month_back(now: i64, back: u32) -> (i64, String) {
-    let at = Utc.timestamp_opt(now, 0).single().unwrap_or_else(Utc::now);
-    let mut months = at.year() * 12 + at.month0() as i32 - back as i32;
-    if months < 0 {
-        months = 0;
-    }
-    let (year, month) = (months / 12, months % 12 + 1);
-    let start = Utc.with_ymd_and_hms(year, month as u32, 1, 0, 0, 0).single().map(|d| d.timestamp()).unwrap_or(now);
-    (start, month_name(start, "%b").to_uppercase())
 }
 
 /// "December", "Dec": the month of a time, in UTC.
@@ -1020,122 +1013,4 @@ async fn sellers<'a>(st: &AppState, mine: &'a Mine) -> Result<(Vec<&'a Agent>, V
     let sold = |a: &Agent| rows.iter().any(|r| text(r, "payee").eq_ignore_ascii_case(&a.identity));
     let selling = may.into_iter().filter(|a| sold(a)).collect();
     Ok((selling, rows))
-}
-
-/// Earned by the person's selling agents: the prices Dulybound has a figure
-/// for, of their paid deals.
-async fn earned_total(st: &AppState, mine: &Mine) -> Result<u64, Fail> {
-    let (_, rows) = sellers(st, mine).await?;
-    Ok(rows.iter().filter(|r| paid(r)).filter_map(|r| price_seen(st, mine, r)).sum())
-}
-
-async fn earnings_vars(st: &AppState, session: &Session) -> Built {
-    let mine = Mine::load(st, session)?;
-    let (selling, rows) = sellers(st, &mine).await?;
-    let services = if selling.is_empty() { Services::default() } else { public::adjudicator_names(st).await? };
-    let names = names(st);
-    let now = st.now();
-
-    let mut paid_rows: Vec<&Value> = rows.iter().filter(|r| paid(r)).collect();
-    paid_rows.sort_by_key(|r| std::cmp::Reverse(paid_time(r).unwrap_or(0)));
-    let running: Vec<&Value> = rows.iter().filter(|r| record::stage(r) != Stage::Settled).collect();
-    let prices: Vec<u64> = paid_rows.iter().filter_map(|r| price_seen(st, &mine, r)).collect();
-    let earned: u64 = prices.iter().sum();
-
-    // Deals paid in each of the last months, this one last.
-    let (this_month, _) = month_back(now, 0);
-    let mut months = Vec::new();
-    for back in (0..MONTHS_SHOWN as u32).rev() {
-        let (start, name) = month_back(now, back);
-        let (end, _) = if back == 0 { (i64::MAX, String::new()) } else { month_back(now, back - 1) };
-        let n = paid_rows.iter().filter(|r| paid_time(r).is_some_and(|t| t >= start && t < end)).count();
-        months.push((name, n, back == 0));
-    }
-    let most = months.iter().map(|m| m.1).max().unwrap_or(0).max(1);
-    let months: Vec<Value> = months
-        .into_iter()
-        .map(|(name, n, current)| {
-            json!({
-                "name": name,
-                "w": format!("{}%", n * 100 / most),
-                "value": plural(n, "deal", "deals"),
-                "fill": if current { "#cf4127" } else { "#b3a88f" },
-            })
-        })
-        .collect();
-
-    let this_month_paid = paid_rows.iter().filter(|r| paid_time(r).is_some_and(|t| t >= this_month)).count();
-    let first_paid = paid_rows.iter().filter_map(|r| paid_time(r)).min();
-
-    let listed_rows: Vec<Value> = paid_rows.iter().take(PAID_LISTED).map(|r| (*r).clone()).collect();
-    let given = public::numbers(st, &listed_rows)?;
-    let paid_list = listed_rows
-        .iter()
-        .zip(given)
-        .map(|(row, n)| {
-            let sides = Sides::of(&names, row);
-            let (stamp, cls) = record::stamp(row);
-            let job = job(st, session.account.id, text(row, "id"))?;
-            let shown = record::deal_number(n);
-            Ok(json!({
-                "cls": cls,
-                "stamp": stamp,
-                "line": if job.is_empty() { format!("{} for {}", sides.payee.name, sides.payer.name) } else { format!("{job}, for {}", sides.payer.name) },
-                "note": record::more(&names, &services, &sides, row),
-                // A figure only when the buyer was the person's own agent.
-                "amount": price_seen(st, &mine, row).map(limits::dollars).unwrap_or_default(),
-                "id": shown,
-                "when": upper_day(paid_time(row)),
-                "n": shown,
-            }))
-        })
-        .collect::<Result<Vec<Value>, AppError>>()?;
-
-    let who = match selling.as_slice() {
-        [] => String::new(),
-        [one] => one.display.clone(),
-        many => {
-            let (last, rest) = many.split_last().unwrap();
-            format!("{} and {}", rest.iter().map(|a| a.display.as_str()).collect::<Vec<_>>().join(", "), last.display)
-        }
-    };
-    let all_href = "/my/deals?side=selling";
-    let pay = crate::pay_pages::card_vars(st, session.account.sandbox).await;
-    Ok((
-        "pages/earnings.html",
-        screens::by_route("/earnings").title.into(),
-        vars(json!({
-            "who": who,
-            "many": selling.len() > 1,
-            "any": !selling.is_empty(),
-            "this_month": { "n": this_month_paid, "name": month_name(this_month, "%B") },
-            "to_date": {
-                "n": paid_rows.len(),
-                "since": first_paid.map(|t| month_name(t, if t >= month_back(now, 11).0 { "%B" } else { "%B %Y" })).unwrap_or_default(),
-            },
-            "running": { "n": running.len() },
-            "earned": limits::dollars(earned),
-            "earned_n": prices.len(),
-            "months": months,
-            "any_paid": !paid_rows.is_empty(),
-            "paid": paid_list,
-            "paid_total": paid_rows.len(),
-            "all_href": all_href,
-            "pay": pay,
-        })),
-    ))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn months_count_back_across_a_year() {
-        let t = |y, m, d| Utc.with_ymd_and_hms(y, m, d, 9, 0, 0).unwrap().timestamp();
-        let first = |y, m| Utc.with_ymd_and_hms(y, m, 1, 0, 0, 0).unwrap().timestamp();
-        assert_eq!(month_back(t(2026, 12, 10), 0), (first(2026, 12), "DEC".to_string()));
-        assert_eq!(month_back(t(2026, 12, 10), 5), (first(2026, 7), "JUL".to_string()));
-        assert_eq!(month_back(t(2027, 2, 3), 3), (first(2026, 11), "NOV".to_string()));
-    }
 }
