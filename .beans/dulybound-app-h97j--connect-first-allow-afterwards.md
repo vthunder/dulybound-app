@@ -3,8 +3,9 @@
 title: Connect first, allow afterwards
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-21T18:07:30Z
-updated_at: 2026-12-21T18:07:30Z
+updated_at: 2026-12-21T18:25:22Z
 parent: dulybound-app-ea29
 ---
 
@@ -14,3 +15,7 @@ Today /oauth/authorize (oauth.rs, twice) and the connect link (connect.rs) send 
 - [ ] Remove the gates before connecting
 - [ ] MCP: agents / new_agent / use_agent answer with the link, and go on once it is allowed
 - [ ] Tests
+
+## Dan, 2026-12-21
+
+The natural place is onboarding: after signing in and choosing a handle. Today choosing a handle goes straight on (routes.rs choose_handle) and never asks, which is why the question first comes up when an app connects. My agents already has the card for someone who skipped.
