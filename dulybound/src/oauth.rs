@@ -203,12 +203,12 @@ fn asked(st: &AppState, session: Option<&Session>, q: &HashMap<String, String>) 
     let client = match get("client_id").map(|id| st.store.oauth_client(id)) {
         Some(Ok(Some(c))) => c,
         Some(Err(e)) => return Err(AppError::from(e).into_response()),
-        _ => return Err(error_page(st, session, "The app asking is not registered here.")),
+        _ => return Err(error_page(st, session, "Dulybound does not know the app that asked: its registration here is gone. In that app, clear its saved sign-in for Dulybound and connect again. In Claude Code: /mcp, dulybound, Clear authentication, then Authenticate.")),
     };
     let redirect_uri = match get("redirect_uri") {
         Some(uri) if registered(&client.redirect_uris, uri) => uri.to_string(),
         None if client.redirect_uris.len() == 1 => client.redirect_uris[0].clone(),
-        _ => return Err(error_page(st, session, "The app asked to be answered at an address it did not register.")),
+        _ => return Err(error_page(st, session, "The app asked to be answered at an address it did not register. Connect again from the app that asked.")),
     };
     let state = get("state").map(str::to_string);
     let fail = |error: &str, description: &str| Err(back_to(&redirect_uri, &[("error", error), ("error_description", description)], state.as_deref()));

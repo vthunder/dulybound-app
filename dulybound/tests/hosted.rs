@@ -236,6 +236,13 @@ async fn not_now_and_bad_requests_send_nothing() {
     let page = get(app, &format!("/oauth/authorize?{q}"), Some(&browser)).await;
     assert_eq!(page.status, StatusCode::BAD_REQUEST);
     assert!(page.location().is_empty());
+    assert!(page.body.contains("an address it did not register"), "{}", page.body);
+
+    // An app whose registration is gone (the site was reset, say) is told how to get a new one.
+    let q = query(&client).replace(&client, "dbc_gone");
+    let page = get(app, &format!("/oauth/authorize?{q}"), Some(&browser)).await;
+    assert_eq!(page.status, StatusCode::BAD_REQUEST);
+    assert!(page.body.contains("its registration here is gone") && page.body.contains("Clear authentication"), "{}", page.body);
 
     // No PKCE: answered at the redirect, with an error.
     let q = query(&client).replace("code_challenge_method=S256", "code_challenge_method=plain");
