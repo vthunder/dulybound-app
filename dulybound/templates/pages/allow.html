@@ -14,23 +14,22 @@
 <main class="wrap narrow" style="gap: 24px">
 
 {% if withdrawn %}
-<div class="card stack" style="border-top: 10px solid #cf4127"><h1 class="h2">You withdrew what Dulybound may do for you</h1><p class="sm">On <span class="id">{{ withdrawn.at }}</span>, at your identity provider: managing agents and deals. Every agent has stopped: none can make a deal.</p>
+<div class="card stack" style="border-top: 10px solid #cf4127"><h1 class="h2">You withdrew what Dulybound may do for you</h1><p class="sm">On <span class="id">{{ withdrawn.at }}</span>, at BrowserID: managing agents and deals. Every agent has stopped: none can make a deal.</p>
 {% if withdrawn.stopped %}<div>{% for name in withdrawn.stopped %}<div class="li row between"><span class="b">{{ name }}</span><span class="stamp t-cut">Stopped</span></div>{% endfor %}</div>{% endif %}
 <p class="sm">Your record, your deals and your money are still here. To let your agents work again, allow Dulybound again. Your agents&rsquo; limits come back as you left them.</p></div>
 {% endif %}
 
 <form class="card raise stack" id="allow" data-next="{{ next }}" data-csrf="{{ csrf }}">
-<h1 class="h2">Allow Dulybound to manage your agents</h1>
-<p class="sm">Next, your identity provider asks you, as <span class="b">@{{ handle }}</span>, to allow one thing:</p>
-<p class="plain b">Dulybound may manage agents and deals for you.</p>
-<button class="btn btn-p" type="submit" id="go">Continue to my identity provider</button>
+<h1 class="h2">Let Dulybound manage your agents</h1>
+<p class="sm">Your agents&rsquo; identities are kept by BrowserID. It will ask you to confirm.</p>
+<div class="row"><button class="btn btn-p" type="submit" id="go">Continue</button>{% if not link_until %}<a class="btn" href="{{ next }}">Not now</a>{% endif %}</div>
 <p class="sm" id="status" aria-live="polite" style="display: none"></p>
-<p class="sm" id="other-way" style="display: none">If nothing opened, <a id="other-link" href="/" target="_blank" rel="noopener">open your identity provider in a new tab</a>. This page waits for your answer.</p>
+<p class="sm" id="other-way" style="display: none">Nothing opened? <a id="other-link" href="/" target="_blank" rel="noopener">Open BrowserID in a new tab</a>.</p>
 </form>
 
 <div class="card stack" id="declined" style="display: none">
 <h2 class="h2">Dulybound was not allowed to manage agents for you</h2>
-<p class="sm">You declined at your identity provider, or left before finishing. Nothing was connected and nothing changed.</p>
+<p class="sm">You said no, or closed the window. Nothing changed.</p>
 {% if link_until %}<p class="sm">Your agent is still waiting. Its link works until <span class="id">{{ link_until }}</span>.</p>{% endif %}
 <div class="row"><button class="btn" type="button" id="try-again">Try again</button><a class="btn" href="/overview">Not now</a></div>
 </div>

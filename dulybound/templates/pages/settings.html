@@ -37,7 +37,7 @@
 <div class="li row between"><span class="sm">Email</span><span>{{ address }}</span></div>
 <div class="li row between" style="padding-bottom: 0"><span class="sm">Identity provider</span><span>{{ issuer }}</span></div>
 </div>
-<div class="row"><a class="btn" href="https://{{ issuer }}">Open my identity provider</a><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Sign out</button></form></div>
+<div class="row"><a class="btn" href="https://{{ issuer }}">Open {{ issuer }}</a><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Sign out</button></form></div>
 </section>
 
 <section class="housecard stack" id="allowed">
@@ -47,11 +47,11 @@
 {% if allowed.agents.state == "live" %}
 <div class="row between"><span class="b">Manage agents and deals for you</span><span class="id mut">SINCE {{ allowed.agents.since }}</span></div><p class="sm">Withdrawing this stops every agent at once.</p><div class="row"><form method="post" action="/settings/grants/withdraw"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Withdraw</button></form><a class="lnk" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a></div>
 {% elif allowed.agents.state == "here" %}
-<div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-off">Withdrawn</span></div><p class="sm">Withdrawn here on <span class="id">{{ allowed.agents.when }}</span>. Every agent has stopped. Dulybound no longer uses what you allowed, but it still stands at your identity provider until you withdraw it there.</p><div class="row"><a class="btn" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a><a class="lnk" href="/settings/allow?next=/settings">Allow again</a></div>
+<div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-off">Withdrawn</span></div><p class="sm">Withdrawn here on <span class="id">{{ allowed.agents.when }}</span>. Every agent has stopped. Dulybound no longer uses what you allowed, but it still stands at BrowserID until you withdraw it there.</p><div class="row"><a class="btn" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a><a class="lnk" href="/settings/allow?next=/settings">Allow again</a></div>
 {% elif allowed.agents.state == "registry" %}
-<div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-cut">Withdrawn</span></div><p class="sm">Withdrawn at your identity provider, seen on <span class="id">{{ allowed.agents.when }}</span>. Every agent has stopped: none can make a deal. Your agents&rsquo; limits come back as you left them if you allow Dulybound again.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/settings">Allow Dulybound again</a></div>
+<div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-cut">Withdrawn</span></div><p class="sm">Withdrawn at BrowserID, seen on <span class="id">{{ allowed.agents.when }}</span>. Every agent has stopped: none can make a deal. Your agents&rsquo; limits come back as you left them if you allow Dulybound again.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/settings">Allow Dulybound again</a></div>
 {% else %}
-<div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-off">Not allowed</span></div><p class="sm">{% if allowed.agents.state == "run_out" %}What you allowed has run out, and your agents have stopped.{% else %}Dulybound cannot manage agents for you yet.{% endif %} Your identity provider asks you once.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/settings">Continue to my identity provider</a></div>
+<div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-off">Not allowed</span></div><p class="sm">{% if allowed.agents.state == "run_out" %}What you allowed has run out, and your agents have stopped.{% else %}Dulybound cannot manage agents for you yet.{% endif %} BrowserID asks you once.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/settings">Continue</a></div>
 {% endif %}
 </div>
 </div>

@@ -370,7 +370,7 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
     agent_page(st, session, agent.id, open, Default::default(), StatusCode::OK).await
 }
 
-const REGISTRY_DOWN: &str = "Your identity provider could not be reached. Nothing changed. Try again in a moment.";
+const REGISTRY_DOWN: &str = "BrowserID could not be reached. Nothing changed. Try again in a moment.";
 
 /// Cut an agent off: its registration is retired at the person's registry,
 /// which stops it at every audience. Final: it cannot be resumed. Its name

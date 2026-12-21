@@ -17,7 +17,7 @@
 </div>
 {% if listing %}<p>{{ listing.summary }}</p>{% endif %}
 {% if a.cut_off %}
-<p class="sm">{% if a.cut_off_there %}Cut off at your identity provider{% else %}Cut off by you{% endif %} on <span class="id">{{ a.since }}</span>.</p>
+<p class="sm">{% if a.cut_off_there %}Cut off at BrowserID{% else %}Cut off by you{% endif %} on <span class="id">{{ a.since }}</span>.</p>
 {% elif a.paused %}
 <p class="sm">Paused by you on <span class="id">{{ a.since }}</span>.</p>
 {% endif %}

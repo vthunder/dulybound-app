@@ -122,13 +122,21 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     assert_eq!(away.status, StatusCode::SEE_OTHER);
     assert!(away.location().starts_with("/sign-in?next=%2Foauth%2Fauthorize%3F"), "{}", away.location());
 
-    // Signed in with a handle but Dulybound not allowed: the lead-in first.
+    // Signed in with a handle but Dulybound not allowed: the app connects all the same.
     let fresh = sign_in_with_handle(app, "sam@example.com", "sam").await;
     let lead = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&fresh)).await;
-    assert!(lead.location().starts_with("/settings/allow?next=%2Foauth%2Fauthorize"), "{}", lead.location());
+    assert_eq!(lead.status, StatusCode::OK, "{}", lead.location());
+    // Its agent is told where the person allows it, until they have.
+    let early = trade(app, &client, &allow(app, &fresh, &client).await).await["access_token"].as_str().unwrap().to_string();
+    let account = internal(app, MCP_SECRET, "account", json!({ "token": early })).await.json();
+    assert_eq!(account["allow"], format!("{ORIGIN}/settings/allow"), "{account}");
+    let refused = new_agent(app, &early, None).await;
+    assert_eq!((refused.status, refused.json()["error"].as_str()), (StatusCode::FORBIDDEN, Some("not_allowed")));
+    assert!(refused.json()["detail"].as_str().unwrap().ends_with(&format!("Give them this link, then try again: {ORIGIN}/settings/allow")));
     let wallet = wallet(app, &fresh).await;
     allow_dulybound(&w, &fresh, &wallet).await;
     let browser = fresh;
+    assert_eq!(internal(app, MCP_SECRET, "account", json!({ "token": early })).await.json()["allow"], Value::Null);
 
     // The page names the client; no agent is picked here.
     let page = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&browser)).await;
@@ -277,7 +285,7 @@ async fn a_new_person_gets_a_handle_from_their_address() {
     // Signed in, no handle yet: the connect page picks one, with no screen.
     let browser = sign_in(app, "sam+news@example.com").await;
     let reply = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&browser)).await;
-    assert!(reply.location().starts_with("/settings/allow?next="), "{} {}", reply.status, reply.location());
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.location());
     let account = app.state.store.find_or_create_account("sam+news@example.com").unwrap();
     assert_eq!(account.handle.as_deref(), Some("sam2"));
     assert!(!account.show_domain, "the address stays private");

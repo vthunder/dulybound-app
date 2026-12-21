@@ -284,7 +284,7 @@ pub async fn file_request(st: &AppState, grantor: &str, grants: Vec<Value>, mess
     });
     let unavailable = |detail: String| {
         tracing::warn!("the broker could not be asked: {detail}");
-        AppError::Unavailable("Your identity provider could not be reached just now. Try again in a moment.".into())
+        AppError::Unavailable("BrowserID could not be reached just now. Try again in a moment.".into())
     };
     let reply = st.http.post(&url).json(&body).send().await.map_err(|e| unavailable(format!("POST {url}: {e}")))?;
     let status = reply.status();

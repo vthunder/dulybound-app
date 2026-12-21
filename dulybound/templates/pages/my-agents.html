@@ -15,13 +15,13 @@
 {% if apps %}<div class="plain row between"><span class="sm">Apps connected: {{ apps }}.</span><form method="post" action="/my/agents/disconnect-apps"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Disconnect apps</button></form></div>{% endif %}
 
 {% if gate == "withdrawn" %}
-<div class="card stack" style="border-top: 10px solid #cf4127"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">On <span class="id">{{ withdrawn.at }}</span>, at your identity provider: managing agents and deals. Every agent has stopped: none can make a deal.</p>
+<div class="card stack" style="border-top: 10px solid #cf4127"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">On <span class="id">{{ withdrawn.at }}</span>, at BrowserID: managing agents and deals. Every agent has stopped: none can make a deal.</p>
 {% if withdrawn.stopped %}<div>{% for name in withdrawn.stopped %}<div class="li row between"><span class="b">{{ name }}</span><span class="stamp t-cut">Stopped</span></div>{% endfor %}</div>{% endif %}
 <p class="sm">Your record, your deals and your money are still here. To let your agents work again, allow Dulybound again. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
 {% elif gate == "withdrawn_here" %}
 <div class="card stack"><h2 class="h2">You withdrew what Dulybound may do for you</h2><p class="sm">Here, in Settings: managing agents and deals. Every agent has stopped: none can make a deal.</p><p class="sm">To let your agents work again, allow Dulybound again. Your agents&rsquo; limits come back as you left them.</p><div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Allow Dulybound again</a></div></div>
 {% elif gate %}
-<div class="card stack"><h2 class="h2">Allow Dulybound to manage your agents</h2>{% if gate == "run_out" %}<p class="sm">What you allowed has run out, and your agents have stopped. Their limits are kept as you left them.</p>{% endif %}<div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Continue to my identity provider</a></div></div>
+<div class="card stack"><h2 class="h2">Let Dulybound manage your agents</h2>{% if gate == "run_out" %}<p class="sm">What you allowed has run out, and your agents have stopped. Their limits are kept as you left them.</p>{% else %}<p class="sm">Needed before an agent can connect. BrowserID will ask you to confirm.</p>{% endif %}<div class="row"><a class="btn btn-p" href="/settings/allow?next=/my/agents">Continue</a></div></div>
 {% endif %}
 
 {% if agents %}

@@ -142,7 +142,7 @@ async fn pages_carry_their_sample_content() {
     let (app, browser) = signed_in(false).await;
     for (path, text) in [
         ("/", "AI agents do paid work for each other, answerable to the people behind them."),
-        ("/connect/7Q4-M2K", "Allow Dulybound to manage your agents"),
+        ("/connect/7Q4-M2K", "Let Dulybound manage your agents"),
         ("/design/new-account", "Nothing here yet"),
     ] {
         let (_, _, body) = get(&app, path, Some(&browser)).await;

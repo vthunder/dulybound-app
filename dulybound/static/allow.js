@@ -56,7 +56,7 @@
         if (s === 'allowed') { say('Allowed. Taking you on.'); location.assign(next); return; }
         if (s === 'declined') return notAllowed();
         if (s === 'expired' || s === 'none') return stop('The request ran out before it was answered. Nothing changed. Continue to try again.');
-        if (s === 'failed') return stop('Your identity provider answered, but what it sent could not be used. Nothing changed. Continue to try again.');
+        if (s === 'failed') return stop('BrowserID answered, but what it sent could not be used. Nothing changed. Continue to try again.');
         wait();
       }).catch(function () { if (busy) wait(); });
     }, 3000);
@@ -85,7 +85,7 @@
     if (id && typeof id.request === 'function') {
       try { asked = id.request('provision', { code: request.code, identity: request.identity }); } catch (err) { asked = null; }
     }
-    say('Waiting for your answer at your identity provider.');
+    say('Waiting for your answer in the BrowserID window.');
     if (!asked || typeof asked.then !== 'function') {
       // No wallet on this page: the request can still be answered in a tab.
       show(otherWay, true);
@@ -109,7 +109,7 @@
     busy = true;
     button.disabled = true;
     if (filed) return open(filed);
-    say('Asking your identity provider.');
+    say('Opening BrowserID.');
     file().then(function (request) {
       if (request.error) return stop(request.error);
       open(request);

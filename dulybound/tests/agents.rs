@@ -71,9 +71,9 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     let lead = get(app, &agent.link, Some(&browser)).await;
     assert_eq!(lead.status, StatusCode::OK);
     for text in [
-        "Allow Dulybound to manage your agents",
-        "Dulybound may manage agents and deals for you.",
-        "Continue to my identity provider",
+        "Let Dulybound manage your agents",
+        "identities are kept by BrowserID. It will ask you to confirm.",
+        ">Continue</button>",
         "/include.js",
     ] {
         assert!(lead.body.contains(text), "the lead-in lacks {text:?}");
@@ -194,7 +194,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     for text in ["<p class=\"b\">Scout <span class=\"stamp t-test\">Sandbox</span></p>", "$300.00 PER MONTH", "<p class=\"sm b\">Connected</p>", "By @ada.", "href=\"/agents/ada/scout.sandbox\""] {
         assert!(mine.body.contains(text), "My agents lacks {text:?}");
     }
-    assert!(!mine.body.contains("Allow Dulybound to manage your agents"));
+    assert!(!mine.body.contains("Let Dulybound manage your agents"));
 }
 
 // --------------------------------------------------------------------------
@@ -215,7 +215,7 @@ async fn declining_at_the_wallet_changes_nothing() {
     let lead = get(&w.app, "/settings/allow?next=/my/agents", Some(&browser)).await;
     assert!(lead.body.contains("Dulybound was not allowed to manage agents for you"));
     assert!(lead.body.contains("data-next=\"/my/agents\""));
-    assert!(agents_pages(&w.app, &browser).await.body.contains("Allow Dulybound to manage your agents"));
+    assert!(agents_pages(&w.app, &browser).await.body.contains("Let Dulybound manage your agents"));
     // The grants endpoints are the signed-in person's own.
     assert_eq!(post_json(&w.app, "/api/grants/request", None, None, json!({})).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(post_json(&w.app, "/api/grants/request", Some(&browser), None, json!({})).await.status, StatusCode::FORBIDDEN);
@@ -244,11 +244,11 @@ async fn a_grant_in_the_retired_v1_format_is_not_kept_and_one_held_is_asked_for_
         let exp = chrono::Utc::now().timestamp() + 86_400;
         w.app.state.store.put_grant(1, audience, &pair, None, exp).unwrap();
     }
-    assert!(agents_pages(&w.app, &ada).await.body.contains("Allow Dulybound to manage your agents"));
+    assert!(agents_pages(&w.app, &ada).await.body.contains("Let Dulybound manage your agents"));
     // Allowing again, now in v2, replaces them.
     allow_dulybound(&w, &ada, &wallet).await;
     assert!(w.app.state.store.grants(1).unwrap().iter().all(|g| g.current_format()));
-    assert!(!agents_pages(&w.app, &ada).await.body.contains("Allow Dulybound to manage your agents"));
+    assert!(!agents_pages(&w.app, &ada).await.body.contains("Let Dulybound manage your agents"));
 }
 
 #[tokio::test]
@@ -703,8 +703,8 @@ async fn an_agent_cut_off_at_the_identity_provider_is_seen_when_it_next_asks() {
     assert_eq!((refused.status, refused.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("cut_off")));
     assert_eq!(w.app.state.store.agent_by_identity(identity).unwrap().unwrap().state, "cut_off");
     let mine = agents_pages(&w.app, &browser).await;
-    assert!(mine.body.contains("Cut off at your identity provider on"), "{}", mine.body);
-    assert!(mine.body.contains("<p class=\"sm mut\">At your identity provider.</p>"));
+    assert!(mine.body.contains("Cut off at BrowserID on"), "{}", mine.body);
+    assert!(mine.body.contains("<p class=\"sm mut\">At BrowserID.</p>"));
 }
 
 // --------------------------------------------------------------------------
@@ -835,7 +835,7 @@ async fn settings_shows_what_was_allowed_and_withdraws_it() {
     let refused = agent.credentials(app, identity).await;
     assert_eq!((refused.status, refused.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("not_allowed")));
     let after = section(&get(app, "/settings", Some(&browser)).await.body);
-    assert!(after.contains("Withdrawn here on") && after.contains("it still stands at your identity provider until you withdraw it there"));
+    assert!(after.contains("Withdrawn here on") && after.contains("it still stands at BrowserID until you withdraw it there"));
     let mine = agents_pages(app, &browser).await;
     assert!(mine.body.contains("You withdrew what Dulybound may do for you") && mine.body.contains("Here, in Settings"));
 
@@ -863,16 +863,16 @@ async fn a_grant_withdrawn_at_the_identity_provider_is_seen_lazily() {
     let refused = agent.credentials(app, identity).await;
     assert_eq!((refused.status, refused.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("not_allowed")));
     let mine = agents_pages(app, &browser).await;
-    for text in ["You withdrew what Dulybound may do for you", "at your identity provider: managing agents and deals", "<span class=\"stamp t-cut\">Stopped</span>", "Allow Dulybound again"] {
+    for text in ["You withdrew what Dulybound may do for you", "at BrowserID: managing agents and deals", "<span class=\"stamp t-cut\">Stopped</span>", "Allow Dulybound again"] {
         assert!(mine.body.contains(text), "My agents lacks {text:?}");
     }
     let settings = get(app, "/settings", Some(&browser)).await;
-    assert!(settings.body.contains("Withdrawn at your identity provider, seen on"));
+    assert!(settings.body.contains("Withdrawn at BrowserID, seen on"));
 
     // A new link leads to the lead-in again, with what happened above it.
     let next = ask(app, "Runner", "hiring", hiring_wants()).await;
     let lead = get(app, &next.link, Some(&browser)).await;
-    assert!(lead.body.contains("You withdrew what Dulybound may do for you") && lead.body.contains("Allow Dulybound to manage your agents"));
+    assert!(lead.body.contains("You withdrew what Dulybound may do for you") && lead.body.contains("Let Dulybound manage your agents"));
 
     // The same is seen when the person allows a link: nothing is connected.
     w.fake.grant_withdrawn.store(false, Ordering::SeqCst);
@@ -905,7 +905,7 @@ async fn a_registry_that_does_not_answer_connects_nothing() {
     let next = ask(&w.app, "Runner", "hiring", hiring_wants()).await;
     let reply = allow_link(&w.app, &browser, &next, "Runner", HIRING_LIMITS).await;
     assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert!(reply.body.contains("Your identity provider could not be reached to connect the agent. Nothing was connected."));
+    assert!(reply.body.contains("BrowserID could not be reached to connect the agent. Nothing was connected."));
     assert!(reply.body.contains("value=\"Runner\""));
     assert_eq!(next.poll(&w.app).await.json()["status"], "pending");
     assert_eq!(w.app.state.store.agents(1).unwrap().len(), 1);
@@ -919,7 +919,7 @@ async fn a_registry_that_does_not_answer_connects_nothing() {
     // Cutting off needs the registry: said in place, and nothing changes.
     let cut = post_form(&w.app, &format!("/my/agents/{id}/cut-off"), Some(&browser), &format!("csrf={}&sure=1", browser.csrf)).await;
     assert_eq!(cut.status, StatusCode::BAD_GATEWAY);
-    assert!(cut.body.contains("Your identity provider could not be reached. Nothing changed."));
+    assert!(cut.body.contains("BrowserID could not be reached. Nothing changed."));
     assert_eq!(w.app.state.store.agent(id).unwrap().unwrap().state, "connected");
 
     // Back again: both go through.

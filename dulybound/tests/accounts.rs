@@ -296,9 +296,15 @@ async fn choosing_a_handle() {
     assert!(reply.body.contains(">@lovelace is taken.</span>"));
     assert_eq!(handle_of(&app, ADA), None);
 
-    // Free: saved, normalised, and on to where they were going.
+    // Free: saved, normalised, and on to the last step, which can be skipped:
+    // letting Dulybound manage agents, then where they were going.
     let reply = choose("%40Ada.L-1_x").await;
-    assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/payments"));
+    assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/settings/allow?next=%2Fpayments"));
+    let last = get(&app, "/settings/allow?next=%2Fpayments", Some(&browser)).await;
+    for text in ["Let Dulybound manage your agents", ">Continue</button>", "<a class=\"btn\" href=\"/payments\">Not now</a>"] {
+        assert!(last.body.contains(text), "the last step lacks {text:?}");
+    }
+    assert!(!last.body.contains("identity provider"));
     let account = app.state.store.find_or_create_account(ADA).unwrap();
     assert_eq!((account.handle.as_deref(), account.show_domain), (Some("ada.l-1_x"), true));
 
@@ -323,7 +329,7 @@ async fn a_handle_can_be_chosen_without_showing_the_domain() {
     let browser = sign_in(&app, ADA).await;
     let body = format!("csrf={}&handle=ada", browser.csrf);
     let reply = post_form(&app, "/welcome/handle", Some(&browser), &body).await;
-    assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/overview"));
+    assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/settings/allow?next=%2Foverview"));
     let account = app.state.store.find_or_create_account(ADA).unwrap();
     assert_eq!((account.handle.as_deref(), account.show_domain), (Some("ada"), false));
 }
@@ -392,7 +398,7 @@ async fn settings_show_how_you_appear_and_save_the_switch() {
     // Sign-in: the private address and the identity provider that confirmed it.
     assert!(page.body.contains("<span class=\"sm\">Email</span><span>ada@example.com</span>"));
     assert!(page.body.contains("<span class=\"sm\">Identity provider</span><span>example.com</span>"));
-    assert!(page.body.contains("href=\"https://example.com\">Open my identity provider</a>"));
+    assert!(page.body.contains("href=\"https://example.com\">Open example.com</a>"));
     assert!(page.body.contains("action=\"/logout\""));
     assert!(page.body.contains(&format!("name=\"csrf\" value=\"{}\"", browser.csrf)));
     // The sample person is gone from these two sections (the later ones are still sample content).

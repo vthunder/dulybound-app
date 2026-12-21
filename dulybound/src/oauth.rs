@@ -34,7 +34,6 @@ use tower_cookies::Cookies;
 
 use crate::error::AppError;
 use crate::hosted;
-use crate::manager::Standing;
 use crate::routes::{check_csrf, current_session, encode_query_value, nav_for, redirect, with_next, AppState, Shared};
 use crate::store::{OAuthCode, Session};
 
@@ -253,13 +252,6 @@ pub async fn authorize(State(st): State<Shared>, cookies: Cookies, Query(q): Que
             Err(e) => return e.into_response(),
         }
     }
-    let standing = match Standing::load(&st, session.account.id) {
-        Ok(s) => s,
-        Err(e) => return e.into_response(),
-    };
-    if !standing.manages() {
-        return redirect(&with_next("/settings/allow", &back));
-    }
     choose_page(&st, &session, &asked, "", StatusCode::OK)
 }
 
@@ -297,13 +289,6 @@ pub async fn answer(State(st): State<Shared>, cookies: Cookies, Form(form): Form
     }
     if form.get("answer").map(String::as_str) != Some("allow") {
         return back_to(&asked.redirect_uri, &[("error", "access_denied"), ("error_description", "The person did not allow it.")], asked.state.as_deref());
-    }
-    let standing = match Standing::load(&st, session.account.id) {
-        Ok(s) => s,
-        Err(e) => return e.into_response(),
-    };
-    if !standing.manages() {
-        return redirect(&with_next("/settings/allow", &here(&asked.params)));
     }
     let code = new_secret();
     let issued = OAuthCode {

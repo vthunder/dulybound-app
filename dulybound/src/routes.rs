@@ -594,7 +594,11 @@ pub async fn choose_handle(State(st): State<Shared>, cookies: Cookies, Form(form
     match st.store.choose_handle(session.account.id, &handle, show_domain) {
         Err(e) => AppError::from(e).into_response(),
         Ok(HandleOutcome::Taken) => again(&format!("@{handle} is taken."), StatusCode::CONFLICT),
-        Ok(HandleOutcome::Set | HandleOutcome::AlreadyChosen) => redirect(&next),
+        // The last step of signing up: allowing Dulybound, which can be skipped
+        // (the page goes straight on for someone who already has).
+        // (A connect link asks for it itself: it cannot finish without.)
+        Ok(HandleOutcome::Set | HandleOutcome::AlreadyChosen) if next.starts_with("/connect/") => redirect(&next),
+        Ok(HandleOutcome::Set | HandleOutcome::AlreadyChosen) => redirect(&with_next("/settings/allow", &next)),
     }
 }
 

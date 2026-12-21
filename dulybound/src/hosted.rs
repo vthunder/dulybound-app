@@ -335,7 +335,9 @@ pub async fn internal_account(State(st): State<Shared>, headers: HeaderMap, Json
             .iter()
             .map(|a| json!({ "id": a.id, "identity": a.identity, "display": a.display, "label": a.label, "paused": a.paused, "sandbox": a.test }))
             .collect();
-        Ok(Json(json!({ "account_id": account.id, "handle": account.handle, "agents": agents, "connection": connection })).into_response())
+        // Where the person lets Dulybound manage their agents, when they have not (yet, or any more).
+        let allow = (!Standing::load(&st, account.id)?.manages()).then(|| format!("{}/settings/allow", st.config.origin));
+        Ok(Json(json!({ "account_id": account.id, "handle": account.handle, "agents": agents, "connection": connection, "allow": allow })).into_response())
     })())
 }
 
@@ -367,7 +369,7 @@ pub async fn internal_new_agent(State(st): State<Shared>, headers: HeaderMap, Js
             };
             let standing = Standing::load(&st, account.id)?;
             let not_allowed = || {
-                let detail = format!("Dulybound may no longer manage agents for this person. They can allow it again at {}/settings/allow.", st.config.origin);
+                let detail = format!("Your person has not let Dulybound manage their agents (or no longer does). Give them this link, then try again: {}/settings/allow", st.config.origin);
                 refused(StatusCode::FORBIDDEN, "not_allowed", &detail)
             };
             if !standing.manages() {
@@ -381,7 +383,7 @@ pub async fn internal_new_agent(State(st): State<Shared>, headers: HeaderMap, Js
                 Err(NotMade::Unreachable) => Ok(refused(
                     StatusCode::BAD_GATEWAY,
                     "unreachable",
-                    "The person's identity provider could not be reached to make the agent. Nothing was made. Try again in a moment.",
+                    "BrowserID could not be reached to make the agent. Nothing was made. Try again in a moment.",
                 )),
                 Err(NotMade::Failed(e)) => Err(e),
             }

@@ -300,7 +300,7 @@ pub(crate) async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<V
         }
         Err(Refused::CutOff) => {
             if st.store.set_agent_state(agent.id, AGENT_CUT_OFF)? {
-                st.store.add_history(account.id, Some(agent.id), "Cut off", "At your identity provider.", "")?;
+                st.store.add_history(account.id, Some(agent.id), "Cut off", "At BrowserID.", "")?;
             }
             return Ok(Err(CUT_OFF));
         }
@@ -362,7 +362,7 @@ pub(crate) fn seen_withdrawn(st: &AppState, account_id: i64) -> Result<(), AppEr
             account_id,
             None,
             "Managing agents and deals withdrawn",
-            "Seen withdrawn at your identity provider.",
+            "Seen withdrawn at BrowserID.",
             "",
         )?;
     }
@@ -805,10 +805,10 @@ pub async fn allow(
             }
             return redirect(&here);
         }
-        Err(Refused::CutOff) => again!(StatusCode::CONFLICT, "Your identity provider retired an agent with that name and will not register it again. Choose another name."),
+        Err(Refused::CutOff) => again!(StatusCode::CONFLICT, "BrowserID retired an agent with that name and will not register it again. Choose another name."),
         Err(Refused::Other(detail)) => {
             tracing::warn!(%identity, "registering an agent failed: {detail}");
-            again!(StatusCode::BAD_GATEWAY, "Your identity provider could not be reached to connect the agent. Nothing was connected. Try again in a moment.")
+            again!(StatusCode::BAD_GATEWAY, "BrowserID could not be reached to connect the agent. Nothing was connected. Try again in a moment.")
         }
     };
     let new = NewAgent {
