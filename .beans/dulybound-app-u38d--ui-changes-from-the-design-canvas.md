@@ -1,11 +1,11 @@
 ---
 # dulybound-app-u38d
 title: UI changes from the design canvas
-status: todo
+status: in-progress
 type: epic
 priority: normal
 created_at: 2026-12-20T22:55:18Z
-updated_at: 2026-12-20T23:35:29Z
+updated_at: 2026-12-21T11:56:13Z
 ---
 
 Dan is marking up the design canvas ("Dulybound dashboard", artifact 88cca907-92ba-4c36-bdcb-f6072f4a695f); each change he asks for there is made on the canvas first and recorded in a child bean. When Dan says so, the children are built in the app overnight, so the app matches the canvas.
