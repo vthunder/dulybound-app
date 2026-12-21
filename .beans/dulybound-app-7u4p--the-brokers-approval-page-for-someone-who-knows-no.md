@@ -3,8 +3,9 @@
 title: The broker's approval page, for someone who knows nothing of identity
 status: draft
 type: feature
+priority: normal
 created_at: 2026-12-21T18:07:30Z
-updated_at: 2026-12-21T18:07:30Z
+updated_at: 2026-12-21T18:25:28Z
 parent: dulybound-app-ea29
 ---
 
@@ -15,3 +16,7 @@ Dan: needs a careful look, for a person who has never seen it and is not technic
 - [ ] See the real page on staging, with Dan's screenshots or a signed-in walk-through
 - [ ] Draw a simpler card; agree it
 - [ ] Build in browserid-ng; push stages, promote only when Dan asks
+
+## Seen on staging (Dan's screenshots, 2026-12-21)
+
+As read from the code, plus: the window is titled 'Sign In'; the corner shows dan@users.staging.dulybound.org; two raw addresses (record-staging, relay-staging), each repeating the chip 'May connect agents for you and set their limits. You can see and cut off each agent here.', which breaks mid-word; 'Calls itself “Dulybound”. Not checked by browserid.' Dan: consider every kind of BrowserID request, since the page serves all its users.
