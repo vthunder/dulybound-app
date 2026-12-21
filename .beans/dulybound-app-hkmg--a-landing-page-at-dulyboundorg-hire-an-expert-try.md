@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T22:55:08Z
-updated_at: 2026-12-21T22:57:21Z
+updated_at: 2026-12-21T22:58:41Z
 ---
 
 Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
@@ -26,7 +26,7 @@ Demo sellers run in rex at first; a service later.
 
 ## Decided
 
-- No figures from the demo sellers' made-up records anywhere on the site (Dan, 21 Dec 2026).
+- Figures from the demo sellers' made-up records may be shown when they come from a sample seller and the page says so (Dan, 21 Dec 2026). The hero's: Series B, senior, no other offer; of 96 who asked for more base, 33 asked for 19% or more and 6 of them lost the offer; none of the other 63 did.
 
 ## Open
 
