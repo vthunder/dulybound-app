@@ -43,9 +43,8 @@ BOARDS = [
     ("MyDeals", None, None, (E, r"GET__my_deals$", 200, 0)),
     ("MyDeal", None, None, (E, r"GET__my_deals_0001$", 200, 0)),
     ("MyAgents", "13 My agents", None, ("lowering_a_limit", r"GET__my_agents$", 200, "max")),
-    ("MyListing", None, None, (E, r"GET__my_listing$", 200, 0)),
-    ("Earnings", None, None, ("earnings_add_up_the_prices", r"GET__earnings$", 200, "max")),
-    ("Money", None, None, ("the_ledger_follows_the_record", r"GET__money$", 200, "max")),
+    ("MyAgent", "14 One agent, with its listing", None, ("an_agent_lists_itself", r"GET__my_agents_1$", 200, 0)),
+    ("Payments", "15 Payments", None, ("payments_list_what", r"GET__payments$", 200, 0)),
     ("Settings", "17 Settings and notifications", None, ("settings_shows_what_was_allowed", r"GET__settings$", 200, 1)),
     ("Connect", "A Connect an agent: the request", None, ("a_returning_person_goes_straight", r"GET__connect_", 200, "max")),
     ("OverLimit", None, None, ("over_the_limit_then_allowed_once", r"GET__requests_1$", 200, 0)),
@@ -83,19 +82,18 @@ BOARDS = [
 
     ("MyAgentsApps", "My agents: agents in apps (Claude, Claude Code)", "mine", ("an_mcp_client_connects", r"GET__my_agents$", 200, 0)),
     ("MyAgentsNotAllowed", "My agents: managing not yet allowed", "mine", (E, r"GET__my_agents$", 200, 0)),
-    ("MyAgentsEdit", "My agents: changing limits", "mine", ("lowering_a_limit", r"GET__my_agents_edit_1$", 200, 0)),
-    ("MyAgentsEditError", "My agents: limits refused", "mine", ("lowering_a_limit", r"POST__my_agents_1_limits$", 422, 0)),
-    ("MyAgentsCut", "My agents: cutting one off, the confirmation", "mine", ("cutting_off_retires", r"GET__my_agents_cut_1$", 200, 0)),
-    ("MyAgentsAfterCut", "My agents: one cut off", "mine", ("cutting_off_retires", r"GET__my_agents$", 200, 0)),
+    ("MyAgentsEdit", "One agent: changing limits", "mine", ("lowering_a_limit", r"GET__my_agents_1_edit_limits$", 200, 0)),
+    ("MyAgentsEditError", "One agent: limits refused", "mine", ("lowering_a_limit", r"POST__my_agents_1_limits$", 422, 0)),
+    ("MyAgentsCut", "One agent: cutting it off, the confirmation", "mine", ("cutting_off_retires", r"GET__my_agents_1_cut_1$", 200, 0)),
+    ("MyAgentsAfterCut", "One agent: cut off", "mine", ("cutting_off_retires", r"GET__my_agents_1$", 200, 0)),
     ("MyDealsEmpty", "My deals: none", "mine", ("pages_with_nothing_to_show", r"GET__my_deals$", 200, 0)),
     ("MyDealShared", "One deal: what your agent shared", "mine", ("a_person_sees_what_their_own", r"GET__my_deals_0001$", 200, 1)),
     ("MyDealOnCompletion", "One deal: paid when the work is done", "mine", ("deals_paid_at_completion", r"GET__my_deals_0004$", 200, 0)),
-    ("MyListingError", "My listing: the form refused", "mine", ("an_agent_lists_itself", r"POST__my_listing_1$", 422, 0)),
-    ("MyListingHidden", "My listing: hidden", "mine", ("an_agent_lists_itself", r"GET__my_listing$", 200, 2)),
-    ("MyListingNone", "My listing: no selling agent", "mine", ("only_an_agent_signed_in_as_itself", r"GET__my_listing$", 200, 0)),
-    ("EarningsEmpty", "Earnings: none", "mine", (E, r"GET__earnings$", 200, 0)),
-    ("MoneyEmpty", "Money: none", "mine", (E, r"GET__money$", 200, 0)),
-    ("MoneyMethodUnavailable", "Money: a payment method cannot be reached", "mine", ("payment_methods_are_on_money", r"GET__money$", 200, 2)),
+    ("MyAgentListingEdit", "One agent: changing its listing", "mine", ("an_agent_lists_itself", r"GET__my_agents_1_edit_listing$", 200, 0)),
+    ("MyAgentListingError", "One agent: the listing form refused", "mine", ("an_agent_lists_itself", r"POST__my_listing_1$", 422, 0)),
+    ("MyAgentListingHidden", "One agent: its listing hidden while paused", "mine", ("an_agent_lists_itself", r"GET__my_agents_1$", 200, 2)),
+    ("PaymentsEmpty", "Payments: none", "mine", (E, r"GET__payments$", 200, 0)),
+    ("PaymentsMethodUnavailable", "Payments: a payment method cannot be reached", "mine", ("payment_methods_are_on_money", r"GET__payments$", 200, 2)),
     ("OverviewNothing", "Overview: agents, and nothing yet", "mine", ("pages_with_nothing_to_show", r"GET__overview$", 200, 0)),
 
     ("HomeEmpty", "Home: an empty record", "public", ("an_empty_record", r"GET__$", 200, 0)),
@@ -121,13 +119,13 @@ MARK = " · design only, not a page of the app"
 
 ROUTES = [
     (r"/$", "Main"), (r"/how-it-works$", "HowItWorks"), (r"/directory", "Directory"), (r"/feed", "Feed"), (r"/adjudicators", "Adjudicators"),
-    (r"/overview", "Overview"), (r"/my/deals/\d+", "MyDeal"), (r"/my/deals", "MyDeals"), (r"/my/agents/edit", "MyAgentsEdit"),
-    (r"/my/agents/cut", "MyAgentsCut"), (r"/my/agents", "MyAgents"), (r"/my/listing", "MyListing"), (r"/earnings", "Earnings"), (r"/money", "Money"),
-    (r"/settings/paymaster", "Money"), (r"/settings/allow", "Allow"), (r"/settings", "Settings"), (r"/agents/", "Agent"), (r"/deals/", "Deal"),
+    (r"/overview", "Overview"), (r"/my/deals/\d+", "MyDeal"), (r"/my/deals", "MyDeals"), (r"/my/agents/\d+\?edit=limits", "MyAgentsEdit"),
+    (r"/my/agents/\d+\?edit=listing", "MyAgentListingEdit"), (r"/my/agents/\d+\?cut", "MyAgentsCut"), (r"/my/agents/\d+", "MyAgent"), (r"/my/agents", "MyAgents"),
+    (r"/payments", "Payments"), (r"/settings/allow", "Allow"), (r"/settings", "Settings"), (r"/agents/", "Agent"), (r"/deals/", "Deal"),
     (r"/rulings/", "Ruling"), (r"/requests/", "OverLimit"), (r"/connect/", "Connect"), (r"/welcome/handle", "WelcomeHandle"),
 ]
 ACTIVE = {"/directory": "directory", "/feed": "feed", "/adjudicators": "adjudicators", "/how-it-works": "how", "/settings": "settings", "/sign-in": "signin",
-          "/overview": "overview", "/my/deals": "deals", "/my/agents": "agents", "/my/listing": "listing", "/earnings": "earnings", "/money": "money"}
+          "/overview": "overview", "/my/deals": "deals", "/my/agents": "agents", "/payments": "payments"}
 
 
 def kept(folder):
