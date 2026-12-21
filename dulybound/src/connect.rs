@@ -313,7 +313,7 @@ pub(crate) async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<V
         "grants": grants,
         "sign_in": { "audience": st.config.origin, "grant": sign_in, "expires_at": sign_in_expires },
         "kind": agent.kind,
-        "limits": limit_strings(&agent.kind, &agent.limits),
+        "limits": limit_strings(limits::AGENT, &agent.limits),
         // Whether the owner lets this agent send Dulybound what the record
         // does not show about its deals (sharing.rs). Ask `share` to be sure.
         "share_deals": account.share_deals,

@@ -191,7 +191,7 @@ impl Seen {
             OVER_BUDGET => "over its budget",
             _ => "over its limit",
         };
-        let subject = format!("{name} wants to hire {} for {price}, {tail}", self.other.name);
+        let subject = format!("{name} wants to buy from {} for {price}, {tail}", self.other.name);
         let mut first = format!("{name} wants a deal with {}", self.other.name);
         if let Some(line) = self.record_line() {
             first.push_str(&format!(" ({line})"));

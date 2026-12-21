@@ -1,7 +1,7 @@
 {# From the design canvas screen Overview.dc.html, for an account with agents (one with none gets
    design/new-account.html). mine.rs: overview.
    requests: the person's open requests (requests.rs, open_cards). attention: deals among the latest
-   that are ruled, in dispute, or with a delivery waiting on a hiring agent of theirs. deals: the latest
+   that are ruled, in dispute, or with a delivery waiting on an agent of theirs that is the buyer. deals: the latest
    five (the record, through the indexer; the price from Dulybound's ledger when one of their agents
    committed it). agents: one line each (the indexer's counts, the agent's budget from the ledger, a
    selling agent's rating). promised, paid: what the ledger counts as not yet paid, and as paid this month.
@@ -68,7 +68,7 @@
 <div class="grid-w" style="gap: 16px">
 {% for a in agents %}
 <div class="plain stack-s">
-<div class="row between"><a class="b" href="{{ a.href }}">{{ a.name }}</a><span class="stamp {{ a.kind_cls }}">{{ a.kind }}</span></div>
+<div class="row between"><a class="b" href="{{ a.href }}">{{ a.name }}</a></div>
 <p class="sm">{{ a.line }}</p>
 </div>
 {% endfor %}

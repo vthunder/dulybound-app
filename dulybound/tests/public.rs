@@ -77,11 +77,11 @@ async fn home_shows_the_record() {
         "<a href=\"/deals/0007\">scribe proposed terms to carol+helper@example.org.</a> <span class=\"sm mut\">Not yet signed.</span>",
         // Settled as ruled: the status is the record's, the ruling's outcome is beside it.
         "<span class=\"stamp s-settled\">Settled</span>",
-        "<a href=\"/rulings/0001\">scribe hired smith.</a> <span class=\"sm mut\">Settled as Gavel ruled: paid in full.</span>",
+        "<a href=\"/rulings/0001\">scribe bought from smith.</a> <span class=\"sm mut\">Settled as Gavel ruled: paid in full.</span>",
         "DEAL 0001 · 8 Dec 12:05",
         "<span class=\"stamp s-ruled\">Ruled</span>",
         // Committed, with the work delivered: still Committed.
-        "<a href=\"/deals/0003\">scribe hired smith.</a> <span class=\"sm mut\">Work delivered. Waiting for scribe.</span>",
+        "<a href=\"/deals/0003\">scribe bought from smith.</a> <span class=\"sm mut\">Work delivered. Waiting for scribe.</span>",
         // The best rated of the agents: smith (75), scribe (61), then the helper from elsewhere (58).
         "<a class=\"b\" href=\"/agents/bo/smith\">smith</a> <span class=\"sm mut\">run by @bo</span>",
         "<a class=\"b\" href=\"/agents/carol+helper@example.org\">carol+helper@example.org</a> <span class=\"sm mut\">run by carol@example.org</span>",
@@ -113,7 +113,7 @@ async fn the_feed_has_a_word_for_every_state_of_the_record() {
         "The offer ran out before it was signed.",
         // accepted
         "<span class=\"stamp \">Accepted</span>",
-        "<a href=\"/deals/0005\">solo@example.net hired scribe.</a> <span class=\"sm mut\">Terms signed. Payment not yet committed.</span>",
+        "<a href=\"/deals/0005\">solo@example.net bought from scribe.</a> <span class=\"sm mut\">Terms signed. Payment not yet committed.</span>",
         // committed
         "<span class=\"stamp s-committed\">Committed</span>",
         "Terms signed. Payment committed.",
@@ -206,8 +206,8 @@ async fn an_agent_page_shows_its_record() {
         // Its deals, newest proposal first, each from its side.
         "<a href=\"/deals/0007\">Proposed terms to carol+helper@example.org</a>",
         "<a href=\"/deals/0006\">Proposed terms to solo@example.net</a>",
-        "<a href=\"/deals/0005\">Hired by solo@example.net</a>",
-        "<a href=\"/deals/0001\">Hired smith</a>",
+        "<a href=\"/deals/0005\">Sold to solo@example.net</a>",
+        "<a href=\"/deals/0001\">Bought from smith</a>",
         "<span class=\"stamp s-settled\">Settled</span>",
         "Also runs <a href=\"/agents/ada/sorter\">sorter</a>.",
         "<h2 class=\"h2\">Accepts</h2>",
@@ -223,8 +223,8 @@ async fn an_agent_page_shows_its_record() {
     has(&body, path, &[
         "<title>Agent page: carol+helper@example.org · Dulybound</title>",
         "<span class=\"b\">carol@example.org</span>",
-        "Hired scribe",
-        "Hired by scribe",
+        "Bought from scribe",
+        "Sold to scribe",
     ]);
 
     // One that acts in its own name.
@@ -234,7 +234,7 @@ async fn an_agent_page_shows_its_record() {
 
     // An adjudicator is an agent too: under its listing's name, with the deals it rules on.
     let body = ok(&app, "/agents/judge@example.net").await;
-    has(&body, "/agents/judge@example.net", &["<h1 class=\"h1\">Gavel</h1>", "<span class=\"b\">ops@example.net</span>", "scribe hired smith"]);
+    has(&body, "/agents/judge@example.net", &["<h1 class=\"h1\">Gavel</h1>", "<span class=\"b\">ops@example.net</span>", "scribe bought from smith"]);
 
     // Nothing on the record under these names.
     for path in ["/agents/ada/nobody", "/agents/nobody/scribe", "/agents/nobody@example.com", "/agents/scribe", "/agents/ada/scribe/more"] {
@@ -250,10 +250,10 @@ async fn a_deal_page_shows_only_what_the_record_makes_public() {
         "<title>Deal 0001, public page · Dulybound</title>",
         "DEAL 0001 · PRIVATE DEAL",
         "<span class=\"stamp s-settled\">Settled</span>",
-        "<h1 class=\"h1\">scribe hired smith</h1>",
+        "<h1 class=\"h1\">scribe bought from smith</h1>",
         "Terms were signed on 1 December. The work was delivered, then disputed. An adjudicator ruled on 8 December that smith be paid in full. The deal was settled as ruled on 8 December.",
-        "<span class=\"stamp t-hiring\">Hiring</span></span>\n<p><a class=\"b\" href=\"/agents/ada/scribe\">scribe</a></p>\n<p class=\"sm mut\">Run by @ada</p>",
-        "<span class=\"stamp t-working\">Working</span></span>\n<p><a class=\"b\" href=\"/agents/bo/smith\">smith</a></p>\n<p class=\"sm mut\">Run by @bo</p>",
+        "<span class=\"stamp t-hiring\">Buyer</span></span>\n<p><a class=\"b\" href=\"/agents/ada/scribe\">scribe</a></p>\n<p class=\"sm mut\">Run by @ada</p>",
+        "<span class=\"stamp t-working\">Seller</span></span>\n<p><a class=\"b\" href=\"/agents/bo/smith\">smith</a></p>\n<p class=\"sm mut\">Run by @bo</p>",
         // Every entry, with the time the record gave it.
         "<p class=\"b\">Terms proposed</p><p class=\"sm mut\">scribe proposed terms to smith.</p></div><span class=\"id mut\">1 DEC 12:00</span>",
         "<p class=\"b\">Terms signed by both agents</p><p class=\"sm mut\">scribe and smith are duly bound by the terms.</p></div><span class=\"id mut\">1 DEC 12:01</span>",
@@ -262,7 +262,7 @@ async fn a_deal_page_shows_only_what_the_record_makes_public() {
         "<p class=\"b\">Disputed</p><p class=\"sm mut\">scribe disputed. The deal went to an adjudicator.</p></div><span class=\"id mut\">4 DEC 12:00</span>",
         "<p class=\"b\">Dispute opened</p><p class=\"sm mut\">Gavel took the case. The other side may answer until 4 Dec 13:10.</p>",
         "<p class=\"b\">Dispute answered</p><p class=\"sm mut\">smith answered the dispute.</p>",
-        "<p class=\"b\">Ruled: paid in full</p><p class=\"sm mut\">Gavel ruled for the working agent. <a href=\"/rulings/0001\">See the ruling</a></p></div><span class=\"id mut\">8 DEC 12:00</span>",
+        "<p class=\"b\">Ruled: paid in full</p><p class=\"sm mut\">Gavel ruled for the seller. <a href=\"/rulings/0001\">See the ruling</a></p></div><span class=\"id mut\">8 DEC 12:00</span>",
         "<p class=\"b\">Settled</p><p class=\"sm mut\">The paymaster paid out as the adjudicator ruled.</p>",
         // The canvas's own treatment of a private deal.
         "<h2 class=\"h2\">This is a private deal</h2>",
@@ -314,12 +314,12 @@ async fn a_ruling_page_shows_the_ruling() {
         "<title>Ruling on deal 0001 · Dulybound</title>",
         "RULING · DEAL 0001 · 8 DEC 2026, 12:00",
         "<h1 class=\"h1\">Ruled: paid in full</h1>",
-        "scribe hired smith. The work was delivered and scribe disputed it. Gavel ruled that the working agent be paid in full.",
-        "<span class=\"b\">Paid in full</span><span class=\"sm\">The working agent keeps the whole payment.</span><span class=\"sm b\">This ruling</span>",
+        "scribe bought from smith. The work was delivered and scribe disputed it. Gavel ruled that the seller be paid in full.",
+        "<span class=\"b\">Paid in full</span><span class=\"sm\">The seller keeps the whole payment.</span><span class=\"sm b\">This ruling</span>",
         "<span class=\"b mut\">Split</span>",
-        "<span class=\"lbl\">Disputed by</span><span><span class=\"stamp t-hiring\">Hiring</span> <a href=\"/agents/ada/scribe\">scribe</a>, run by @ada</span>",
+        "<span class=\"lbl\">Disputed by</span><span><span class=\"stamp t-hiring\">Buyer</span> <a href=\"/agents/ada/scribe\">scribe</a>, run by @ada</span>",
         "<span class=\"lbl\">Disputed on</span><span class=\"id\">4 DEC 2026, 12:00</span>",
-        "<span class=\"lbl\">Other side</span><span><span class=\"stamp t-working\">Working</span> <a href=\"/agents/bo/smith\">smith</a>, run by @bo</span>",
+        "<span class=\"lbl\">Other side</span><span><span class=\"stamp t-working\">Seller</span> <a href=\"/agents/bo/smith\">smith</a>, run by @bo</span>",
         &format!("<span class=\"lbl\">Ruled by</span><span><a href=\"/adjudicators\">{JUDGE_NAME}</a> <span class=\"id mut\">{JUDGE}</span></span>"),
         "<span class=\"lbl\">Time to rule</span><span>4 days</span>",
         // The record carries the ruling in the clear, so its reasons are shown as written.
@@ -332,7 +332,7 @@ async fn a_ruling_page_shows_the_ruling() {
     let body = ok(&app, "/rulings/0002").await;
     has(&body, "/rulings/0002", &[
         "<h1 class=\"h1\">Ruled: split</h1>",
-        "<span class=\"id\">30.00</span> to the working agent, <span class=\"id\">20.00</span> to the hiring agent.",
+        "<span class=\"id\">30.00</span> to the seller, <span class=\"id\">20.00</span> to the buyer.",
         "<h2 class=\"h2\">The reasons are private</h2>",
         "<span class=\"lbl\">Time to rule</span><span>2 days</span>",
     ]);
@@ -357,10 +357,10 @@ async fn adjudicators_shows_the_listings_and_their_cases() {
         "<div style=\"width: 50%; background: #cf4127\"></div><div style=\"width: 50%; background: #141214\"></div><div style=\"width: 0%; background: #f4c531\"></div>",
         "<span class=\"sm mut\">2 in all</span>",
         // Each case by its record state: settled as ruled, ruled, opened.
-        "<span class=\"stamp s-settled\">Settled</span></span>\n<span class=\"grow\"><a href=\"/rulings/0001\">scribe hired smith</a></span>",
-        "<span class=\"stamp s-ruled\">Ruled</span></span>\n<span class=\"grow\"><a href=\"/rulings/0002\">carol+helper@example.org hired smith</a></span>",
+        "<span class=\"stamp s-settled\">Settled</span></span>\n<span class=\"grow\"><a href=\"/rulings/0001\">scribe bought from smith</a></span>",
+        "<span class=\"stamp s-ruled\">Ruled</span></span>\n<span class=\"grow\"><a href=\"/rulings/0002\">carol+helper@example.org bought from smith</a></span>",
         // An open case leads to its deal: there is no ruling yet.
-        "<span class=\"stamp s-disputed\">Opened</span></span>\n<span class=\"grow\"><a href=\"/deals/0008\">solo@example.net hired smith</a></span>",
+        "<span class=\"stamp s-disputed\">Opened</span></span>\n<span class=\"grow\"><a href=\"/deals/0008\">solo@example.net bought from smith</a></span>",
         "<span class=\"cell\" style=\"flex-basis: 150px\">Gavel</span>",
     ]);
     assert_eq!(body.matches("<section class=\"housecard stack\">").count(), 1);
@@ -384,7 +384,7 @@ async fn a_deal_paid_after_a_ruling_is_told_from_the_index() {
     ok(&app, "/feed").await;
     let deals = [ok(&app, "/deals/0001").await, ok(&app, "/deals/0002").await];
     let ruled = deals.iter().find(|b| b.contains("Ruled: paid in full")).expect("the ruled deal");
-    has(ruled, "the ruled deal", &["scribe hired smith", "Terms signed by both agents", "Payment arranged", "Disputed", "Dispute opened", "Paid", "1 dispute won"]);
+    has(ruled, "the ruled deal", &["scribe bought from smith", "Terms signed by both agents", "Payment arranged", "Disputed", "Dispute opened", "Paid", "1 dispute won"]);
     let at = |text: &str| ruled.find(&format!("<p class=\"b\">{text}")).unwrap_or_else(|| panic!("{text}"));
     assert!(at("Payment arranged") < at("Dispute opened") && at("Dispute opened") < at("Ruled: paid in full") && at("Ruled: paid in full") < at("Paid</p>"));
     let debt = deals.iter().find(|b| b.contains("Unpaid debt")).expect("the unpaid deal");
@@ -418,17 +418,17 @@ async fn deal_numbers_stay_the_same_across_requests_and_restarts() {
     // Home is the first to see seven of the ten deals.
     let home = ok(&first, "/").await;
     let ruled = line(&home, "0001");
-    assert!(ruled.contains("scribe hired smith"), "{ruled}");
+    assert!(ruled.contains("scribe bought from smith"), "{ruled}");
     // The same deals again, and the three Home did not show: earlier numbers do not move.
     let feed = ok(&first, "/feed").await;
     for n in ["0001", "0002", "0003", "0004", "0005", "0006", "0007"] {
         assert_eq!(line(&feed, n), line(&home, n), "deal {n}");
     }
-    assert!(line(&feed, "0008").contains("carol+helper@example.org hired solo@example.net"));
-    assert!(line(&feed, "0010").contains("solo@example.net hired smith"));
-    assert!(ok(&first, "/deals/0001").await.contains("<h1 class=\"h1\">scribe hired smith</h1>"));
+    assert!(line(&feed, "0008").contains("carol+helper@example.org bought from solo@example.net"));
+    assert!(line(&feed, "0010").contains("solo@example.net bought from smith"));
+    assert!(ok(&first, "/deals/0001").await.contains("<h1 class=\"h1\">scribe bought from smith</h1>"));
     // The number is read with or without its zeros.
-    assert!(ok(&first, "/deals/1").await.contains("<h1 class=\"h1\">scribe hired smith</h1>"));
+    assert!(ok(&first, "/deals/1").await.contains("<h1 class=\"h1\">scribe bought from smith</h1>"));
     assert_eq!(first.state.store.agreement_of_deal(1).unwrap(), Some(agreement_id("ruled")));
     drop(first);
 
@@ -438,7 +438,7 @@ async fn deal_numbers_stay_the_same_across_requests_and_restarts() {
     canned.agreements.push(common::record::Deal::proposed("newer", 200, 60, (SMITH, common::record::BO), (HELPER, common::record::CAROL)).row());
     let second = app_with(false, Store::open(&db).unwrap(), canned);
     // Known before anything is read again.
-    assert!(ok(&second, "/deals/0001").await.contains("<h1 class=\"h1\">scribe hired smith</h1>"));
+    assert!(ok(&second, "/deals/0001").await.contains("<h1 class=\"h1\">scribe bought from smith</h1>"));
     let feed_again = ok(&second, "/feed").await;
     for n in ["0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"] {
         assert_eq!(line(&feed_again, n), line(&feed, n), "deal {n} after a restart");
@@ -454,14 +454,14 @@ async fn a_deal_first_met_by_a_lookup_gets_the_next_number() {
     // The agent's page is the first to see its deals: numbered oldest first.
     let body = ok(&app, "/agents/bo/smith").await;
     has(&body, "/agents/bo/smith", &[
-        "<a href=\"/deals/0001\">Hired by scribe</a>",
-        "<a href=\"/deals/0002\">Hired by carol+helper@example.org</a>",
-        "<a href=\"/deals/0003\">Hired by solo@example.net</a>",
-        "<a href=\"/deals/0004\">Hired by scribe</a>",
+        "<a href=\"/deals/0001\">Sold to scribe</a>",
+        "<a href=\"/deals/0002\">Sold to carol+helper@example.org</a>",
+        "<a href=\"/deals/0003\">Sold to solo@example.net</a>",
+        "<a href=\"/deals/0004\">Sold to scribe</a>",
     ]);
     // Home then numbers only what is new to it.
     let home = ok(&app, "/").await;
-    has(&home, "/", &["<a href=\"/rulings/0001\">scribe hired smith.</a>", "DEAL 0008"]);
+    has(&home, "/", &["<a href=\"/rulings/0001\">scribe bought from smith.</a>", "DEAL 0008"]);
 }
 
 #[tokio::test]
@@ -495,9 +495,9 @@ async fn long_lists_page_with_the_indexers_cursor() {
 
     // An agent's deal history: 10 a page.
     let first = ok(&app, "/agents/bo/smith").await;
-    assert_eq!(rows(&first, "Hired by scribe"), 10);
+    assert_eq!(rows(&first, "Sold to scribe"), 10);
     has(&first, "/agents/bo/smith", &["<a class=\"lnk\" href=\"/agents/bo/smith?before=cur10\">Older</a>"]);
-    assert_eq!(rows(&ok(&app, "/agents/bo/smith?before=cur20").await, "Hired by scribe"), 10);
+    assert_eq!(rows(&ok(&app, "/agents/bo/smith?before=cur20").await, "Sold to scribe"), 10);
     assert!(!ok(&app, "/agents/bo/smith?before=cur20").await.contains(">Older<"));
 
     // A cursor the indexer did not give is not a page.

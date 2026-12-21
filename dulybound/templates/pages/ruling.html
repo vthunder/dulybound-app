@@ -18,7 +18,7 @@
 <p>{{ story }}</p>
 <div class="grid" style="gap: 16px">
 {% for b in boxes %}
-{% if b.this %}<div class="plain stack-s" style="background: #0f5a66; color: #fffdf6"><span class="b">{{ b.title }}</span><span class="sm">{{ b.about }}</span>{% if split and b.title == "Split" %}<span class="sm"><span class="id">{{ split.working }}</span> to the working agent, <span class="id">{{ split.hiring }}</span> to the hiring agent.</span>{% endif %}<span class="sm b">This ruling</span></div>
+{% if b.this %}<div class="plain stack-s" style="background: #0f5a66; color: #fffdf6"><span class="b">{{ b.title }}</span><span class="sm">{{ b.about }}</span>{% if split and b.title == "Split" %}<span class="sm"><span class="id">{{ split.working }}</span> to the seller, <span class="id">{{ split.hiring }}</span> to the buyer.</span>{% endif %}<span class="sm b">This ruling</span></div>
 {% else %}<div class="plain stack-s"><span class="b mut">{{ b.title }}</span><span class="sm mut">{{ b.about }}</span></div>
 {% endif %}
 {% endfor %}

@@ -222,7 +222,7 @@ async fn payment_methods_are_on_money_and_the_paymaster_is_named_under_its_metho
         let page = s.page(path).await;
         assert!(!page.contains("holds your money") && !page.contains("<h2 class=\"h2\">Paymaster</h2>") && !page.contains("Paid through"), "{path}");
     }
-    has(&s.page("/my/agents").await, &["<span class=\"sm\">Pays with</span><span class=\"sm\">Test money</span>", "Fees count."]);
+    has(&s.page("/my/agents").await, &["<span class=\"sm\">Payment method</span><span class=\"sm\">Test money</span>", "Fees count."]);
     // Its old page leads to Money.
     for who in [Some(&s.browser), None] {
         let gone = get(app, "/settings/paymaster", who).await;
@@ -381,6 +381,32 @@ async fn a_selling_agent_refuses_buyers_with_an_unpaid_debt_unless_told_otherwis
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let answer = check(sdk.assertion_for(ORIGIN).await.unwrap()).await;
     assert_eq!(answer["ok"], true, "{answer}");
+
+    // An agent has no kind: this one may buy too. It has no budget, so its
+    // person is asked. And it may sell a job of any size once the largest
+    // job is cleared.
+    let mut buying = deal("100.00");
+    buying["role"] = json!("payer");
+    let body = json!({ "presentation": sdk.assertion_for(ORIGIN).await.unwrap(), "deal": buying });
+    let answer = post_json(&w.app, "/api/agents/check", None, None, body).await.json();
+    assert_eq!(answer["error"], "over_limit", "{answer}");
+    let mut big = deal("900.00");
+    big["role"] = json!("payee");
+    let sell = |p: String, d: Value| {
+        let app = &w.app;
+        async move { post_json(app, "/api/agents/check", None, None, json!({ "presentation": p, "deal": d })).await.json() }
+    };
+    let answer = sell(sdk.assertion_for(ORIGIN).await.unwrap(), big.clone()).await;
+    assert_eq!((answer["error"].clone(), answer["fix"].clone()), (json!("over_limit"), json!("owner")), "{answer}");
+    let page = get(&w.app, "/my/agents", Some(&browser)).await.body;
+    has(&page, &["<span class=\"sm\">Largest job</span><span class=\"id\">$500.00</span>", "<span class=\"sm\">Budget</span><span class=\"id\">$0.00 PER MONTH</span>"]);
+    assert!(!page.contains("t-working") && !page.contains("t-hiring"), "an agent carries no kind tag");
+    let form = format!("csrf={}&max_job=&min_rating=0&refuse_open_debt=0&confirmed=1", browser.csrf);
+    let reply = post_form(&w.app, &format!("/my/agents/{id}/limits"), Some(&browser), &form).await;
+    assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
+    let answer = sell(sdk.assertion_for(ORIGIN).await.unwrap(), big).await;
+    assert_eq!(answer["ok"], true, "{answer}");
+    has(&get(&w.app, "/my/agents", Some(&browser)).await.body, &["<span class=\"id\">NO LIMIT</span>", "Largest job: no limit, was $500.00"]);
 }
 
 // --------------------------------------------------------------------------
@@ -856,7 +882,7 @@ async fn a_new_request_is_mailed_and_an_answer_is_not() {
     let mail = &sent[0];
     // To the person's private sign-in address, never the handle's.
     assert_eq!(mail.to, ADA);
-    assert!(mail.subject.starts_with("Scout wants to hire ") && mail.subject.ends_with(" for $250.00, over its limit"), "{}", mail.subject);
+    assert!(mail.subject.starts_with("Scout wants to buy from ") && mail.subject.ends_with(" for $250.00, over its limit"), "{}", mail.subject);
     let link = format!("{ORIGIN}/requests/{id}");
     for want in [
         "Scout wants a deal with",

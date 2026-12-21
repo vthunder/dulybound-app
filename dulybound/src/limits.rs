@@ -124,9 +124,23 @@ pub fn fields(kind: &str) -> &'static [Field] {
     ];
     match kind {
         SELLING => &SELLING_FIELDS,
-        _ => &HIRING_FIELDS,
+        HIRING => &HIRING_FIELDS,
+        _ => &AGENT_FIELDS,
     }
 }
+
+/// An agent's own limits: any agent may buy and sell, so it has both sets.
+/// None is required. No budget or largest single deal means it asks its
+/// person before every deal it pays for; no largest job means any job.
+pub const AGENT: &str = "agent";
+const AGENT_FIELDS: [Field; 9] = [
+    Field { key: "budget", unit: Unit::Money, required: false, default: 0 },
+    Field { key: "single_deal", unit: Unit::Money, required: false, default: 0 },
+    Field { key: "max_job", unit: Unit::Money, required: false, default: 0 },
+    Field { key: "min_rating", unit: Unit::Rating, required: false, default: 0 },
+    Field { key: "refuse_open_debt", unit: Unit::Flag, required: false, default: 1 },
+    TERMS[0], TERMS[1], TERMS[2], TERMS[3],
+];
 
 fn label(key: &str) -> &'static str {
     match key {
@@ -158,7 +172,7 @@ fn parse_flag(typed: &str) -> Option<u64> {
 fn parse_field(field: &Field, raw: &str) -> Result<u64, String> {
     let whole = |max: u64, min: u64| raw.trim().parse::<u64>().ok().filter(|n| (min..=max).contains(n));
     let (value, bad) = match field.unit {
-        Unit::Money => (parse_money(raw).filter(|c| *c > 0), format!("The {} is an amount in dollars, like $200.00.", label(field.key))),
+        Unit::Money => (parse_money(raw).filter(|c| *c > 0 || !field.required), format!("The {} is an amount in dollars, like $200.00.", label(field.key))),
         Unit::Rating => (parse_rating(raw), "A rating is a number from 0 to 100.".to_string()),
         Unit::Hours => (whole(MAX_HOURS, 1), format!("The {} is a number of hours, from 1 to {MAX_HOURS}.", label(field.key))),
         Unit::Count => (whole(MAX_REVISIONS, 0), format!("The rounds of changes are a number from 0 to {MAX_REVISIONS}.")),
@@ -258,14 +272,19 @@ pub fn shown_all(kind: &str, limits: &Value) -> Value {
 /// or higher." (the history's line for a connection).
 pub fn describe(kind: &str, limits: &Value) -> String {
     let rating = get(limits, "min_rating");
-    match kind {
-        SELLING => format!("Jobs up to {}, from buyers rated {rating} or higher.", dollars(get(limits, "max_job"))),
-        _ if get(limits, "single_deal") == 0 => "Asks you before every deal.".to_string(),
-        _ => format!(
+    let buying = if get(limits, "single_deal") == 0 {
+        "Asks you before every deal.".to_string()
+    } else {
+        format!(
             "Budget {} per month, largest single deal {}, agents rated {rating} or higher.",
             dollars(get(limits, "budget")),
             dollars(get(limits, "single_deal")),
-        ),
+        )
+    };
+    match (kind, get(limits, "max_job")) {
+        (SELLING, job) => format!("Jobs up to {}, from buyers rated {rating} or higher.", dollars(job)),
+        (AGENT, job) if job > 0 => format!("{buying} Sells jobs up to {}.", dollars(job)),
+        _ => buying,
     }
 }
 
@@ -295,6 +314,9 @@ pub fn changes(kind: &str, old: &Value, new: &Value) -> Vec<Change> {
             let name = label(field.key);
             let hours = |n: u64| if n == 1 { "1 hour".to_string() } else { format!("{n} hours") };
             let (raises, line, phrase) = match field.unit {
+                // No largest job means any job.
+                Unit::Money if field.key == "max_job" && to == 0 => (true, format!("Largest job: no limit, was {}", dollars(from)), "let {it} take jobs of any size".to_string()),
+                Unit::Money if field.key == "max_job" && from == 0 => (false, format!("Largest job set to {}", dollars(to)), format!("set {{its}} largest job to {}", dollars(to))),
                 Unit::Money => {
                     let (verb, done) = if to > from { ("raise", "raised") } else { ("lower", "lowered") };
                     let mut line = format!("{name} {done} from {} to {}", dollars(from), dollars(to));

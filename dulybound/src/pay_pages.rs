@@ -52,7 +52,7 @@ pub async fn paymaster_page() -> Response {
 /// "Budget used this month" for a hiring agent that is still connected:
 /// what it signed for this month.
 pub(crate) fn budget_vars(st: &AppState, agent: &Agent) -> Result<Value, AppError> {
-    if agent.kind != limits::HIRING || agent.state != AGENT_CONNECTED {
+    if agent.state != AGENT_CONNECTED {
         return Ok(Value::Null);
     }
     let budget = limits::get(&agent.limits, "budget");

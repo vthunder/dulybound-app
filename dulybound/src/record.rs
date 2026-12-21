@@ -192,9 +192,9 @@ impl<'a> Names<'a> {
 pub struct Sides {
     pub proposer: Who,
     pub acceptor: Who,
-    /// The hiring agent.
+    /// The buyer.
     pub payer: Who,
-    /// The working agent.
+    /// The seller.
     pub payee: Who,
 }
 
@@ -458,7 +458,7 @@ pub fn v2_words(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
     })
 }
 
-/// The working agent has written a `delivery` entry.
+/// The seller has written a `delivery` entry.
 pub fn delivered(row: &Value) -> bool {
     let payee = text(row, "payee");
     evidence(row).any(|e| text(e, "kind") == "delivery" && text(e, "by") == payee)
@@ -586,11 +586,11 @@ pub fn latest_time(row: &Value) -> Option<i64> {
 // A deal in one line
 // --------------------------------------------------------------------------
 
-/// "Scout hired Examiner" once both have signed; "Tabulator proposed terms
+/// "Scout bought from Examiner" once both have signed; "Tabulator proposed terms
 /// to Examiner" before.
 pub fn line(sides: &Sides, row: &Value) -> String {
     if signed(row) {
-        format!("{} hired {}", sides.payer.name, sides.payee.name)
+        format!("{} bought from {}", sides.payer.name, sides.payee.name)
     } else {
         format!("{} proposed terms to {}", sides.proposer.name, sides.acceptor.name)
     }
@@ -603,8 +603,8 @@ pub fn disputer<'s>(sides: &'s Sides, row: &Value) -> Option<&'s Who> {
 
 fn ruled_for(outcome: &str) -> &'static str {
     match outcome {
-        "payee" => "ruled for the working agent.",
-        "payer" => "ruled for the hiring agent.",
+        "payee" => "ruled for the seller.",
+        "payer" => "ruled for the buyer.",
         "split" => "split the payment between the two sides.",
         _ => "ruled.",
     }
@@ -975,7 +975,7 @@ mod tests {
         with_delivery["evidence"] = json!([{ "id": "ev_1", "block": 13, "time": 1, "kind": "delivery", "by": "worker@example.com", "commitment": "sha256:x" }]);
         assert_eq!(stamp(&with_delivery), ("Committed".to_string(), "s-committed"));
         assert!(delivered(&with_delivery));
-        // A delivery entry by the hiring side is not the work.
+        // A delivery entry by the buyer is not the work.
         with_delivery["evidence"][0]["by"] = json!("ada+scribe@users.dulybound.test");
         assert!(!delivered(&with_delivery));
 
@@ -1015,16 +1015,16 @@ mod tests {
 
         let mut disputed = row("opened");
         disputed["evidence"] = json!([{ "id": "ev_1", "block": 13, "time": 1, "kind": "dispute", "by": "ada+scribe@users.dulybound.test", "commitment": null }]);
-        assert_eq!(line(&sides, &disputed), "scribe hired worker@example.com");
+        assert_eq!(line(&sides, &disputed), "scribe bought from worker@example.com");
         assert_eq!(more(&n, &services, &sides, &disputed), "Disputed by scribe. Gavel will rule.");
         assert_eq!(row_href(&disputed, 7), "/deals/0007");
 
         let mut ruled = row("ruled");
         ruled["ruling"] = json!({ "outcome": "payer" });
-        assert_eq!(more(&n, &services, &sides, &ruled), "Gavel ruled for the hiring agent.");
+        assert_eq!(more(&n, &services, &sides, &ruled), "Gavel ruled for the buyer.");
         assert_eq!(row_href(&ruled, 12345), "/rulings/12345");
         // An adjudicator with no listing is shown by its address.
-        assert_eq!(more(&n, &Services::default(), &sides, &ruled), "judge@example.net ruled for the hiring agent.");
+        assert_eq!(more(&n, &Services::default(), &sides, &ruled), "judge@example.net ruled for the buyer.");
 
         // Settled: how it was settled is the sentence, and a deal settled as ruled still leads to its ruling.
         ruled["state"] = json!("settled");

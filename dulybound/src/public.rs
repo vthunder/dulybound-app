@@ -367,9 +367,9 @@ fn history_line(identity: &str, sides: &Sides, row: &Value) -> String {
         }
     };
     if identity == sides.payee.identity {
-        if signed { format!("Hired by {}", sides.payer.name) } else { unsigned(&sides.payee) }
+        if signed { format!("Sold to {}", sides.payer.name) } else { unsigned(&sides.payee) }
     } else if identity == sides.payer.identity {
-        if signed { format!("Hired {}", sides.payee.name) } else { unsigned(&sides.payer) }
+        if signed { format!("Bought from {}", sides.payee.name) } else { unsigned(&sides.payer) }
     } else {
         // Its adjudicator, its paymaster, or the account behind a party.
         record::line(sides, row)
@@ -573,7 +573,7 @@ async fn ruling_vars(st: &AppState, cookies: &Cookies, n: &str) -> Built {
     let dispute = record::first_evidence(&row, "dispute");
     let disputer = record::disputer(&sides, &row);
     let side = |who: &record::Who| {
-        let (label, cls) = if who.identity == sides.payer.identity { ("Hiring", "t-hiring") } else { ("Working", "t-working") };
+        let (label, cls) = if who.identity == sides.payer.identity { ("Buyer", "t-hiring") } else { ("Seller", "t-working") };
         json!({ "side": label, "cls": cls, "who": who.json() })
     };
     let other = disputer.map(|d| if d.identity == sides.payer.identity { &sides.payee } else { &sides.payer });
@@ -589,16 +589,16 @@ async fn ruling_vars(st: &AppState, cookies: &Cookies, n: &str) -> Built {
         (_, None) => "The deal was disputed.".to_string(),
     });
     story.push(match outcome {
-        "payee" => format!("{adjudicator} ruled that the working agent be paid in full."),
-        "payer" => format!("{adjudicator} ruled that the hiring agent be refunded."),
+        "payee" => format!("{adjudicator} ruled that the seller be paid in full."),
+        "payer" => format!("{adjudicator} ruled that the buyer be refunded."),
         "split" => format!("{adjudicator} ruled that the payment be split."),
         _ => format!("{adjudicator} ruled."),
     });
 
     let boxes: Vec<Value> = [
-        ("payee", "Paid in full", "The working agent keeps the whole payment."),
+        ("payee", "Paid in full", "The seller keeps the whole payment."),
         ("split", "Split", "The payment is divided between the two sides."),
-        ("payer", "Refunded", "The whole payment goes back to the hiring agent."),
+        ("payer", "Refunded", "The whole payment goes back to the buyer."),
     ]
     .iter()
     .map(|(key, title, about)| json!({ "title": title, "about": about, "this": *key == outcome }))

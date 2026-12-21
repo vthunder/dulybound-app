@@ -45,7 +45,7 @@ async fn a_person_sees_what_their_own_agent_shared() {
     let (_, bo_handed) = connect(&w, &bo, "Glossa").await;
     let glossa = bo_handed["identity"].as_str().unwrap().to_string();
 
-    // On the record: Scout hired Glossa, disputed, and Glossa was ruled for.
+    // On the record: Scout bought from Glossa, disputed, and Glossa was ruled for.
     let id = agreement_id("shared");
     let mut canned = Canned::tests_record();
     canned.agreements.push(PublicDeal::approved("shared", 900, 3 * DAY, (&scout, ADA_ID), (&glossa, BO_ID)).disputed(&scout, DAY).ruled("payee", DAY / 4).row());

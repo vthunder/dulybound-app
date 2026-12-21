@@ -53,16 +53,15 @@ struct Open<'a> {
 
 fn agent_card(st: &AppState, session: &Session, agent: &Agent, history: &[HistoryRow], open: &Open<'_>) -> Result<Value, AppError> {
     let handle = session.account.handle.as_deref().unwrap_or_default();
-    let selling = agent.kind == limits::SELLING;
     let cut_off = agent.state == AGENT_CUT_OFF;
     let mine: Vec<&HistoryRow> = history.iter().filter(|h| h.agent_id == Some(agent.id)).collect();
     // When it was paused or cut off: the newest such line of its history.
     let since = |what: &str| mine.iter().find(|h| h.what == what).map(|h| when(h.at)).unwrap_or_else(|| when(agent.updated_at));
-    let shown = limits::shown_all(&agent.kind, &agent.limits);
+    let shown = limits::shown_all(limits::AGENT, &agent.limits);
     let opened = if open.agent_id == Some(agent.id) { open.what } else { "" };
     let mut values = shown.clone();
     if let (true, Some(typed)) = (!opened.is_empty(), open.typed) {
-        for field in limits::fields(&agent.kind) {
+        for field in limits::fields(limits::AGENT) {
             if let Some(v) = typed.get(field.key) {
                 values[field.key] = json!(v);
             }
@@ -73,7 +72,6 @@ fn agent_card(st: &AppState, session: &Session, agent: &Agent, history: &[Histor
         "budget": crate::pay_pages::budget_vars(st, agent)?,
         "display": agent.display,
         "label": agent.label,
-        "selling": selling,
         "paused": agent.paused && !cut_off,
         "cut_off": cut_off,
         "cut_off_there": cut_off && mine.iter().any(|h| h.what == "Cut off" && h.by.is_empty()),
@@ -264,14 +262,14 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
     if agent.state != AGENT_CONNECTED {
         return redirect(MY_AGENTS);
     }
-    let new = match limits::from_form(&agent.kind, form) {
+    let new = match limits::from_form(limits::AGENT, form) {
         Ok(new) => new,
         Err(reason) => {
             let open = Open { agent_id: Some(agent.id), what: "edit", typed: Some(form), error: &reason, ..Open::default() };
             return page(st, session, open, StatusCode::UNPROCESSABLE_ENTITY).await;
         }
     };
-    let changes = limits::changes(&agent.kind, &agent.limits, &new);
+    let changes = limits::changes(limits::AGENT, &agent.limits, &new);
     let confirmed = form.get("confirmed").map(String::as_str) == Some("1");
     let (raises, lowers): (Vec<&limits::Change>, Vec<&limits::Change>) = changes.iter().partition(|c| c.raises);
     if confirmed && !raises.is_empty() {

@@ -269,7 +269,7 @@ impl Canned {
         let helper = (HELPER, CAROL);
         let solo = (SOLO, SOLO);
         let agreements = vec![
-            // Disputed, ruled for the working agent four days later, paid as ruled.
+            // Disputed, ruled for the seller four days later, paid as ruled.
             Deal::proposed("ruled", 10, 9 * DAY, scribe, smith)
                 .accepted(9 * DAY - 60)
                 .committed(9 * DAY - 120)

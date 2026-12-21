@@ -626,7 +626,7 @@ const SCHEMA: &str = r#"
     -- Dulybound's own ledger of what each agent has committed: one row per
     -- deal the paymaster took money for. An agent's budget is counted from
     -- it, by calendar month (UTC) of `at`. Amounts are cents; `total` is
-    -- everything the hiring side committed (price, the paymaster's fee, the
+    -- everything the buyer committed (price, the paymaster's fee, the
     -- adjudicator's fee, the contribution).
     CREATE TABLE IF NOT EXISTS commitments (
         id               INTEGER PRIMARY KEY AUTOINCREMENT,

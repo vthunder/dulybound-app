@@ -224,9 +224,9 @@ impl Cx<'_> {
         let (stamp, cls) = record::stamp(row);
         let id = text(row, "id");
         let (role, side_cls, pair) = match side_of(self.mine, &self.names, row) {
-            Some(Side::Working) => ("Working", "t-working", format!("{}, for {}", sides.payee.name, sides.payer.name)),
+            Some(Side::Working) => ("Seller", "t-working", format!("{}, for {}", sides.payee.name, sides.payer.name)),
             Some(Side::Both) => ("Both sides", "", format!("{} and {}", sides.payer.name, sides.payee.name)),
-            _ => ("Hiring", "t-hiring", format!("{}, from {}", sides.payer.name, sides.payee.name)),
+            _ => ("Buyer", "t-hiring", format!("{}, from {}", sides.payer.name, sides.payee.name)),
         };
         let line = record::line(&sides, row);
         let job = job(self.st, self.account_id, id)?;
@@ -369,26 +369,24 @@ async fn overview_vars(st: &AppState, session: &Session) -> Built {
         } else if agent.paused {
             parts.push("Paused".to_string());
         }
-        if agent.kind == limits::SELLING {
+        // What it spent of its budget, and how it did on what it sold.
+        let budget = crate::pay_pages::budget_vars(st, agent)?;
+        if !budget.is_null() && limits::get(&agent.limits, "budget") > 0 {
+            parts.push(format!("Used {} of {} this month", text(&budget, "used"), text(&budget, "of")));
+        }
+        let settled = row.map(record::completed).unwrap_or(0);
+        if settled > 0 {
             if let Ok(card) = r.reputation(&agent.identity).await {
                 if let Some(score) = card["score"].as_f64() {
                     parts.push(format!("Rating {}", score.round() as i64));
                 }
             }
-            parts.push(format!("{} settled", row.map(record::completed).unwrap_or(0)));
-        } else {
-            let budget = crate::pay_pages::budget_vars(st, agent)?;
-            if !budget.is_null() {
-                parts.push(format!("Used {} of {} this month", text(&budget, "used"), text(&budget, "of")));
-            }
+            parts.push(format!("{settled} settled"));
         }
         parts.push(open);
-        let selling = agent.kind == limits::SELLING;
         agents.push(json!({
             "name": agent.display,
             "href": mine.href(agent),
-            "kind": if selling { "Working" } else { "Hiring" },
-            "kind_cls": if selling { "t-working" } else { "t-hiring" },
             "line": parts.join(" · "),
         }));
     }
@@ -470,10 +468,7 @@ async fn deals_vars(st: &AppState, session: &Session, q: &DealsQuery) -> Built {
     let r = rec(st, session);
     let page = async {
         match agent {
-            Some(a) => {
-                let role = if a.kind == limits::SELLING { "payee" } else { "payer" };
-                r.agreements(&a.identity, Some(role), status_filter, DEALS_PAGE, before).await
-            }
+            Some(a) => r.agreements(&a.identity, None, status_filter, DEALS_PAGE, before).await,
             None => r.agreements(&mine.grantor, Some("grantor"), status_filter, DEALS_PAGE, before).await,
         }
     };
@@ -513,8 +508,7 @@ async fn deals_vars(st: &AppState, session: &Session, q: &DealsQuery) -> Built {
     };
     let mut sides = vec![json!({ "label": "Both sides", "href": deals_href(status, ""), "on": agent.is_none() })];
     for a in mine.agents.iter().filter(|a| a.state != AGENT_REMOVED || seen.contains_key(&a.identity)) {
-        let label = if a.kind == limits::SELLING { format!("Working, by {}", a.display) } else { format!("Hiring, by {}", a.display) };
-        sides.push(json!({ "label": label, "href": deals_href(status, &a.name), "on": Some(a.id) == agent.map(|x| x.id) }));
+        sides.push(json!({ "label": format!("By {}", a.display), "href": deals_href(status, &a.name), "on": Some(a.id) == agent.map(|x| x.id) }));
     }
 
     let cx = Cx { st, mine: &mine, names: names(st), services, account_id: session.account.id };
@@ -564,11 +558,11 @@ fn paymaster_line(row: &Value) -> &'static str {
         "approved" => "It approved this deal. It charges the buyer when the work is accepted.",
         "disputed" => "It charges nothing until the adjudicator rules.",
         "ruled" => "It pays as the adjudicator ruled.",
-        "paid" => "It charged the buyer and paid the working side.",
+        "paid" => "It charged the buyer and paid the seller.",
         "failed" => "The charge failed. It tries again when the buyer has added funds.",
         "unpaid" => "The charge failed and was not paid in time: it is a debt.",
         "ended" => "Nothing was charged: the work was not delivered.",
-        "refunded" => "Nothing is paid to the working side, as the adjudicator ruled.",
+        "refunded" => "Nothing is paid to the seller, as the adjudicator ruled.",
         "settled" => "The debt was paid.",
         _ => "It has not approved this deal.",
     }
@@ -625,7 +619,7 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
         if c.contribution > 0 {
             lines.push(json!({ "label": "Contribution", "amount": limits::dollars(c.contribution) }));
         }
-        // The price went to the working side once paid.
+        // The price went to the seller once paid.
         let paid = matches!(text(&row, "state"), "paid" | "settled");
         json!({
             "lines": lines,
@@ -675,7 +669,7 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
         .map(|e| {
             let hiring = text(e, "by") == sides.payer.identity;
             json!({
-                "side": if hiring { "Hiring" } else { "Working" },
+                "side": if hiring { "Buyer" } else { "Seller" },
                 "cls": if hiring { "t-hiring" } else { "t-working" },
                 "who": format!("What {}\u{2019}s side said", by_name(e)),
                 "when": record::day_time(time(e, "time")).to_uppercase(),
@@ -695,8 +689,8 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
         let amount = |key: &str| ruling.pointer(&format!("/split/{key}")).and_then(Value::as_str).unwrap_or("").to_string();
         let split = (record::ruling_outcome(&row) == "split" && !amount("payee").is_empty() && !amount("payer").is_empty()).then(|| {
             json!([
-                { "to": format!("To {}", sides.payee.name), "cls": "t-working", "side": "Working", "amount": format!("${}", amount("payee")) },
-                { "to": format!("Back to {}", sides.payer.name), "cls": "t-hiring", "side": "Hiring", "amount": format!("${}", amount("payer")) },
+                { "to": format!("To {}", sides.payee.name), "cls": "t-working", "side": "Seller", "amount": format!("${}", amount("payee")) },
+                { "to": format!("Back to {}", sides.payer.name), "cls": "t-hiring", "side": "Buyer", "amount": format!("${}", amount("payer")) },
             ])
         });
         json!({
@@ -743,8 +737,8 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
 
     let job = job(st, session.account.id, &id)?;
     let side_line = match side {
-        Side::Hiring => "YOU ARE THE HIRING SIDE",
-        Side::Working => "YOU ARE THE WORKING SIDE",
+        Side::Hiring => "YOU ARE THE BUYER",
+        Side::Working => "YOU ARE THE SELLER",
         Side::Both => "BOTH SIDES ARE YOURS",
     };
     let party = |who: &record::Who| {
@@ -995,7 +989,7 @@ async fn money_vars(st: &AppState, session: &Session, page: usize) -> Built {
 
 // --------------------------------------------------------------------------
 // GET /earnings
-// The selling side: the deals the person's selling agents were hired for,
+// The selling side: the deals the person's selling agents were bought from for,
 // from the record, where the paymaster writes when it pays. How much each was
 // paid is in the terms: there is a figure when one of the person's agents
 // shared them.
@@ -1014,7 +1008,7 @@ fn paid(row: &Value) -> bool {
     matches!(text(row, "state"), "paid" | "settled")
 }
 
-/// When the working side was paid: the record's time of payment, else of
+/// When the seller was paid: the record's time of payment, else of
 /// settlement, else its latest entry.
 fn paid_time(row: &Value) -> Option<i64> {
     time(row, "paid_time").or_else(|| time(row, "settled_time")).or_else(|| record::latest_time(row))
@@ -1069,10 +1063,10 @@ async fn selling_rows(st: &AppState, test: bool, selling: &[&Agent]) -> Result<V
 /// The person's agents that work for others, and their deals: those connected
 /// to sell, and any an app runs that has (one of those does both).
 async fn sellers<'a>(st: &AppState, mine: &'a Mine) -> Result<(Vec<&'a Agent>, Vec<Value>), Fail> {
-    let may: Vec<&Agent> = mine.agents.iter().filter(|a| a.kind == limits::SELLING || a.hosted()).collect();
+    let may: Vec<&Agent> = mine.agents.iter().collect();
     let rows = selling_rows(st, mine.sandbox, &may).await?;
     let sold = |a: &Agent| rows.iter().any(|r| text(r, "payee").eq_ignore_ascii_case(&a.identity));
-    let selling = may.into_iter().filter(|a| a.kind == limits::SELLING || sold(a)).collect();
+    let selling = may.into_iter().filter(|a| sold(a)).collect();
     Ok((selling, rows))
 }
 
@@ -1136,7 +1130,7 @@ async fn earnings_vars(st: &AppState, session: &Session) -> Built {
                 "stamp": stamp,
                 "line": if job.is_empty() { format!("{} for {}", sides.payee.name, sides.payer.name) } else { format!("{job}, for {}", sides.payer.name) },
                 "note": record::more(&names, &services, &sides, row),
-                // A figure only when the hiring side was the person's own agent.
+                // A figure only when the buyer was the person's own agent.
                 "amount": price_seen(st, &mine, row).map(limits::dollars).unwrap_or_default(),
                 "id": shown,
                 "when": upper_day(paid_time(row)),

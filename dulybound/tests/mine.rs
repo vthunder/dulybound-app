@@ -3,8 +3,8 @@
 //! tables (agents, the ledger of signed deals, requests, what agents shared).
 //!
 //! The scene: Ada (`@ada`) runs a hiring agent, Scribe, and a selling agent,
-//! Sorter. Scribe hired three times (under way; paid; in dispute), and
-//! Dulybound's ledger has what it signed for each. Sorter was hired four times
+//! Sorter. Scribe bought from three times (under way; paid; in dispute), and
+//! Dulybound's ledger has what it signed for each. Sorter was bought from four times
 //! (paid; paid as ruled; under way; refunded as ruled). One more deal is
 //! between two other people's agents.
 
@@ -219,7 +219,7 @@ async fn the_overview_is_drawn_from_the_record_the_ledger_and_the_requests() {
 
     // The agents.
     assert!(body.contains("href=\"/agents/ada/scribe\"") && body.contains("href=\"/agents/ada/sorter\""));
-    assert!(body.contains("Used $684.20 of $500.00 this month · 2 deals open"), "{body}");
+    assert!(body.contains("Used $684.20 of $500.00 this month · Rating 50 · 1 settled · 2 deals open"), "{body}");
     assert!(body.contains("Rating 77 · 2 settled · 1 deal open"), "{body}");
 
     // Money: what the ledger has not seen paid, and what was paid this month.
@@ -256,14 +256,14 @@ async fn my_deals_lists_every_deal_the_agents_made() {
     }
     assert!(!body.contains(&format!("href=\"/my/deals/{}\"", s.number("other"))), "a deal of other people's");
     assert!(body.contains(">7 deals</h2>"));
-    for label in ["All 7", "Under way 2", "Disputed 1", "Paid 3", "Refunded 1", "Both sides", "Hiring, by Scribe", "Working, by Sorter"] {
+    for label in ["All 7", "Under way 2", "Disputed 1", "Paid 3", "Refunded 1", "Both sides", "By Scribe", "By Sorter"] {
         assert!(body.contains(&format!(">{label}</a>")), "{label}: {body}");
     }
     assert!(!body.contains(">Proposed 0</a>"), "a state with nothing in it has no button");
     // The job, where a request named it; the price, where the ledger has it.
     assert!(body.contains("Clean a product feed") && body.contains("$120.00") && body.contains("$400.00"));
     assert!(body.contains("scribe, from smith") && body.contains("sorter, for carol+helper@example.org"), "{body}");
-    assert!(body.contains(">Working</span>") && body.contains(">Hiring</span>"));
+    assert!(body.contains(">Seller</span>") && body.contains(">Buyer</span>"));
     assert!(!body.contains("Older"));
 
     // By status.
@@ -271,7 +271,7 @@ async fn my_deals_lists_every_deal_the_agents_made() {
     assert!(paid.contains(">3 deals</h2>") && paid.contains("color: #fffdf6\">Paid 3</a>"));
     assert!(paid.contains(&s.number("hire2")) && !paid.contains(&format!("/my/deals/{}\"", s.number("hire1"))));
 
-    // By agent: Sorter's deals as the working side.
+    // By agent: Sorter's deals as the seller.
     let sorter = s.get("/my/deals?agent=sorter").await.body;
     assert!(sorter.contains(">4 deals</h2>"), "{sorter}");
     for tag in ["work1", "work2", "work3", "work4"] {
@@ -322,19 +322,19 @@ async fn the_private_view_shows_what_dulybound_holds() {
     let s = scene().await;
     s.get("/my/deals").await; // the list gives the numbers
 
-    // Scribe hired Helper; accepted and paid.
+    // Scribe bought from Helper; accepted and paid.
     let n = s.number("hire2");
     let reply = s.get(&format!("/my/deals/{n}")).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let body = &reply.body;
     assert_no_sample("/my/deals/hire2", body);
     assert!(body.contains(&format!("<title>Deal {n}, private view · Dulybound</title>")));
-    assert!(body.contains("YOU ARE THE HIRING SIDE") && body.contains("PRIVATE DEAL"));
+    assert!(body.contains("YOU ARE THE BUYER") && body.contains("PRIVATE DEAL"));
     assert!(body.contains("<span class=\"amt\">$400.00</span>"), "the price Scribe signed for");
     for line in ["$400.00", "$1.00", "$5.00"] {
         assert!(body.contains(&format!("<span class=\"id\">{line}</span>")), "{line}: {body}");
     }
-    assert!(body.contains("It charged the buyer and paid the working side."), "{body}");
+    assert!(body.contains("It charged the buyer and paid the seller."), "{body}");
     // The terms are the agents' until Scribe shares them.
     assert!(body.contains("The terms are sealed between the two agents. Your agent has not sent them."));
     // The record's timeline, and the public page.
@@ -355,7 +355,7 @@ async fn the_private_view_shows_what_dulybound_holds() {
     let n2 = s.number("work2");
     let ruled = s.get(&format!("/my/deals/{n2}")).await.body;
     assert_no_sample("/my/deals/work2", &ruled);
-    assert!(ruled.contains("YOU ARE THE WORKING SIDE"));
+    assert!(ruled.contains("YOU ARE THE SELLER"));
     assert!(ruled.contains("It is in the terms, sealed between the two agents."), "the price is held");
     assert!(ruled.contains("The reasons are sealed to the two agents."));
     assert!(ruled.contains("Paid in full.") && ruled.contains(&format!("href=\"/rulings/{n2}\"")));

@@ -271,7 +271,7 @@ async fn rating_refusal(st: &AppState, agent: &Agent, counterparty: &str) -> Opt
 /// A selling agent whose owner refuses buyers with an unpaid debt (the
 /// default), and a buyer whose reputation card counts an open debt.
 async fn open_debt_refusal(st: &AppState, agent: &Agent, buyer: &str) -> Option<Refusal> {
-    if agent.kind != limits::SELLING || limits::get(&agent.limits, "refuse_open_debt") == 0 {
+    if limits::get(&agent.limits, "refuse_open_debt") == 0 {
         return None;
     }
     match Record(&*st.indexer, agent.test).reputation(buyer).await {
@@ -466,7 +466,7 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
             return Ok(refusal.json());
         }
         let largest = limits::get(&agent.limits, "max_job");
-        if agent.kind == limits::SELLING && money.price > largest {
+        if largest > 0 && money.price > largest {
             return Ok(Refusal::new(
                 StatusCode::FORBIDDEN,
                 OVER_LIMIT,
@@ -476,9 +476,6 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
             .json());
         }
         return Ok(ok(None));
-    }
-    if agent.kind != limits::HIRING {
-        return Ok(Refusal::new(StatusCode::FORBIDDEN, "not_your_agent", "agent", "This agent was connected to sell work: it pays for nothing.").json());
     }
     let now = st.now();
     // Deals that ended with no dispute stop counting the adjudicator's fee.

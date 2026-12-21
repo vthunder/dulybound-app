@@ -191,7 +191,7 @@ impl Schedule {
     }
 }
 
-/// What the hiring side may pay for one deal, in cents: the price, the
+/// What the buyer may pay for one deal, in cents: the price, the
 /// paymaster's fee, the adjudicator's fee (charged only on a ruling, and
 /// covered by a hold) and the contribution. All of it counts toward the
 /// agent's budget.
@@ -295,7 +295,7 @@ impl Money {
         self.payment.as_deref() == Some(HELD)
     }
 
-    /// Everything the hiring side may pay for the deal.
+    /// Everything the buyer may pay for the deal.
     pub fn total(&self) -> u64 {
         self.price + self.paymaster_fee + self.adjudicator_fee + self.contribution
     }

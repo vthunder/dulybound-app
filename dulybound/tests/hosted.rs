@@ -323,7 +323,7 @@ async fn a_hosted_agent_asks_first_and_the_approve_card_answers() {
     let page = get(app, &format!("/requests/{id}"), Some(&browser)).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     // $3.00 and the paymaster's $1.00; the adjudicator's only if disputed.
-    for want in ["Approve hiring", "for $4.00", "You pay only when it&rsquo;s delivered.", "Approve $4.00", "Only if disputed", "<span class=\"id\">$5.00</span> fee, paid by the side the ruling names", "name=\"under\" value=\"5.00\"", "name=\"monthly\" value=\"20.00\""] {
+    for want in ["Approve buying from", "for $4.00", "You pay only when it&rsquo;s delivered.", "Approve $4.00", "Only if disputed", "<span class=\"id\">$5.00</span> fee, paid by the side the ruling names", "name=\"under\" value=\"5.00\"", "name=\"monthly\" value=\"20.00\""] {
         assert!(page.body.contains(want), "{want} in {}", page.body);
     }
     // Seen: the mail will not go.

@@ -19,7 +19,7 @@
 <form class="card raise stack" method="post" action="/requests/{{ r.id }}/approve">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <span class="id mut">{{ r.agent | upper }} ASKS · {{ r.when }}</span>
-<h1 class="h1">Approve hiring {{ r.other.name }} for {{ r.paid }}</h1>
+<h1 class="h1">Approve buying from {{ r.other.name }} for {{ r.paid }}</h1>
 {% if r.job %}<p>{{ r.job }}</p>{% endif %}
 {% if r.error %}<p class="callout sm" role="alert">{{ r.error }}</p>{% endif %}
 <div>

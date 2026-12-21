@@ -175,7 +175,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     assert_eq!(handed["access_mint"], format!("https://{HANDLE_DOMAIN}/access/mint"));
     assert_eq!(handed["refresh"], format!("{ORIGIN}/api/agents/credentials"));
     assert_eq!(handed["holder"], row.holder.as_str());
-    assert_eq!(handed["limits"], json!({ "budget": "300.00", "single_deal": "150.00", "min_rating": 85, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
+    assert_eq!(handed["limits"], json!({ "budget": "300.00", "single_deal": "150.00", "max_job": "0.00", "min_rating": 85, "refuse_open_debt": 1, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
     let audiences: Vec<&str> = handed["grants"].as_array().unwrap().iter().map(|g| g["audience"].as_str().unwrap()).collect();
     assert_eq!(audiences, [RECORD_AUDIENCE, RELAY_AUDIENCE], "nothing is handed over for the paymaster");
     let device_cert = DeviceCert::parse(handed["device_cert"].as_str().unwrap()).unwrap();
@@ -294,13 +294,13 @@ async fn a_returning_person_goes_straight_to_the_request() {
     assert_eq!(handed["kind"], "selling");
     assert_eq!(
         handed["limits"],
-        json!({ "max_job": "400.00", "min_rating": 60, "refuse_open_debt": 1, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 })
+        json!({ "budget": "0.00", "single_deal": "0.00", "max_job": "400.00", "min_rating": 60, "refuse_open_debt": 1, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 })
     );
     presents(&w, &agent, &handed, ADA_ID, RECORD_AUDIENCE).await;
     // No second trip to the wallet.
     assert_eq!(w.fake.requests.lock().unwrap().len(), filed_before);
     let mine = get(&w.app, "/my/agents", Some(&browser)).await;
-    assert!(mine.body.contains("UP TO $400.00") && mine.body.contains("t-working"));
+    assert!(mine.body.contains("<span class=\"id\">$400.00</span>") && !mine.body.contains("t-working"));
 }
 
 #[tokio::test]
