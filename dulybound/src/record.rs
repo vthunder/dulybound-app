@@ -384,7 +384,7 @@ pub fn is_v2(row: &Value) -> bool {
     row["version"].as_i64() == Some(2)
 }
 
-fn v2_state(row: &Value) -> Option<&'static str> {
+pub fn v2_state(row: &Value) -> Option<&'static str> {
     let state = text(row, "state");
     is_v2(row).then(|| V2_STATES.iter().find(|(s, _)| *s == state).map(|(s, _)| *s)).flatten()
 }
@@ -676,6 +676,10 @@ struct Entry {
     /// The adjudicator's own entries get the adjudicator's colour.
     house: bool,
     link: Option<(String, String)>,
+    /// What kind of entry it is, and the identity that wrote it (may be empty):
+    /// for a page that draws more than the title (mine.rs).
+    kind: String,
+    by: String,
 }
 
 /// Every entry the record shows for the deal, in the record's order, each
@@ -685,11 +689,13 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
     let adjudicator = services.name(names, text(row, "adjudicator"));
     let block = |key: &str| row.get(key).and_then(Value::as_u64);
     let mut entries = Vec::new();
-    let mut add = |time: Option<i64>, block: Option<u64>, title: &str, note: String| {
-        entries.push(Entry { time, block: block.unwrap_or(u64::MAX), title: title.into(), note, house: false, link: None });
+    let mut add = |kind: &str, by: &str, time: Option<i64>, block: Option<u64>, title: &str, note: String| {
+        entries.push(Entry { time, block: block.unwrap_or(u64::MAX), title: title.into(), note, house: false, link: None, kind: kind.into(), by: by.into() });
     };
 
     add(
+        "proposed",
+        &sides.proposer.identity,
         time(row, "proposal_time"),
         block("proposal_block"),
         "Terms proposed",
@@ -697,6 +703,8 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
     );
     if block("acceptance_block").is_some() {
         add(
+            "signed",
+            &sides.acceptor.identity,
             time(row, "acceptance_time"),
             block("acceptance_block"),
             "Terms signed by both agents",
@@ -707,16 +715,16 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
     if committed.is_some() {
         let before_work = !evidence(row).any(|e| text(e, "kind") == "delivery" && e.get("block").and_then(Value::as_u64) < committed);
         let note = if before_work { "Committed before any work started." } else { "The paymaster holds the payment." };
-        add(time(row, "committed_time"), committed, "Payment committed", note.into());
+        add("committed", "", time(row, "committed_time"), committed, "Payment committed", note.into());
     }
     // Paid at completion: the paymaster's approval and its charge, when the
     // indexer gives their times.
     if is_v2(row) {
         if let Some(t) = time(row, "approved_time") {
-            add(Some(t), block("approved_block"), "Payment arranged", format!("{} can pay. Nothing is taken until the work is done.", sides.payer.name));
+            add("approved", "", Some(t), block("approved_block"), "Payment arranged", format!("{} can pay. Nothing is taken until the work is done.", sides.payer.name));
         }
         if let Some(t) = time(row, "paid_time") {
-            add(Some(t), block("paid_block"), "Paid", format!("{} was paid.", sides.payee.name));
+            add("paid", "", Some(t), block("paid_block"), "Paid", format!("{} was paid.", sides.payee.name));
         }
     }
     // What else the index gives as steps: the ones with no times of their own above.
@@ -730,7 +738,7 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
             "adjudicator" => ("Another adjudicator", format!("{adjudicator} took over as the adjudicator.")),
             _ => continue,
         };
-        add(time(step, "time"), step["block"].as_u64(), title, note);
+        add(text(step, "kind"), "", time(step, "time"), step["block"].as_u64(), title, note);
     }
     for e in evidence(row) {
         let by = sides.side(text(e, "by")).map(|w| w.name.clone()).unwrap_or_else(|| text(e, "by").to_string());
@@ -745,14 +753,14 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
             "changes" => ("Changes asked", format!("{by} asked for changes.")),
             _ => continue,
         };
-        add(time(e, "time"), e.get("block").and_then(Value::as_u64), title, note);
+        add(text(e, "kind"), text(e, "by"), time(e, "time"), e.get("block").and_then(Value::as_u64), title, note);
     }
     if block("opened_block").is_some() {
         let until = match time(row, "respond_by") {
             Some(t) => format!(" The other side may answer until {}.", day_time(Some(t))),
             None => String::new(),
         };
-        add(time(row, "opened_time"), block("opened_block"), "Dispute opened", format!("{adjudicator} took the case.{until}"));
+        add("opened", "", time(row, "opened_time"), block("opened_block"), "Dispute opened", format!("{adjudicator} took the case.{until}"));
     }
     if block("ruling_block").is_some() {
         let title = match outcome_words(ruling_outcome(row)) {
@@ -766,6 +774,8 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
             note: format!("{adjudicator} {}", ruled_for(ruling_outcome(row))),
             house: true,
             link: Some((format!("/rulings/{}", deal_number(n)), "See the ruling".into())),
+            kind: "ruling".into(),
+            by: String::new(),
         });
     }
     if block("settled_block").is_some() {
@@ -781,6 +791,8 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
             note: note.into(),
             house: false,
             link: None,
+            kind: "settled".into(),
+            by: String::new(),
         });
     }
     // The record's order. An expired offer has no entry of its own: the
@@ -794,6 +806,8 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
             note: "The offer ran out before it was signed.".into(),
             house: false,
             link: None,
+            kind: "expired".into(),
+            by: String::new(),
         });
     }
     let last = entries.len().saturating_sub(1);
@@ -809,6 +823,9 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
                 "last": i == last,
                 "href": e.link.as_ref().map(|l| l.0.clone()),
                 "link": e.link.as_ref().map(|l| l.1.clone()),
+                "kind": e.kind,
+                "by": e.by,
+                "time": e.time,
             })
         })
         .collect()

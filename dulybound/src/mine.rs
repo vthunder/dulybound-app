@@ -518,16 +518,6 @@ fn paymaster_line(row: &Value) -> &'static str {
     }
 }
 
-fn request_state(request: &Request) -> &'static str {
-    match request.state.as_str() {
-        "open" => "Waiting for your answer",
-        "allowed" => "Allowed",
-        "declined" => "Declined",
-        "expired" => "Closed unanswered",
-        _ => "",
-    }
-}
-
 fn request_kind(request: &Request) -> &'static str {
     match request.kind.as_str() {
         "over_budget" => "Over its budget",
@@ -593,42 +583,11 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
     });
 
     let signed = record::signed(&row);
-    let terms_when = if signed {
-        format!("SIGNED BY BOTH AGENTS · {}", record::day_time(time(&row, "acceptance_time")).to_uppercase())
-    } else {
-        format!("PROPOSED · {}", record::day_time(time(&row, "proposal_time")).to_uppercase())
-    };
-    // The deliveries and the dispute, as the person's agent read them.
-    let by_name = |e: &Value| sides.side(text(e, "by")).map(|w| w.name.clone()).unwrap_or_else(|| text(e, "by").to_string());
     let words = |v: &Value| match v {
         Value::Null => None,
         Value::String(s) => Some(s.clone()),
         other => Some(serde_json::to_string_pretty(other).unwrap_or_default()),
     };
-    let deliveries: Vec<Value> = opened
-        .entries
-        .iter()
-        .filter(|e| text(e, "kind") == "delivery")
-        .map(|e| json!({ "when": format!("DELIVERED · {}", record::day_time(time(e, "time")).to_uppercase()), "by": by_name(e), "content": words(&e["content"]) }))
-        .collect();
-    let delivered = deliveries.last().cloned();
-    let said: Vec<Value> = opened
-        .entries
-        .iter()
-        .filter(|e| matches!(text(e, "kind"), "dispute" | "response"))
-        .map(|e| {
-            let hiring = text(e, "by") == sides.payer.identity;
-            json!({
-                "side": if hiring { "Buyer" } else { "Seller" },
-                "cls": if hiring { "t-hiring" } else { "t-working" },
-                "who": format!("What {}\u{2019}s side said", by_name(e)),
-                "when": record::day_time(time(e, "time")).to_uppercase(),
-                "note": words(&e["note"]),
-            })
-        })
-        .collect();
-    let dispute = record::first_evidence(&row, "dispute")
-        .map(|d| json!({ "when": format!("DISPUTED · {}", record::day_time(time(d, "time")).to_uppercase()), "said": said }));
 
     // The ruling: its outcome is public, its reasons and a split's amounts are
     // the parties', and show here if the person's agent shared them.
@@ -652,14 +611,6 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
             "href": format!("/rulings/{shown}"),
         })
     });
-
-    // The requests put to the person about this deal.
-    let requests: Vec<Value> = st
-        .store
-        .requests_for_agreement(session.account.id, &id)?
-        .iter()
-        .map(|q| json!({ "href": format!("/requests/{}", q.id), "what": request_kind(q), "state": request_state(q), "when": upper_day(Some(q.created_at)) }))
-        .collect();
 
     // Afterwards: the record of the person's agent on it, as it stands now.
     let my_agent = match side {
@@ -685,17 +636,140 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
         String::new()
     };
 
-    let job = job(st, session.account.id, &id)?;
-    let side_line = match side {
-        Side::Hiring => "YOU ARE THE BUYER",
-        Side::Working => "YOU ARE THE SELLER",
-        Side::Both => "BOTH SIDES ARE YOURS",
+    // The deal in the order it happened: the record's entries, each with
+    // what the person's own agent shared of it, and the requests put to the
+    // person where they fell. Last, what is waited for now.
+    let who = |identity: &str| sides.side(identity).map(|w| w.name.clone()).unwrap_or_default();
+    let sealed_line = |what: &str| {
+        if session.account.share_deals {
+            format!("{what} Your agent has not sent it here.")
+        } else {
+            what.to_string()
+        }
     };
+    let (_, max_changes) = record::changes_asked(&row);
+    // One entry as the page draws it: `n` is its place among those of its
+    // kind, `sent` what the person's agent sent of it.
+    let dress = |mut item: Value, kind: &str, n: usize, by: &str, sent: Option<&Value>| {
+        let title = text(&item, "title").to_string();
+        let does = |does: &str| if by.is_empty() { title.clone() } else { format!("{by} {does}") };
+        match kind {
+            "proposed" => {
+                item["title"] = json!(does("proposed the deal"));
+                item["note"] = json!("");
+                item["terms"] = json!(true);
+            }
+            "signed" => {
+                item["title"] = json!(does("accepted"));
+                item["note"] = json!("");
+            }
+            "approved" => item["title"] = json!(format!("{pm_name} approved the payment")),
+            "paid" => item["title"] = json!(format!("{pm_name} paid {}", sides.payee.name)),
+            "delivery" => {
+                item["title"] = json!(does(if n == 0 { "delivered" } else { "delivered again" }));
+                item["note"] = json!("");
+                match sent.and_then(|s| words(&s["content"])) {
+                    Some(content) => item["pre"] = json!(content),
+                    None => item["sealed"] = json!(sealed_line("The work went to the other agent.")),
+                }
+            }
+            "changes" => {
+                item["title"] = json!(does("asked for changes"));
+                item["note"] = json!("");
+                if let Some(note) = sent.and_then(|s| words(&s["note"])) {
+                    item["said"] = json!(note);
+                }
+                if max_changes > 0 {
+                    item["small"] = json!(format!("{} of {max_changes} requests for changes used", (n as i64 + 1).min(max_changes)));
+                }
+            }
+            "dispute" | "response" => {
+                item["title"] = json!(does(if kind == "dispute" { "disputed" } else { "answered the dispute" }));
+                item["note"] = json!("");
+                match sent.and_then(|s| words(&s["note"])) {
+                    Some(note) => item["said"] = json!(note),
+                    None => item["sealed"] = json!(sealed_line("Sealed to the two agents and the adjudicator.")),
+                }
+            }
+            "ruling" => {
+                // The ruling's own box has the link.
+                item["ruling"] = json!(true);
+                item["href"] = Value::Null;
+            }
+            _ => {}
+        }
+        item
+    };
+    let mut nth: HashMap<String, usize> = HashMap::new();
+    let mut stream: Vec<(Option<i64>, Value)> = Vec::new();
+    for e in record::timeline(&names, &services, &sides, &row, number) {
+        let kind = text(&e, "kind");
+        let n = {
+            let n = nth.entry(kind.to_string()).or_insert(0);
+            *n += 1;
+            *n - 1
+        };
+        let sent = opened.entries.iter().filter(|s| text(s, "kind") == kind).nth(n);
+        let item = json!({ "title": text(&e, "title"), "when": e["when"], "house": e["house"], "note": e["note"], "href": e["href"], "link": e["link"] });
+        stream.push((e["time"].as_i64(), dress(item, kind, n, &who(text(&e, "by")), sent)));
+    }
+    // What the agent sent that the record's entries above do not show (the
+    // record of a deal paid at completion shows no deliveries): in its place
+    // by its own time.
+    for kind in ["delivery", "changes", "dispute", "response"] {
+        let seen = nth.get(kind).copied().unwrap_or(0);
+        for (n, sent) in opened.entries.iter().filter(|s| text(s, "kind") == kind).enumerate().skip(seen) {
+            let at = time(sent, "time");
+            let by = match who(text(sent, "by")) {
+                name if name.is_empty() => text(sent, "by").to_string(),
+                name => name,
+            };
+            let item = json!({ "title": "", "when": record::day_time(at).to_uppercase(), "house": false, "note": "", "href": null, "link": null });
+            let place = match at {
+                Some(at) => stream.iter().position(|(t, _)| t.is_some_and(|t| t > at)).unwrap_or(stream.len()),
+                None => stream.len(),
+            };
+            stream.insert(place, (at, dress(item, kind, n, &by, Some(sent))));
+        }
+    }
+    for q in st.store.requests_for_agreement(session.account.id, &id)? {
+        let title = match q.state.as_str() {
+            "open" => "Waiting for your answer",
+            "allowed" => "You allowed it",
+            "declined" => "You declined it",
+            _ => "Closed without your answer",
+        };
+        let at = q.answered_at.unwrap_or(q.created_at);
+        let item = json!({ "title": title, "when": record::day_time(Some(at)).to_uppercase(), "house": false, "note": format!("{}.", request_kind(&q)), "href": format!("/requests/{}", q.id), "link": "See the request" });
+        // Before the first entry that came after it.
+        let place = stream.iter().position(|(t, _)| t.is_some_and(|t| t > at)).unwrap_or(stream.len());
+        stream.insert(place, (Some(at), item));
+    }
+    // Last, where it stands: what is waited for, or how it ended.
+    let open = match record::v2_state(&row) {
+        Some(state) => matches!(state, "approved" | "delivered" | "changes" | "disputed" | "failed" | "ruled"),
+        None => matches!(stage, Stage::Proposed | Stage::Accepted | Stage::Committed | Stage::Disputed | Stage::Opened),
+    };
+    let stands = match record::v2_words(&names, &services, &sides, &row) {
+        Some(words) => Some(words),
+        None => open.then(|| record::summary(&sides, &row)),
+    };
+    if let Some(stands) = stands {
+        let mut item = json!({ "title": if open { "Now" } else { "How it ended" }, "when": "", "house": false, "note": stands, "href": null, "link": null });
+        if open {
+            item["open"] = json!(true);
+        }
+        stream.push((None, item));
+    }
+    let stream: Vec<Value> = stream.into_iter().map(|(_, item)| item).collect();
+
+    let job = job(st, session.account.id, &id)?;
     let party = |who: &record::Who| {
         let mut v = who.json();
         v["mine"] = json!(mine.owns(&names, &who.identity));
         v
     };
+    let adjudicator = text(&row, "adjudicator");
     Ok((
         "pages/my-deal.html",
         format!("Deal {shown}, private view"),
@@ -704,25 +778,24 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
             "cls": cls,
             "stamp": stamp,
             "private": private,
-            "side_line": side_line,
+            "tab": if side == Side::Working { json!({ "label": "Selling", "href": "/my/deals?side=selling" }) } else { json!({ "label": "Buying", "href": "/my/deals" }) },
             "headline": if job.is_empty() { record::line(&sides, &row) } else { job },
-            "summary": match record::v2_words(&names, &services, &sides, &row) {
-                Some(words) => format!("{} {words}", record::summary(&sides, &row)),
-                None => record::summary(&sides, &row),
-            },
+            "bought": if signed { "bought from" } else { "would buy from" },
+            "price": price_seen(st, &mine, &row).map(limits::dollars),
             "hiring": party(&sides.payer),
             "working": party(&sides.payee),
             "paymaster": { "name": pm_name, "line": paymaster_line(&row) },
+            "adjudicator": if adjudicator.is_empty() { String::new() } else { services.name(&names, adjudicator) },
+            "charged": match text(&row, "state") {
+                "paid" | "settled" => "Yes",
+                "ended" | "refunded" => "Nothing",
+                _ => "Not yet",
+            },
             "money": money,
-            "terms_when": terms_when,
             "terms": terms_view,
             "sealed": sealed,
-            "delivered": delivered,
-            "deliveries": deliveries,
-            "dispute": dispute,
             "ruling": ruling,
-            "timeline": record::timeline(&names, &services, &sides, &row, number),
-            "requests": requests,
+            "stream": stream,
             "afterwards": afterwards,
         })),
     ))

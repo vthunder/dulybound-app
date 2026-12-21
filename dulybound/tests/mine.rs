@@ -324,7 +324,8 @@ async fn the_private_view_shows_what_dulybound_holds() {
     let body = &reply.body;
     assert_no_sample("/my/deals/hire2", body);
     assert!(body.contains(&format!("<title>Deal {n}, private view · Dulybound</title>")));
-    assert!(body.contains("YOU ARE THE BUYER") && body.contains("PRIVATE DEAL"));
+    assert!(body.contains("<a href=\"/my/deals\">Buying</a>") && body.contains("PRIVATE DEAL"));
+    assert!(body.contains(" bought from "), "the header says who bought from whom: {body}");
     assert!(body.contains("<span class=\"amt\">$400.00</span>"), "the price Scribe signed for");
     for line in ["$400.00", "$1.00", "$5.00"] {
         assert!(body.contains(&format!("<span class=\"id\">{line}</span>")), "{line}: {body}");
@@ -332,8 +333,10 @@ async fn the_private_view_shows_what_dulybound_holds() {
     assert!(body.contains("It charged the buyer and paid the seller."), "{body}");
     // The terms are the agents' until Scribe shares them.
     assert!(body.contains("The terms are sealed between the two agents. Your agent has not sent them."));
-    // The record's timeline, and the public page.
-    assert!(body.contains("Terms signed by both agents") && body.contains(">Paid</p>"), "{body}");
+    // The record's entries in order, how it ended, and the public page.
+    let at = |what: &str| body.find(what).unwrap_or_else(|| panic!("{what}: {body}"));
+    assert!(at(" proposed the deal</h2>") < at(" accepted</h2>") && at(" accepted</h2>") < at("Paymaster paid ") && at("Paymaster paid ") < at("How it ended"), "{body}");
+    assert!(!body.contains("<h2 class=\"h2\">Timeline</h2>") && !body.contains("<h2 class=\"h2\">Terms</h2>"));
     assert!(body.contains(&format!("href=\"/deals/{n}\"")));
 
     // Scribe's first deal: the request about it, and the job it names.
@@ -350,11 +353,11 @@ async fn the_private_view_shows_what_dulybound_holds() {
     let n2 = s.number("work2");
     let ruled = s.get(&format!("/my/deals/{n2}")).await.body;
     assert_no_sample("/my/deals/work2", &ruled);
-    assert!(ruled.contains("YOU ARE THE SELLER"));
-    assert!(ruled.contains("It is in the terms, sealed between the two agents."), "the price is held");
+    assert!(ruled.contains("<a href=\"/my/deals?side=selling\">Selling</a>"));
+    assert!(!ruled.contains("class=\"amt\""), "no price is shown: Dulybound has none");
     assert!(ruled.contains("The reasons are sealed to the two agents."));
     assert!(ruled.contains("Paid in full.") && ruled.contains(&format!("href=\"/rulings/{n2}\"")));
-    assert!(ruled.contains("It shows here once your agent sends it."), "what was said in the dispute: {ruled}");
+    assert!(ruled.contains("Sealed to the two agents and the adjudicator. Your agent has not sent it here."), "what was said in the dispute: {ruled}");
     assert!(ruled.contains("None of your agents paid for this deal through Dulybound."));
     assert!(ruled.contains("record now shows 2 deals settled and 1 dispute won"), "{ruled}");
 }

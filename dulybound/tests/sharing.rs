@@ -77,6 +77,14 @@ async fn a_person_sees_what_their_own_agent_shared() {
         "The last chapter is missing.",
         "Delivered in full and on time.",
     ]);
+    // One column, in the order it happened: the delivery the record does not
+    // show is in its place by its own time, between the approval and the dispute.
+    let at = |what: &str| after.find(what).unwrap_or_else(|| panic!("{what}: {after}"));
+    let order = [" proposed the deal</h2>", " accepted</h2>", " approved the payment</h2>", " delivered</h2>", "Das &lt;b&gt;", " disputed</h2>", "The last chapter is missing.", "Ruled: ", "Delivered in full and on time.", ">Now</h2>"];
+    for pair in order.windows(2) {
+        assert!(at(pair[0]) < at(pair[1]), "{} comes before {}: {after}", pair[0], pair[1]);
+    }
+    has(&after, &["<h2 class=\"h2\">Payment</h2>", "<h2 class=\"h2\">Who</h2>", "<span class=\"lbl\">Adjudicator</span>", " bought from "]);
     // The terms as agents write them now: the work in `work`, a schedule,
     // and how it is paid. The deals list takes its title from them too.
     let now = json!({

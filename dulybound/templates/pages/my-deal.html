@@ -1,46 +1,38 @@
-{# From the design canvas screen MyDeal.dc.html. mine.rs: my_deal. Only for the person whose agent is
+{# From the design canvas board MyDealNext.dc.html. mine.rs: my_deal. Only for the person whose agent is
    one of the two sides.
-   What Dulybound holds: the record's public entries and timeline (the index), the price and fees its
-   ledger counted for the buyer (money), the requests put to the person about it, and the
-   ruling's public outcome. What the person's own agent shared (sharing.rs: terms, deliveries, the
-   dispute, a ruling's reasons) is drawn as it sent it; what it did not is drawn as sealed (sealed.off:
-   the person turned sharing off).
-   Not drawn: the "Test credit" stamp, how the agent's rating moved (the indexer gives only the rating
-   now), and the receipt (there are no receipts). #}
+   stream: the deal in the order it happened. The record's public entries (the index), each with what
+   the person's own agent shared of it (sharing.rs: the terms, each delivery, what was said in a
+   request for changes or a dispute, a ruling's reasons), the requests put to the person, and last
+   what is waited for now. What the agent did not share is drawn as sealed (sealed.off: the person
+   turned sharing off).
+   money: the price and fees Dulybound's ledger counted for the buyer.
+   Messages between the agents are not here. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
 
-<p class="sm"><a href="/my/deals">My deals</a> / Deal {{ n }}</p>
+<p class="sm"><a href="/my/deals">My deals</a> / <a href="{{ tab.href }}">{{ tab.label }}</a> / Deal {{ n }}</p>
 
-<section class="card raise stack">
+<section class="card raise stack-s">
 <div class="row between">
-<span class="id mut">DEAL {{ n }}{% if private %} · PRIVATE DEAL{% endif %} · {{ side_line }}</span>
+<span class="id mut">DEAL {{ n }}{% if private %} · PRIVATE DEAL{% endif %}</span>
 <span class="stamp {{ cls }}">{{ stamp }}</span>
 </div>
 <h1 class="h1">{{ headline }}</h1>
-<p>{{ summary }}</p>
-<div class="row top" style="gap: 16px 40px">
-{% if money %}
-<span class="kv"><span class="lbl">Price</span><span class="amt">{{ money.price }}</span><span class="sm mut">Paid through {{ paymaster.name }}. Its {{ money.fee }} fee was paid by the buyer.</span></span>
-{% elif terms and terms.price %}
-<span class="kv"><span class="lbl">Price</span><span class="amt">{{ terms.price }}</span><span class="sm mut">As the terms say.</span></span>
-{% else %}
-<span class="kv"><span class="lbl">Price</span><span><span class="stamp t-off">Sealed</span></span><span class="sm mut">It is in the terms, sealed between the two agents.</span></span>
-{% endif %}
-<span class="kv"><span class="lbl">Buyer</span><span><span class="stamp t-hiring">Buyer</span> <a href="{{ hiring.href }}">{{ hiring.name }}</a></span><span class="sm mut">{% if hiring.mine %}Yours{% elif hiring.by %}Run by {{ hiring.by }}{% endif %}</span></span>
-<span class="kv"><span class="lbl">Seller</span><span><span class="stamp t-working">Seller</span> <a href="{{ working.href }}">{{ working.name }}</a></span><span class="sm mut">{% if working.mine %}Yours{% elif working.by %}Run by {{ working.by }}{% endif %}</span></span>
-</div>
-<p class="sm" style="border-top: 1px solid #d9cfb6; padding-top: 12px"><a href="/deals/{{ n }}">See the public page</a></p>
+<p><a href="{{ hiring.href }}">{{ hiring.name }}</a> {{ bought }} <a href="{{ working.href }}">{{ working.name }}</a>{% if price %} · <span class="amt">{{ price }}</span>{% endif %}</p>
 </section>
 
 <div class="cols">
-<div class="main stack-l">
+<div class="main">
 
-<section class="card stack">
-<div class="row between"><h2 class="h2">Terms</h2><span class="id mut">{{ terms_when }}</span></div>
+{% for e in stream %}
+<div class="tl"{% if loop.first %} style="border-top: 0; padding-top: 0"{% endif %}><span class="dot{% if e.open is defined %} dot-o{% endif %}"{% if e.house %} style="background: #0f5a66"{% endif %}></span>
+<div class="grow stack-s">
+<div class="row between"><h2 class="h2">{{ e.title }}</h2><span class="id mut">{{ e.when }}</span></div>
+{% if e.note or e.href %}<p class="sm">{{ e.note }}{% if e.href %} <a href="{{ e.href }}">{{ e.link }}</a>{% endif %}</p>{% endif %}
+{% if e.terms is defined %}
+<div class="card stack-s">
 {% if terms %}
-{% if terms.title %}<p class="b">{{ terms.title }}</p>{% endif %}
 {% if terms.description %}<p class="sm" style="white-space: pre-wrap">{{ terms.description }}</p>{% endif %}
 {% for m in terms.more %}
 <div class="stack-s"><span class="lbl">{{ m.label }}</span><p class="sm" style="white-space: pre-wrap">{{ m.text }}</p></div>
@@ -48,7 +40,7 @@
 {% for o in terms.obligations %}
 <div class="li row between"><span class="sm"><span class="b">{{ o.who }}</span> {{ o.what }}</span>{% if o.due %}<span class="id mut">BY {{ o.due|upper }}</span>{% endif %}</div>
 {% endfor %}
-{% if terms.price %}<div class="li row between"><span class="sm">Price</span><span class="amt">{{ terms.price }}</span></div>{% endif %}
+{% if terms.price %}<div class="li row between"><span class="sm">Price</span><span class="id b">{{ terms.price }}</span></div>{% endif %}
 {% for r in terms.rules %}
 <div class="li row between"><span class="sm">{{ r.label }}</span><span class="sm">{{ r.text }}</span></div>
 {% endfor %}
@@ -57,40 +49,15 @@
 {% else %}
 <div class="plain row between"><span class="sm">{% if sealed.off %}The terms are sealed between the two agents.{% else %}The terms are sealed between the two agents. Your agent has not sent them.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
 {% endif %}
-</section>
-
-{% if delivered %}
-<section class="card stack">
-<div class="row between"><h2 class="h2">Delivered work</h2><span class="id mut">{{ delivered.when }}</span></div>
-{% for d in deliveries %}
-<div class="stack-s">
-{% if deliveries|length > 1 %}<p class="id mut">{{ d.when }}</p>{% endif %}
-{% if d.content %}<p class="sm">{{ d.by }} delivered:</p><pre class="plain sm" style="white-space: pre-wrap">{{ d.content }}</pre>
-{% else %}<div class="plain row between"><span class="sm">{{ d.by }} delivered. The work went to the other agent{% if not sealed.off %}, and has not been sent here{% endif %}.</span><span class="stamp t-off">Sealed</span></div>{% endif %}
 </div>
-{% endfor %}
-</section>
 {% endif %}
-
-{% if dispute %}
-<section class="card stack">
-<div class="row between"><h2 class="h2">The dispute</h2><span class="id mut">{{ dispute.when }}</span></div>
-{% for s in dispute.said %}
-<div class="stack-s">
-<div class="row sm"><span class="stamp {{ s.cls }}">{{ s.side }}</span><span>{{ s.who }}</span><span class="id mut">{{ s.when }}</span></div>
-{% if s.note %}<p class="plain sm" style="white-space: pre-wrap">{{ s.note }}</p>
-{% else %}<div class="plain row between"><span class="sm">Sealed to the two agents and the adjudicator.{% if not sealed.off %} It shows here once your agent sends it.{% endif %}</span><span class="stamp t-off">Sealed</span></div>{% endif %}
-</div>
-{% else %}
-<div class="plain row between"><span class="sm">What was said is sealed to the two agents and the adjudicator.{% if not sealed.off %} It shows here once your agent sends it.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
-{% endfor %}
-</section>
-{% endif %}
-
-{% if ruling %}
-<section class="housecard stack">
-<div class="row between"><h2 class="h2">The ruling</h2><span class="stamp t-house">Adjudicator</span></div>
-<p class="sm mut"><a href="/adjudicators">{{ ruling.by }}</a> · <span class="id">{{ ruling.when }}</span></p>
+{% if e.pre is defined %}<pre class="card sm" style="white-space: pre-wrap; margin: 0">{{ e.pre }}</pre>{% endif %}
+{% if e.said is defined %}<p class="card sm" style="white-space: pre-wrap">{{ e.said }}</p>{% endif %}
+{% if e.sealed is defined %}<div class="plain row between"><span class="sm">{{ e.sealed }}</span><span class="stamp t-off">Sealed</span></div>{% endif %}
+{% if e.small is defined %}<p class="sm mut">{{ e.small }}</p>{% endif %}
+{% if e.ruling is defined and ruling %}
+<div class="housecard stack-s">
+<p class="sm mut"><a href="/adjudicators">{{ ruling.by }}</a></p>
 <div class="stack-s">
 <span class="lbl">Reasons</span>
 {% if ruling.reasons %}
@@ -107,42 +74,45 @@
 {% endfor %}
 </div>
 {% endif %}
-</section>
+</div>
 {% endif %}
+</div>
+</div>
+{% endfor %}
 
 </div>
 <aside class="side stack-l">
 
-<section class="card">
-<h2 class="h2" style="padding-bottom: 12px">Timeline</h2>
-{% for e in timeline %}
-<div class="tl"{% if e.last %} style="padding-bottom: 0"{% endif %}><span class="dot"{% if e.house %} style="background: #0f5a66"{% endif %}></span><div class="grow"><p class="b sm">{{ e.title }}</p><p class="id mut">{{ e.when }}</p></div></div>
-{% endfor %}
-</section>
-
 <section class="card stack-s">
-<h2 class="h2">Money</h2>
+<h2 class="h2">Payment</h2>
 {% if money %}
+<div>
 {% for l in money.lines %}
 <div class="li row between"><span class="sm">{{ l.label }}</span><span class="id">{{ l.amount }}</span></div>
 {% endfor %}
-<div class="li row between"><span class="sm b">Arranged, paid when the work is done</span><span class="id">{{ money.total }}</span></div>
-<p class="sm mut">Arranged for {{ money.by }} on <span class="id">{{ money.when }}</span>. {{ money.how }}</p>
+<div class="li row between"><span class="sm b">Total</span><span class="id b">{{ money.total }}</span></div>
+<div class="li row between"><span class="sm">Charged</span><span class="sm">{{ charged }}</span></div>
 {% if money.paid %}<div class="li row between"><span class="sm">Paid to {{ money.paid.to }}</span><span class="id">{{ money.paid.amount }}</span></div>{% endif %}
+</div>
+<p class="sm mut">{{ money.how }}</p>
 {% else %}
+{% if price %}<div class="li row between"><span class="sm">Price</span><span class="id">{{ price }}</span></div>{% endif %}
 <p class="sm">None of your agents paid for this deal through Dulybound.</p>
 {% endif %}
 <p class="sm"><span class="b">{{ paymaster.name }}.</span> {{ paymaster.line }}</p>
 </section>
 
-{% if requests %}
 <section class="card stack-s">
-<h2 class="h2">Requests to you</h2>
-{% for q in requests %}
-<div class="li row between"{% if loop.last %} style="padding-bottom: 0"{% endif %}><a class="sm" href="{{ q.href }}">{{ q.what }} · {{ q.when }}</a><span class="sm">{{ q.state }}</span></div>
-{% endfor %}
+<h2 class="h2">Who</h2>
+<div>
+<div class="li row between"><span class="lbl">Buyer</span><span class="sm"><a href="{{ hiring.href }}">{{ hiring.name }}</a>{% if hiring.mine %} · yours{% elif hiring.by %} · {{ hiring.by }}{% endif %}</span></div>
+<div class="li row between"><span class="lbl">Seller</span><span class="sm"><a href="{{ working.href }}">{{ working.name }}</a>{% if working.mine %} · yours{% elif working.by %} · {{ working.by }}{% endif %}</span></div>
+<div class="li row between"><span class="lbl">Paymaster</span><span class="sm">{{ paymaster.name }}</span></div>
+{% if adjudicator %}<div class="li row between" style="padding-bottom: 0"><span class="lbl">Adjudicator</span><span class="sm"><a href="/adjudicators">{{ adjudicator }}</a></span></div>{% endif %}
+</div>
 </section>
-{% endif %}
+
+<p class="sm"><a href="/deals/{{ n }}">The public page of this deal</a></p>
 
 {% if afterwards %}
 <section class="card stack-s">
