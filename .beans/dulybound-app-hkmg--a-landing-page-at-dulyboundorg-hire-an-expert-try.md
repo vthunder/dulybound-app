@@ -3,8 +3,9 @@
 title: 'A landing page at dulybound.org: hire an expert, try it, sell'
 status: in-progress
 type: feature
+priority: normal
 created_at: 2026-12-21T22:55:08Z
-updated_at: 2026-12-21T22:55:08Z
+updated_at: 2026-12-21T22:57:21Z
 ---
 
 Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
@@ -18,7 +19,16 @@ Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
 
 Demo sellers run in rex at first; a service later.
 
-- [ ] Draw it on the design canvas, with a phone version and the seller page
+- [x] Draw it on the design canvas, with a phone version and the seller page (page "Proposed: landing page")
 - [ ] Dan agrees
 - [ ] Shorten the demo prompt and try it end to end
 - [ ] Build it
+
+## Decided
+
+- No figures from the demo sellers' made-up records anywhere on the site (Dan, 21 Dec 2026).
+
+## Open
+
+- Where "Talk to us" goes.
+- The short prompt leaves out the questions line Bandwise asks for; check the buyer's agent picks it up from the listing.
