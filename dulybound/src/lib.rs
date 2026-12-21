@@ -154,6 +154,7 @@ pub fn build_router(state: Shared) -> Router {
         // Gone: payment methods are on Payments.
         .route("/settings/paymaster", get(pay_pages::paymaster_page))
         // Gone: Money and Earnings are Payments.
+        .route("/my/listing", get(listing::my_listing))
         .route("/money", get(mine::to_payments))
         .route("/earnings", get(mine::to_payments))
         .merge(mint)
@@ -170,7 +171,7 @@ pub fn build_router(state: Shared) -> Router {
             "/settings" => router.route(screen.route, get(routes::settings)),
             "/requests/:id" => router.route(screen.route, get(requests::request_page)),
             "/my/agents" => router.route(screen.route, get(my_agents::my_agents)),
-            "/my/listing" => router.route(screen.route, get(listing::my_listing)),
+            "/my/agents/:id" => router.route(screen.route, get(my_agents::my_agent)),
             "/connect/:code" => router.route(screen.route, get(connect::connect)),
             // The public pages: the record, through the indexer.
             "/" => router.route(screen.route, get(public::home)),

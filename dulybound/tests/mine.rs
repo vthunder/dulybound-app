@@ -552,6 +552,13 @@ async fn what_was_received_adds_up_the_prices_dulybound_has_seen() {
     assert!(written);
     let payments = get(&app, "/payments", Some(&browser)).await.body;
     assert!(payments.contains("Received</span><span class=\"id\">$40.00</span>") && payments.contains(">+$40.00</span>"), "{payments}");
+    // My agents shows it on Sorter's row, and Sorter's own page under This month.
+    let sorter = store.agents(account).unwrap().into_iter().find(|a| a.name == "sorter").unwrap();
+    let list = get(&app, "/my/agents", Some(&browser)).await.body;
+    let row = list.split(&format!("<a class=\"li row\" href=\"/my/agents/{}\"", sorter.id)).nth(1).unwrap_or_else(|| panic!("{list}"));
+    assert!(row.split("</a>").next().unwrap().contains("<span class=\"id\">$40.00</span>"), "{row}");
+    let own = get(&app, &format!("/my/agents/{}", sorter.id), Some(&browser)).await.body;
+    assert!(own.contains("<span class=\"sm\">Earned</span><span class=\"id\">$40.00</span>"), "{own}");
 }
 
 #[tokio::test]

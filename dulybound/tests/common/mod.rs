@@ -218,6 +218,23 @@ pub fn app_with_config(config: Config, store: Store, canned: record::Canned) -> 
     App { router: build_router(state.clone()), state, indexer, mailer, verifier, clock_offset }
 }
 
+/// My agents, and after it the page of every agent it lists: all a person
+/// can see of their agents, for a test that looks for one thing among it.
+pub async fn agents_pages(app: &App, browser: &Browser) -> Reply {
+    let mut list = get(app, "/my/agents", Some(browser)).await;
+    let ids: Vec<String> = list
+        .body
+        .split("<a class=\"li row\" href=\"/my/agents/")
+        .skip(1)
+        .filter_map(|r| r.split('"').next())
+        .map(str::to_string)
+        .collect();
+    for id in ids {
+        list.body.push_str(&get(app, &format!("/my/agents/{id}"), Some(browser)).await.body);
+    }
+    list
+}
+
 pub struct Reply {
     pub status: StatusCode,
     pub headers: HeaderMap,

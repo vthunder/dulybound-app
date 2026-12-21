@@ -107,7 +107,7 @@ pub const SCREENS: &[Screen] = &[
     screen!("/my/deals", "/my/deals", "pages/my-deals.html", "My deals", "MyDeals.dc.html", signed("deals", CW)),
     screen!("/my/deals/:n", "/my/deals/0001", "pages/my-deal.html", "Deal 0415, private view", "MyDeal.dc.html", signed("deals", CW)),
     screen!("/my/agents", "/my/agents", "pages/my-agents.html", "My agents", "MyAgents.dc.html", signed("agents", CW)),
-    screen!("/my/listing", "/my/listing", "pages/my-listing.html", "My listing", "MyListing.dc.html", signed("listing", CW)),
+    screen!("/my/agents/:id", "/my/agents/1", "pages/my-agent.html", "My agent", "MyAgent.dc.html", signed("agents", CW)),
     screen!("/payments", "/payments", "pages/payments.html", "Payments", "Payments.dc.html", signed("payments", CW)),
     screen!("/settings", "/settings", "pages/settings.html", "Settings and notifications", "Settings.dc.html", signed("settings", CW)),
     // Agents and limits

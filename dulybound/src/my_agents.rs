@@ -37,7 +37,7 @@ fn when(t: i64) -> String {
 
 /// What is open in place on one agent's card.
 #[derive(Default)]
-struct Open<'a> {
+pub(crate) struct Open<'a> {
     agent_id: Option<i64>,
     /// `edit`: the limits form. `confirm`: the step before a raise. `cut`:
     /// the step before cutting off.
@@ -95,20 +95,32 @@ fn agent_card(st: &AppState, session: &Session, agent: &Agent, history: &[Histor
     }))
 }
 
-async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCode) -> Response {
+/// The list: one row for each agent.
+async fn page(st: &AppState, session: &Session, status: StatusCode) -> Response {
     let build = async {
         let account = &session.account;
         let standing = Standing::load(st, account.id)?;
-        // Each agent with its limits and budget for the money the switch shows.
+        // Each agent with its budget for the money the switch shows.
         let agents: Vec<Agent> = st.store.agents(account.id)?.iter().map(|a| a.for_money(account.sandbox)).collect();
-        let history = st.store.history(account.id)?;
-        let cards: Vec<Value> = agents.iter().map(|a| agent_card(st, session, a, &history, &open)).collect::<Result<_, _>>()?;
+        let earned = crate::mine::earned_this_month(st, session).await;
+        let mut rows = Vec::new();
+        for a in &agents {
+            let cut_off = a.state == AGENT_CUT_OFF;
+            rows.push(json!({
+                "id": a.id,
+                "display": a.display,
+                "summary": st.store.listing(a.id)?.map(|l| l.summary).unwrap_or_default(),
+                "paused": a.paused && !cut_off,
+                "cut_off": cut_off,
+                "budget": crate::pay_pages::budget_vars(st, a)?,
+                "earned": limits::dollars(earned.get(&a.identity.to_lowercase()).copied().unwrap_or(0)),
+            }));
+        }
         let mut vars = Map::new();
         vars.insert("csrf".into(), json!(session.csrf));
-        vars.insert("agents".into(), json!(cards));
+        vars.insert("agents".into(), json!(rows));
         vars.insert("any_running".into(), json!(agents.iter().any(|a| a.state == AGENT_CONNECTED && !a.paused)));
         vars.insert("apps".into(), json!(st.store.account_apps(session.account.id, st.now())?.join(", ")));
-        vars.insert("pay".into(), crate::pay_pages::card_vars(st, account.sandbox).await);
         // Why Dulybound cannot manage agents now, when it cannot.
         let gate = match (standing.manages(), standing.manager_withdrawn()) {
             (true, _) => "",
@@ -130,23 +142,70 @@ async fn page(st: &AppState, session: &Session, open: Open<'_>, status: StatusCo
     }
 }
 
-#[derive(Deserialize)]
-pub struct OpenQuery {
-    pub edit: Option<i64>,
-    pub cut: Option<i64>,
-}
-
-pub async fn my_agents(State(st): State<Shared>, cookies: Cookies, Query(q): Query<OpenQuery>) -> Response {
+pub async fn my_agents(State(st): State<Shared>, cookies: Cookies) -> Response {
     let session = match person(&st, &cookies, MY_AGENTS) {
         Ok(s) => s,
         Err(away) => return away,
     };
-    let open = match (q.edit, q.cut) {
-        (Some(id), _) => Open { agent_id: Some(id), what: "edit", ..Open::default() },
-        (None, Some(id)) => Open { agent_id: Some(id), what: "cut", ..Open::default() },
+    page(&st, &session, StatusCode::OK).await
+}
+
+// --------------------------------------------------------------------------
+// GET /my/agents/:id?edit=limits|listing&cut=1
+// One agent: its listing, its limits, its history, what it spent and was
+// paid this month, and its connection.
+// --------------------------------------------------------------------------
+fn agent_href(id: i64) -> String {
+    format!("{MY_AGENTS}/{id}")
+}
+
+/// The person's own agent, with the limits of the money the switch shows;
+/// never one already removed.
+fn own_agent(st: &AppState, session: &Session, id: i64) -> Result<Agent, AppError> {
+    match st.store.agent(id)? {
+        Some(agent) if agent.account_id == session.account.id && agent.state != AGENT_REMOVED => Ok(agent.for_money(session.account.sandbox)),
+        _ => Err(AppError::NotFound),
+    }
+}
+
+pub(crate) async fn agent_page(st: &AppState, session: &Session, id: i64, open: Open<'_>, listing: crate::listing::Shown<'_>, status: StatusCode) -> Response {
+    let build = async {
+        let agent = own_agent(st, session, id)?;
+        let history = st.store.history(session.account.id)?;
+        let mut vars = crate::listing::section_vars(st, session, &agent, &listing).await?;
+        vars.insert("csrf".into(), json!(session.csrf));
+        vars.insert("a".into(), agent_card(st, session, &agent, &history, &open)?);
+        vars.insert("pay".into(), crate::pay_pages::card_vars(st, session.account.sandbox).await);
+        let earned = crate::mine::earned_this_month(st, session).await;
+        vars.insert("earned".into(), json!(limits::dollars(earned.get(&agent.identity.to_lowercase()).copied().unwrap_or(0))));
+        let screen = screens::by_route("/my/agents/:id");
+        st.views.page(screen.template, screen.title, nav_for(st, "agents", Some(session)), &st.config.origin, vars)
+    };
+    match build.await {
+        Ok(body) => (status, Html(body)).into_response(),
+        Err(e) => AppError::into_response(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct OpenQuery {
+    /// `limits` or `listing`: the form open in place.
+    pub edit: Option<String>,
+    pub cut: Option<String>,
+}
+
+pub async fn my_agent(State(st): State<Shared>, cookies: Cookies, uri: axum::http::Uri, Path(id): Path<i64>, Query(q): Query<OpenQuery>) -> Response {
+    let session = match person(&st, &cookies, uri.path()) {
+        Ok(s) => s,
+        Err(away) => return away,
+    };
+    let open = match (q.edit.as_deref(), q.cut.is_some()) {
+        (Some("limits"), _) => Open { agent_id: Some(id), what: "edit", ..Open::default() },
+        (_, true) => Open { agent_id: Some(id), what: "cut", ..Open::default() },
         _ => Open::default(),
     };
-    page(&st, &session, open, StatusCode::OK).await
+    let listing = crate::listing::Shown { editing: q.edit.as_deref() == Some("listing"), ..Default::default() };
+    agent_page(&st, &session, id, open, listing, StatusCode::OK).await
 }
 
 // --------------------------------------------------------------------------
@@ -221,12 +280,9 @@ pub async fn agent_action(
     if let Err(e) = check_csrf(&session, form.get("csrf").map(String::as_str)) {
         return e.into_response();
     }
-    // Only the person's own agent, and never one already removed.
-    let agent = match st.store.agent(id) {
-        // Its limits are those of the money the switch shows: changed here, they are the ones changed.
-        Ok(Some(agent)) if agent.account_id == session.account.id && agent.state != AGENT_REMOVED => agent.for_money(session.account.sandbox),
-        Ok(_) => return AppError::NotFound.into_response(),
-        Err(e) => return AppError::from(e).into_response(),
+    let agent = match own_agent(&st, &session, id) {
+        Ok(agent) => agent,
+        Err(e) => return e.into_response(),
     };
     let result = match action.as_str() {
         "limits" => return change_limits(&st, &session, &agent, &form).await,
@@ -235,13 +291,13 @@ pub async fn agent_action(
         "cut-off" => match form.get("sure").map(String::as_str) {
             Some("1") => return cut_off(&st, &session, &agent).await,
             // Cutting off is final, so it is asked once more, in the page.
-            _ => return redirect(&format!("{MY_AGENTS}?cut={id}")),
+            _ => return redirect(&format!("{}?cut=1", agent_href(id))),
         },
         "remove" => return remove(&st, &session, &agent).await,
         _ => Err(AppError::NotFound),
     };
     match result {
-        Ok(()) => redirect(MY_AGENTS),
+        Ok(()) => redirect(&agent_href(id)),
         Err(e) => e.into_response(),
     }
 }
@@ -260,13 +316,13 @@ fn set_paused(st: &AppState, session: &Session, agent: &Agent, paused: bool) -> 
 /// back for an in-page confirmation first, and applies when that comes back.
 async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &HashMap<String, String>) -> Response {
     if agent.state != AGENT_CONNECTED {
-        return redirect(MY_AGENTS);
+        return redirect(&agent_href(agent.id));
     }
     let new = match limits::from_form(limits::AGENT, form) {
         Ok(new) => new,
         Err(reason) => {
             let open = Open { agent_id: Some(agent.id), what: "edit", typed: Some(form), error: &reason, ..Open::default() };
-            return page(st, session, open, StatusCode::UNPROCESSABLE_ENTITY).await;
+            return agent_page(st, session, agent.id, open, Default::default(), StatusCode::UNPROCESSABLE_ENTITY).await;
         }
     };
     let changes = limits::changes(limits::AGENT, &agent.limits, &new);
@@ -297,7 +353,7 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
         return e.into_response();
     }
     if confirmed || raises.is_empty() {
-        return redirect(MY_AGENTS);
+        return redirect(&agent_href(agent.id));
     }
     let open = Open {
         agent_id: Some(agent.id),
@@ -308,7 +364,7 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
         ..Open::default()
     };
     // Drawn from the store again, so the lowered limits show as applied.
-    page(st, session, open, StatusCode::OK).await
+    agent_page(st, session, agent.id, open, Default::default(), StatusCode::OK).await
 }
 
 const REGISTRY_DOWN: &str = "Your identity provider could not be reached. Nothing changed. Try again in a moment.";
@@ -318,12 +374,12 @@ const REGISTRY_DOWN: &str = "Your identity provider could not be reached. Nothin
 /// is free again once it is removed from the list.
 async fn cut_off(st: &AppState, session: &Session, agent: &Agent) -> Response {
     if agent.state != AGENT_CONNECTED {
-        return redirect(MY_AGENTS);
+        return redirect(&agent_href(agent.id));
     }
     if let Err(detail) = manager::retire(st, &owner(st, session), agent).await {
         tracing::warn!(agent = %agent.identity, "retiring failed: {detail}");
         let open = Open { agent_id: Some(agent.id), what: "cut", error: REGISTRY_DOWN, ..Open::default() };
-        return page(st, session, open, StatusCode::BAD_GATEWAY).await;
+        return agent_page(st, session, agent.id, open, Default::default(), StatusCode::BAD_GATEWAY).await;
     }
     let done = (|| -> Result<(), AppError> {
         if st.store.set_agent_state(agent.id, AGENT_CUT_OFF)? {
@@ -332,7 +388,7 @@ async fn cut_off(st: &AppState, session: &Session, agent: &Agent) -> Response {
         Ok(())
     })();
     match done {
-        Ok(()) => redirect(MY_AGENTS),
+        Ok(()) => redirect(&agent_href(agent.id)),
         Err(e) => e.into_response(),
     }
 }
@@ -344,7 +400,7 @@ async fn remove(st: &AppState, session: &Session, agent: &Agent) -> Response {
         Ok(true) => redirect(MY_AGENTS),
         Ok(false) => {
             let open = Open { agent_id: Some(agent.id), what: "error", error: REGISTRY_DOWN, ..Open::default() };
-            page(st, session, open, StatusCode::BAD_GATEWAY).await
+            agent_page(st, session, agent.id, open, Default::default(), StatusCode::BAD_GATEWAY).await
         }
         Err(e) => e.into_response(),
     }

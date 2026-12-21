@@ -22,7 +22,6 @@
 <a class="nv sv" href="/overview" style="border-bottom-color: {{ 'currentColor' if nav.active == 'overview' else 'transparent' }}">Overview</a>
 <a class="nv sv" href="/my/deals" style="border-bottom-color: {{ 'currentColor' if nav.active == 'deals' else 'transparent' }}">My deals</a>
 <a class="nv sv" href="/my/agents" style="border-bottom-color: {{ 'currentColor' if nav.active == 'agents' else 'transparent' }}">My agents</a>
-<a class="nv sv" href="/my/listing" style="border-bottom-color: {{ 'currentColor' if nav.active == 'listing' else 'transparent' }}">My listing</a>
 <a class="nv sv" href="/payments" style="border-bottom-color: {{ 'currentColor' if nav.active == 'payments' else 'transparent' }}">Payments</a>
 <span style="flex: 1 1 0"></span>
 {% if nav.csrf is defined %}<form method="post" action="/sandbox" style="display: inline-flex">

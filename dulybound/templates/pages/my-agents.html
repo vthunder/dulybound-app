@@ -1,24 +1,16 @@
-{# From the design canvas screen MyAgents.dc.html, with the states of LimitStates.dc.html
-   (paused, cut off, "Dulybound itself") and the step of Confirm.dc.html.
-   agents: the person's own, each with its limits and its history; one may have something
-   open in place (`open`): edit (the limits form), confirm (before a raise), cut (before
-   cutting off), error.
+{# From the design canvas board MyAgentsNext.dc.html. my_agents.rs: my_agents.
+   agents: the person's own, one row each: its name, what its listing says it does, whether it is on,
+   what it spent of its budget this month and what it was paid this month. A row leads to the
+   agent's own page (my-agent.html).
    gate: why Dulybound cannot manage agents now ("" when it can): not_yet, run_out,
-   withdrawn (at the identity provider), withdrawn_here.
-   pay: the payment method agents pay with or accept (pay_pages.rs).
-   Not drawn: "What it has done", the
-   description of what an agent does, and the "Test credit" stamp.
-   Not on the canvas: the "Cut off" button and its step (the canvas cuts off only at the
-   identity provider). Not decided, so not drawn: confirming on the device. #}
+   withdrawn (at the identity provider), withdrawn_here. #}
 {% extends "base.html" %}
 {% block content %}
 <main class="wrap" style="gap: 24px">
 
-<div class="row between top">
-<div class="stack-s grow" style="flex-basis: 420px; max-width: 760px">
+<div class="row between">
 <h1 class="h1">My agents</h1>
-</div>
-{% if any_running %}<form method="post" action="/my/agents/pause-all"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn raise" type="submit" style="background: #141214; color: #fffdf6">Pause all agents</button></form>{% endif %}
+{% if any_running %}<form method="post" action="/my/agents/pause-all"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit" style="background: #141214; color: #fffdf6">Pause all</button></form>{% endif %}
 </div>
 {% if apps %}<div class="plain row between"><span class="sm">Apps connected: {{ apps }}.</span><form method="post" action="/my/agents/disconnect-apps"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Disconnect apps</button></form></div>{% endif %}
 
@@ -33,109 +25,19 @@
 {% endif %}
 
 {% if agents %}
-<div class="grid-w" style="align-items: start">
+<section class="card">
+<div class="row" style="padding-bottom: 8px">
+<span class="lbl grow" style="flex-basis: 380px">Agent</span><span style="flex: 0 0 110px"></span><span class="lbl" style="flex: 0 0 210px; text-align: right">Spent this month</span><span class="lbl" style="flex: 0 0 170px; text-align: right">Earned this month</span>
+</div>
 {% for a in agents %}
-<section class="card stack" id="agent-{{ a.id }}">
-<div class="row between">
-<div class="row"><h2 class="h1">{{ a.display }}</h2>{% if a.cut_off %}<span class="stamp t-cut">Cut off</span>{% elif a.paused %}<span class="stamp t-paused">Paused</span>{% else %}<span class="stamp">Active</span>{% endif %}</div>
-{% if not a.cut_off %}<form method="post" action="/my/agents/{{ a.id }}/{{ 'resume' if a.paused else 'pause' }}"><input type="hidden" name="csrf" value="{{ csrf }}">{% if a.paused %}<button class="btn btn-p" type="submit">Resume</button>{% else %}<button class="btn" type="submit" style="background: #141214; color: #fffdf6">Pause</button>{% endif %}</form>{% endif %}
-</div>
-{% if a.cut_off %}
-<p class="sm">{% if a.cut_off_there %}Cut off at your identity provider{% else %}Cut off by you{% endif %} on <span class="id">{{ a.since }}</span>.</p>
-{% elif a.paused %}
-<p class="sm">Paused by you on <span class="id">{{ a.since }}</span>.</p>
-{% endif %}
-<p class="sm mut">Connected from &ldquo;{{ a.label }}&rdquo;. <a href="{{ a.href }}">Its public page</a></p>
-{% if a.open == "error" %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
-
-{% if a.open == "edit" %}
-<form class="card raise stack" method="post" action="/my/agents/{{ a.id }}/limits">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<div class="row between"><span class="lbl">Limits</span><span class="sm mut">Editing</span></div>
-<div>
-<p class="lbl" style="padding: 12px 0 4px">When buying</p>
-<div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" name="budget" type="text" value="{{ a.values.budget }}"><span>per month</span></div><span class="sm mut">Was {{ a.limits.budget }}</span></div>
-<div class="line"><label class="lbl" for="single_deal">Largest single deal</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ a.values.single_deal }}"></div><span class="sm mut">Was {{ a.limits.single_deal }}</span></div>
-<p class="lbl" style="padding: 12px 0 4px">When selling</p>
-<div class="line"><label class="lbl" for="max_job">Largest job</label><div class="row grow"><input class="in in-s" id="max_job" name="max_job" type="text" value="{{ a.values.max_job }}"></div><span class="sm mut">{% if a.limits.max_job == "$0.00" %}No limit now{% else %}Was {{ a.limits.max_job }}{% endif %}</span></div>
-<div class="line"><label class="lbl" for="refuse_open_debt">Buyers with an unpaid debt</label><div class="row grow"><select class="in" id="refuse_open_debt" name="refuse_open_debt"><option value="1"{% if a.values.refuse_open_debt == "1" %} selected{% endif %}>refuse them</option><option value="0"{% if a.values.refuse_open_debt == "0" %} selected{% endif %}>work for them</option></select></div></div>
-<p class="lbl" style="padding: 12px 0 4px">Either way</p>
-<div class="line"><label class="lbl" for="min_rating">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="min_rating" name="min_rating" type="text" value="{{ a.values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Was {{ a.limits.min_rating }}</span></div>
-<div class="line"><label class="lbl" for="held">Proposes paying</label><div class="row grow"><select class="in" id="held" name="held"><option value="0"{% if a.values.held == "0" %} selected{% endif %}>when the work is done</option><option value="1"{% if a.values.held == "1" %} selected{% endif %}>with a card hold</option></select></div><span class="sm mut">Default for new deals</span></div>
-<div class="line"><label class="lbl" for="deliver_hours">Time to deliver</label><div class="row grow"><input class="in" id="deliver_hours" name="deliver_hours" type="text" value="{{ a.values.deliver_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.deliver_hours }}</span></div>
-<div class="line"><label class="lbl" for="review_hours">Time to review</label><div class="row grow"><input class="in" id="review_hours" name="review_hours" type="text" value="{{ a.values.review_hours }}" style="max-width: 72px"><span>hours</span></div><span class="sm mut">Was {{ a.limits.review_hours }}</span></div>
-<div class="line"><label class="lbl" for="max_revisions">Rounds of changes</label><div class="row grow"><input class="in" id="max_revisions" name="max_revisions" type="text" value="{{ a.values.max_revisions }}" style="max-width: 72px"><span>at most</span></div><span class="sm mut">Was {{ a.limits.max_revisions }}</span></div>
-{% if pay.here %}<div class="line"><span class="lbl">Payment method</span><span class="grow">{{ pay.method }}</span></div>{% endif %}
-</div>
-{% if a.error %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
-<div class="plain sm">Raising a limit asks you to confirm. Lowering takes effect at once.</div>
-<div class="row"><button class="btn btn-p" type="submit">Save changes</button><a class="btn" href="/my/agents">Cancel</a></div>
-</form>
-
-{% elif a.open == "confirm" %}
-<form class="card raise stack" method="post" action="/my/agents/{{ a.id }}/limits">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="hidden" name="confirmed" value="1">
-{% for key, value in a.values|items %}<input type="hidden" name="{{ key }}" value="{{ value }}">
+<a class="li row" href="/my/agents/{{ a.id }}" style="color: #141214; text-decoration: none">
+<div class="grow" style="flex-basis: 380px"><p class="b">{{ a.display }}</p>{% if a.summary %}<p class="sm mut">{{ a.summary }}</p>{% endif %}</div>
+<span style="flex: 0 0 110px">{% if a.cut_off %}<span class="stamp t-cut">Cut off</span>{% elif a.paused %}<span class="stamp t-paused">Paused</span>{% else %}<span class="stamp">On</span>{% endif %}</span>
+<span class="sm" style="flex: 0 0 210px; text-align: right">{% if a.budget %}<span class="id">{{ a.budget.used }}</span> of <span class="id">{{ a.budget.of }}</span>{% endif %}</span>
+<span class="sm" style="flex: 0 0 170px; text-align: right"><span class="id">{{ a.earned }}</span></span>
+</a>
 {% endfor %}
-<h3 class="h2">Confirm this change</h3>
-<div class="plain stack-s">
-<span class="lbl">You are about to</span>
-<p class="b">{{ a.sentence }}</p>
-</div>
-{% if a.lowered %}<p class="sm">What you lowered has already taken effect.</p>{% endif %}
-<div class="row"><button class="btn btn-p" type="submit">Confirm</button><a class="btn" href="/my/agents">Cancel</a></div>
-</form>
-
-{% elif a.open == "cut" %}
-<form class="card raise stack" method="post" action="/my/agents/{{ a.id }}/cut-off" style="border-top: 10px solid #cf4127">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<input type="hidden" name="sure" value="1">
-<h3 class="h2">Cut off {{ a.display }}</h3>
-<div class="plain stack-s">
-<span class="lbl">You are about to</span>
-<p class="b">Cut off {{ a.display }} for good.</p>
-</div>
-<p class="sm">This cannot be undone.</p>
-{% if a.error %}<p class="plain sm b" role="alert">{{ a.error }}</p>{% endif %}
-<div class="row"><button class="btn btn-p" type="submit">Cut off</button><a class="btn" href="/my/agents">Cancel</a></div>
-</form>
-{% endif %}
-
-<div>
-<div class="row between" style="padding-bottom: 8px"><span class="lbl">Limits</span>{% if not a.cut_off and a.open != "edit" %}<a class="btn" href="/my/agents?edit={{ a.id }}#agent-{{ a.id }}">Change limits</a>{% endif %}</div>
-<div class="li row between"><span class="sm">Budget</span><span class="id">{{ a.limits.budget }} PER MONTH</span></div>
-<div class="li row between"><span class="sm">Largest single deal</span><span class="id">{{ a.limits.single_deal }}</span></div>
-<div class="li row between"><span class="sm">Largest job</span><span class="id">{% if a.limits.max_job == "$0.00" %}NO LIMIT{% else %}{{ a.limits.max_job }}{% endif %}</span></div>
-<div class="li row between"><span class="sm">Buyers with an unpaid debt</span><span class="sm">{% if a.limits.refuse_open_debt == "1" %}Refused{% else %}Worked for{% endif %}</span></div>
-<div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated {{ a.limits.min_rating }} or higher</span></div>
-<div class="li row between"><span class="sm">New deals</span><span class="sm">{% if a.limits.held == "1" %}Card hold{% else %}Paid when the work is done{% endif %}, {{ a.limits.deliver_hours }} h to deliver, {{ a.limits.review_hours }} h to review, up to {{ a.limits.max_revisions }} rounds of changes</span></div>
-{% if pay.here %}<div class="li row between"><span class="sm">Payment method</span><span class="sm">{{ pay.method }}</span></div>{% endif %}
-</div>
-{% if a.budget %}
-<div class="stack-s">
-<div class="row between"><span class="lbl">Budget used this month</span><span class="sm"><span class="id">{{ a.budget.used }}</span> of <span class="id">{{ a.budget.of }}</span></span></div>
-<div class="bar" role="img" aria-label="{{ a.budget.used }} used of {{ a.budget.of }}"><div style="width: {{ a.budget.pct }}%; background: #141214"></div></div>
-<span class="sm mut"><span class="id">{{ a.budget.left }}</span> left until {{ a.budget.until }}. Fees count.</span>
-</div>
-{% endif %}
-<div>
-<span class="lbl">History</span>
-{% for h in a.history %}
-<div class="tl"{% if loop.first %} style="margin-top: 8px"{% endif %}><span class="dot"></span><div class="grow"><p class="sm b">{{ h.what }}</p>{% if h.detail %}<p class="sm mut">{{ h.detail }}</p>{% endif %}</div><span class="id mut">{{ h.when }}</span></div>
-{% endfor %}
-</div>
-<div class="row">
-{% if a.cut_off %}
-<form method="post" action="/my/agents/{{ a.id }}/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Remove from this list</button></form>
-{% else %}
-<form method="post" action="/my/agents/{{ a.id }}/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Remove {{ a.display }}</button></form>
-{% if a.open != "cut" %}<a class="btn" href="/my/agents?cut={{ a.id }}#agent-{{ a.id }}">Cut off</a>{% endif %}
-{% endif %}
-</div>
 </section>
-{% endfor %}
-</div>
 {% endif %}
 
 <section class="plain stack-s">

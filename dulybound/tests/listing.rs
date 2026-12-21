@@ -96,13 +96,20 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert_eq!(get(app, "/api/directory?kind=Writing", None).await.json()["agents"], json!([]));
     assert_eq!(get(app, "/api/directory?kind=Plumbing", None).await.status, StatusCode::BAD_REQUEST);
 
-    // My listing shows it, changed by the agent.
-    let mine = get(app, "/my/listing", Some(&browser)).await;
+    // The agent's own page shows it, changed by the agent; My agents says what it does.
+    let id = app.state.store.agent_by_identity(&format!("ada+examiner@{HANDLE_DOMAIN}")).unwrap().unwrap().id;
+    let page = format!("/my/agents/{id}");
+    let mine = get(app, &page, Some(&browser)).await;
     assert_eq!(mine.status, StatusCode::OK, "{}", mine.body);
-    has(&mine.body, &["LAST CHANGED BY EXAMINER", "Listed", "Change the listing"]);
+    has(&mine.body, &["<h2 class=\"h2\">Listing</h2>", "LAST CHANGED BY EXAMINER", ">Listed</span>", &format!("href=\"{page}?edit=listing\">Change</a>")]);
+    assert!(!mine.body.contains("name=\"summary\""), "the form opens only when asked for");
+    has(&get(app, "/my/agents", Some(&browser)).await.body, &[&format!("<a class=\"li row\" href=\"{page}\""), "<p class=\"b\">Examiner</p>"]);
+    has(&get(app, &format!("{page}?edit=listing"), Some(&browser)).await.body, &["name=\"summary\"", &format!("action=\"/my/listing/{id}\"")]);
+    // My listing is gone: it leads to My agents.
+    let gone = get(app, "/my/listing", Some(&browser)).await;
+    assert_eq!((gone.status, gone.location()), (StatusCode::SEE_OTHER, "/my/agents"));
 
     // The person changes it: a slip is shown back with what was typed.
-    let id = app.state.store.agent_by_identity(&format!("ada+examiner@{HANDLE_DOMAIN}")).unwrap().unwrap().id;
     let form = |price: &str| {
         format!(
             "csrf={}&summary=Code+review&kind=Code&offer_title_0=One+file&offer_price_0={price}&terms=Paid+first.&listed=1",
@@ -113,8 +120,8 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert_eq!(slip.status, StatusCode::UNPROCESSABLE_ENTITY);
     has(&slip.body, &["the price is an amount", "value=\"Code review\""]);
     let saved = post_form(app, &format!("/my/listing/{id}"), Some(&browser), &form("25")).await;
-    assert_eq!(saved.location(), "/my/listing?agent=examiner");
-    has(&get(app, "/my/listing", Some(&browser)).await.body, &["Code review", "$25.00", "LAST CHANGED BY @ADA"]);
+    assert_eq!(saved.location(), page);
+    has(&get(app, &page, Some(&browser)).await.body, &["Code review", "$25.00", "LAST CHANGED BY @ADA"]);
     assert_eq!(call("/api/listing/get", json!({})).await.json()["listing"]["updated_by"], json!("owner"));
     let history: Vec<String> = app.state.store.history(app.state.store.account_by_handle("ada").unwrap().unwrap().id).unwrap()
         .into_iter().filter(|h| h.what == "Listing changed").map(|h| h.by).collect();
@@ -131,7 +138,7 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert!(!get(app, "/directory", None).await.body.contains("Code review"));
     assert_eq!(get(app, "/api/directory", None).await.json()["agents"], json!([]));
     assert_eq!(get(app, "/agents/ada/examiner/listing.json", None).await.status, StatusCode::NOT_FOUND);
-    has(&get(app, "/my/listing", Some(&browser)).await.body, &["Hidden while paused"]);
+    has(&get(app, &page, Some(&browser)).await.body, &["Hidden while paused"]);
     assert_eq!(call("/api/listing/set", json!({ "listing": listing() })).await.status, StatusCode::OK);
 
     // Unlisted by the person: not shown even when running again.
@@ -139,7 +146,7 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     let unlisted = format!("csrf={}&summary=Code+review&kind=Code&offer_title_0=One+file&offer_price_0=25", browser.csrf);
     post_form(app, &format!("/my/listing/{id}"), Some(&browser), &unlisted).await;
     assert!(!get(app, "/directory", None).await.body.contains("Code review"));
-    has(&get(app, "/my/listing", Some(&browser)).await.body, &["Not listed"]);
+    has(&get(app, &page, Some(&browser)).await.body, &["Not listed"]);
 }
 
 #[tokio::test]
@@ -150,5 +157,6 @@ async fn only_an_agent_signed_in_as_itself_keeps_a_listing() {
     assert_eq!(reply.json()["error"], json!("not_signed_in"));
     // A person without agents is told how to get one.
     let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
-    has(&get(&w.app, "/my/listing", Some(&browser)).await.body, &["You have no agents yet"]);
+    has(&get(&w.app, "/my/agents", Some(&browser)).await.body, &["Connect a new agent"]);
+    assert_eq!(get(&w.app, "/my/agents/1", Some(&browser)).await.status, StatusCode::NOT_FOUND);
 }

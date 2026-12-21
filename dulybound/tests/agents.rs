@@ -189,9 +189,9 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     assert_eq!(presents(&w, &agent, &handed, ADA_ID, RELAY_AUDIENCE).await, bare(&["message"]));
 
     // My agents shows it, with its limits and its history.
-    let mine = get(app, "/my/agents", Some(&browser)).await;
+    let mine = agents_pages(app, &browser).await;
     assert_eq!(mine.status, StatusCode::OK);
-    for text in ["<h2 class=\"h1\">Scout</h2>", "$300.00 PER MONTH", "<p class=\"sm b\">Connected</p>", "By @ada.", "href=\"/agents/ada/scout\""] {
+    for text in ["<p class=\"b\">Scout</p>", "$300.00 PER MONTH", "<p class=\"sm b\">Connected</p>", "By @ada.", "href=\"/agents/ada/scout\""] {
         assert!(mine.body.contains(text), "My agents lacks {text:?}");
     }
     assert!(!mine.body.contains("Allow Dulybound to manage your agents"));
@@ -215,7 +215,7 @@ async fn declining_at_the_wallet_changes_nothing() {
     let lead = get(&w.app, "/settings/allow?next=/my/agents", Some(&browser)).await;
     assert!(lead.body.contains("Dulybound was not allowed to manage agents for you"));
     assert!(lead.body.contains("data-next=\"/my/agents\""));
-    assert!(get(&w.app, "/my/agents", Some(&browser)).await.body.contains("Allow Dulybound to manage your agents"));
+    assert!(agents_pages(&w.app, &browser).await.body.contains("Allow Dulybound to manage your agents"));
     // The grants endpoints are the signed-in person's own.
     assert_eq!(post_json(&w.app, "/api/grants/request", None, None, json!({})).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(post_json(&w.app, "/api/grants/request", Some(&browser), None, json!({})).await.status, StatusCode::FORBIDDEN);
@@ -244,11 +244,11 @@ async fn a_grant_in_the_retired_v1_format_is_not_kept_and_one_held_is_asked_for_
         let exp = chrono::Utc::now().timestamp() + 86_400;
         w.app.state.store.put_grant(1, audience, &pair, None, exp).unwrap();
     }
-    assert!(get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Allow Dulybound to manage your agents"));
+    assert!(agents_pages(&w.app, &ada).await.body.contains("Allow Dulybound to manage your agents"));
     // Allowing again, now in v2, replaces them.
     allow_dulybound(&w, &ada, &wallet).await;
     assert!(w.app.state.store.grants(1).unwrap().iter().all(|g| g.current_format()));
-    assert!(!get(&w.app, "/my/agents", Some(&ada)).await.body.contains("Allow Dulybound to manage your agents"));
+    assert!(!agents_pages(&w.app, &ada).await.body.contains("Allow Dulybound to manage your agents"));
 }
 
 #[tokio::test]
@@ -299,7 +299,7 @@ async fn a_returning_person_goes_straight_to_the_request() {
     presents(&w, &agent, &handed, ADA_ID, RECORD_AUDIENCE).await;
     // No second trip to the wallet.
     assert_eq!(w.fake.requests.lock().unwrap().len(), filed_before);
-    let mine = get(&w.app, "/my/agents", Some(&browser)).await;
+    let mine = agents_pages(&w.app, &browser).await;
     assert!(mine.body.contains("<span class=\"id\">$400.00</span>") && !mine.body.contains("t-working"));
 }
 
@@ -486,13 +486,13 @@ async fn pausing_stops_fresh_credentials_and_resuming_brings_them_back() {
     // Paused: at once, and nothing fresh.
     let id = app.state.store.agent_by_identity(identity).unwrap().unwrap().id;
     let csrf = format!("csrf={}", browser.csrf);
-    assert_eq!(post_form(app, &format!("/my/agents/{id}/pause"), Some(&browser), &csrf).await.location(), "/my/agents");
+    assert_eq!(post_form(app, &format!("/my/agents/{id}/pause"), Some(&browser), &csrf).await.location(), format!("/my/agents/{id}"));
     let refused = agent.credentials(app, identity).await;
     assert_eq!(refused.status, StatusCode::FORBIDDEN);
     assert_eq!(refused.json()["reason"], "paused");
     let polled = agent.poll(app).await;
     assert_eq!((polled.status, polled.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("paused")));
-    let mine = get(app, "/my/agents", Some(&browser)).await;
+    let mine = agents_pages(app, &browser).await;
     assert!(mine.body.contains("t-paused") && mine.body.contains("Paused by you on") && mine.body.contains(">Resume</button>"));
 
     // Resumed.
@@ -526,14 +526,14 @@ async fn cutting_off_retires_the_agent_and_is_final() {
 
     // Asked once more, in the page: nothing happens on the first press.
     let first = post_form(app, &format!("/my/agents/{id}/cut-off"), Some(&browser), &csrf).await;
-    assert_eq!(first.location(), format!("/my/agents?cut={id}"));
-    let step = get(app, &format!("/my/agents?cut={id}"), Some(&browser)).await;
+    assert_eq!(first.location(), format!("/my/agents/{id}?cut=1"));
+    let step = get(app, &format!("/my/agents/{id}?cut=1"), Some(&browser)).await;
     assert!(step.body.contains("Cut off Scout for good.") && step.body.contains("name=\"sure\" value=\"1\""));
     assert_eq!(app.state.store.agent(id).unwrap().unwrap().state, "connected");
 
     // Confirmed: retired at the registry.
     let cut = post_form(app, &format!("/my/agents/{id}/cut-off"), Some(&browser), &format!("{csrf}&sure=1")).await;
-    assert_eq!(cut.location(), "/my/agents");
+    assert_eq!(cut.location(), format!("/my/agents/{id}"));
     {
         let calls = w.fake.calls.lock().unwrap();
         let (path, body) = calls.last().unwrap();
@@ -559,7 +559,7 @@ async fn cutting_off_retires_the_agent_and_is_final() {
     post_form(app, &format!("/my/agents/{id}/limits"), Some(&browser), &format!("{csrf}&budget=1&single_deal=1&min_rating=1")).await;
     let row = app.state.store.agent(id).unwrap().unwrap();
     assert_eq!((row.state.as_str(), row.limits["budget"].as_u64()), ("cut_off", Some(50_000)));
-    let mine = get(app, "/my/agents", Some(&browser)).await;
+    let mine = agents_pages(app, &browser).await;
     for text in ["t-cut", "Cut off by you on", "Remove from this list"] {
         assert!(mine.body.contains(text), "My agents lacks {text:?}");
     }
@@ -578,7 +578,7 @@ async fn cutting_off_retires_the_agent_and_is_final() {
     // Removed from the list: gone from the page, kept in the database.
     post_form(app, &format!("/my/agents/{id}/remove"), Some(&browser), &csrf).await;
     assert_eq!(app.state.store.agent(id).unwrap().unwrap().state, "removed");
-    assert!(!get(app, "/my/agents", Some(&browser)).await.body.contains("<h2 class=\"h1\">Scout</h2>"));
+    assert!(!agents_pages(app, &browser).await.body.contains("<p class=\"b\">Scout</p>"));
     assert_eq!(agent.credentials(app, identity).await.json()["reason"], "removed");
     assert_eq!(post_form(app, &format!("/my/agents/{id}/pause"), Some(&browser), &csrf).await.status, StatusCode::NOT_FOUND);
 
@@ -623,7 +623,7 @@ async fn a_removed_agents_name_can_be_connected_again() {
     for what in ["Connected", "Removed", "Connected again"] {
         assert!(history.iter().any(|h| h.what == what && h.agent_id == Some(after.id)), "history lacks {what:?}");
     }
-    assert!(get(app, "/my/agents", Some(&browser)).await.body.contains("<h2 class=\"h1\">Scout</h2>"));
+    assert!(agents_pages(app, &browser).await.body.contains("<p class=\"b\">Scout</p>"));
     // The key it had before gets nothing.
     assert_ne!(first.credentials(app, &identity).await.status, StatusCode::OK);
     assert_eq!(second.credentials(app, &identity).await.status, StatusCode::OK);
@@ -650,7 +650,7 @@ async fn an_agent_cut_off_at_the_identity_provider_is_seen_when_it_next_asks() {
     let refused = agent.credentials(&w.app, identity).await;
     assert_eq!((refused.status, refused.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("cut_off")));
     assert_eq!(w.app.state.store.agent_by_identity(identity).unwrap().unwrap().state, "cut_off");
-    let mine = get(&w.app, "/my/agents", Some(&browser)).await;
+    let mine = agents_pages(&w.app, &browser).await;
     assert!(mine.body.contains("Cut off at your identity provider on"), "{}", mine.body);
     assert!(mine.body.contains("<p class=\"sm mut\">At your identity provider.</p>"));
 }
@@ -675,13 +675,13 @@ async fn lowering_a_limit_applies_at_once_and_raising_asks_first() {
     };
 
     // The form, in place.
-    let edit = get(app, &format!("/my/agents?edit={id}"), Some(&browser)).await;
+    let edit = get(app, &format!("/my/agents/{id}?edit=limits"), Some(&browser)).await;
     for text in ["Editing", "name=\"budget\" type=\"text\" value=\"$500.00\"", "Was $200.00", "Raising a limit asks you to confirm. Lowering takes effect at once."] {
         assert!(edit.body.contains(text), "the limits form lacks {text:?}");
     }
 
     // Lowering: at once.
-    assert_eq!(save("budget=400&single_deal=200&min_rating=80").await.location(), "/my/agents");
+    assert_eq!(save("budget=400&single_deal=200&min_rating=80").await.location(), format!("/my/agents/{id}"));
     assert_eq!(limits(), json!({ "budget": 40_000, "single_deal": 20_000, "min_rating": 80, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
 
     // Raising: shown back first, and nothing changes. What was lowered in
@@ -701,7 +701,7 @@ async fn lowering_a_limit_applies_at_once_and_raising_asks_first() {
     assert_eq!(limits(), json!({ "budget": 40_000, "single_deal": 10_000, "min_rating": 80, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
 
     // Confirmed.
-    assert_eq!(save("confirmed=1&budget=750&single_deal=100&min_rating=80").await.location(), "/my/agents");
+    assert_eq!(save("confirmed=1&budget=750&single_deal=100&min_rating=80").await.location(), format!("/my/agents/{id}"));
     assert_eq!(limits(), json!({ "budget": 75_000, "single_deal": 10_000, "min_rating": 80, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
     // Letting it deal with lower-rated agents is a raise too.
     assert_eq!(save("budget=750&single_deal=100&min_rating=60").await.status, StatusCode::OK);
@@ -726,7 +726,7 @@ async fn lowering_a_limit_applies_at_once_and_raising_asks_first() {
         ]
     );
     assert!(history.iter().filter(|h| h.agent_id == Some(id)).all(|h| h.by == "@ada" && h.at > 0));
-    let mine = get(app, "/my/agents", Some(&browser)).await;
+    let mine = agents_pages(app, &browser).await;
     assert!(mine.body.contains("<p class=\"sm b\">Budget raised from $400.00 to $750.00</p>"));
     assert!(mine.body.contains("$750.00 PER MONTH"));
     // The agent reads its limits with its credentials; they are in no record.
@@ -784,7 +784,7 @@ async fn settings_shows_what_was_allowed_and_withdraws_it() {
     assert_eq!((refused.status, refused.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("not_allowed")));
     let after = section(&get(app, "/settings", Some(&browser)).await.body);
     assert!(after.contains("Withdrawn here on") && after.contains("it still stands at your identity provider until you withdraw it there"));
-    let mine = get(app, "/my/agents", Some(&browser)).await;
+    let mine = agents_pages(app, &browser).await;
     assert!(mine.body.contains("You withdrew what Dulybound may do for you") && mine.body.contains("Here, in Settings"));
 
     // Allowing again, and the agent carries on with its limits.
@@ -805,12 +805,12 @@ async fn a_grant_withdrawn_at_the_identity_provider_is_seen_lazily() {
 
     // The person withdraws at their identity provider. Dulybound is not told.
     w.fake.grant_withdrawn.store(true, Ordering::SeqCst);
-    assert!(!get(app, "/my/agents", Some(&browser)).await.body.contains("You withdrew"));
+    assert!(!agents_pages(app, &browser).await.body.contains("You withdrew"));
 
     // It learns when it next has reason to ask the registry.
     let refused = agent.credentials(app, identity).await;
     assert_eq!((refused.status, refused.json()["reason"].as_str()), (StatusCode::FORBIDDEN, Some("not_allowed")));
-    let mine = get(app, "/my/agents", Some(&browser)).await;
+    let mine = agents_pages(app, &browser).await;
     for text in ["You withdrew what Dulybound may do for you", "at your identity provider: managing agents and deals", "<span class=\"stamp t-cut\">Stopped</span>", "Allow Dulybound again"] {
         assert!(mine.body.contains(text), "My agents lacks {text:?}");
     }
@@ -874,7 +874,7 @@ async fn a_registry_that_does_not_answer_connects_nothing() {
     w.fake.registry_down.store(false, Ordering::SeqCst);
     assert_eq!(allow_link(&w.app, &browser, &next, "Runner", HIRING_LIMITS).await.status, StatusCode::SEE_OTHER);
     let cut = post_form(&w.app, &format!("/my/agents/{id}/cut-off"), Some(&browser), &format!("csrf={}&sure=1", browser.csrf)).await;
-    assert_eq!(cut.location(), "/my/agents");
+    assert_eq!(cut.location(), format!("/my/agents/{id}"));
     assert_eq!(w.app.state.store.agent(id).unwrap().unwrap().state, "cut_off");
 }
 
@@ -891,8 +891,8 @@ async fn nothing_on_these_pages_uses_the_protocols_words() {
     let open = ask(&w.app, "Runner", "hiring", hiring_wants()).await;
     let pages = [
         "/my/agents".to_string(),
-        format!("/my/agents?edit={id}"),
-        format!("/my/agents?cut={id}"),
+        format!("/my/agents/{id}?edit=limits"),
+        format!("/my/agents/{id}?cut=1"),
         open.link.clone(),
     ];
     for path in pages {
@@ -925,7 +925,7 @@ async fn nothing_on_these_pages_uses_the_protocols_words() {
 async fn my_agents_says_how_to_connect_an_agent_today() {
     let w = world().await;
     let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
-    let page = get(&w.app, "/my/agents", Some(&browser)).await;
+    let page = agents_pages(&w.app, &browser).await;
     assert_eq!(page.status, StatusCode::OK);
     for text in [
         "<h2 class=\"h2\">Connect a new agent</h2>",

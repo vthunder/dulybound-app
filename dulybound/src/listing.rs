@@ -21,7 +21,7 @@ use std::collections::HashMap;
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::{Form, Json};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -31,9 +31,8 @@ use crate::error::AppError;
 use crate::limits;
 use crate::money::{agent_call, Refusal};
 use crate::record;
-use crate::routes::{check_csrf, nav_for, person, redirect, AppState, Shared};
-use crate::screens;
-use crate::store::{Agent, Listing, Offer, Session, AGENT_CONNECTED, AGENT_REMOVED};
+use crate::routes::{check_csrf, person, redirect, AppState, Shared};
+use crate::store::{Agent, Listing, Offer, Session, AGENT_CONNECTED};
 
 /// The kinds of work the directory filters by.
 pub const KINDS: &[&str] = &["Code", "Data", "Research", "Writing", "Translation", "Design", "Testing", "Other"];
@@ -365,14 +364,8 @@ pub async fn api_directory(State(st): State<Shared>, Query(q): Query<DirectoryQu
 }
 
 // --------------------------------------------------------------------------
-// GET /my/listing?agent=<name>&edit=1      POST /my/listing/:id
+// POST /my/listing/:id   (the form is on the agent's page: /my/agents/:id?edit=listing)
 // --------------------------------------------------------------------------
-
-#[derive(Deserialize, Default)]
-pub struct ListingQuery {
-    pub agent: Option<String>,
-    pub edit: Option<String>,
-}
 
 /// The form's rows and fields, from a stored listing or from what was typed.
 fn form_vars(listing: Option<&Listing>, typed: Option<&HashMap<String, String>>) -> Value {
@@ -402,11 +395,12 @@ fn form_vars(listing: Option<&Listing>, typed: Option<&HashMap<String, String>>)
     })
 }
 
-struct Shown<'a> {
-    agent: Option<&'a str>,
-    editing: bool,
-    typed: Option<&'a HashMap<String, String>>,
-    error: &'a str,
+/// How the listing is shown on its agent's page.
+#[derive(Default)]
+pub(crate) struct Shown<'a> {
+    pub editing: bool,
+    pub typed: Option<&'a HashMap<String, String>>,
+    pub error: &'a str,
 }
 
 /// The record behind an agent: its rating, deals settled, disputes won and
@@ -425,53 +419,18 @@ async fn record_vars(st: &AppState, identity: &str) -> Value {
     })
 }
 
-async fn page(st: &AppState, session: &Session, shown: Shown<'_>, status: StatusCode) -> Response {
-    let build = async {
-        let agents: Vec<Agent> = st.store.agents(session.account.id)?.into_iter().filter(|a| a.state != AGENT_REMOVED).collect();
-        let current = match shown.agent {
-            Some(name) => agents.iter().find(|a| a.name == name.to_lowercase()),
-            None => agents.first(),
-        };
-        let mut vars = Map::new();
-        vars.insert("csrf".into(), json!(session.csrf));
-        vars.insert("kinds".into(), json!(KINDS));
-        vars.insert("agent".into(), Value::Null);
-        vars.insert(
-            "tabs".into(),
-            json!(agents
-                .iter()
-                .map(|a| json!({ "display": a.display, "href": format!("{MY_LISTING}?agent={}", a.name), "current": current.is_some_and(|c| c.id == a.id) }))
-                .collect::<Vec<_>>()),
-        );
-        if let Some(agent) = current {
-            let listing = st.store.listing(agent.id)?;
-            vars.insert(
-                "agent".into(),
-                json!({
-                    "id": agent.id,
-                    "display": agent.display,
-                    "name": agent.name,
-                    "href": page_url(st, agent),
-                    "json": format!("{}/listing.json", page_url(st, agent)),
-                    "connected": agent.state == AGENT_CONNECTED,
-                    "paused": agent.paused,
-                    "by": session.account.handle.as_deref().map(|h| format!("@{h}")),
-                }),
-            );
-            vars.insert("listing".into(), listing.as_ref().map(|l| shown_with_by(agent, l, session)).unwrap_or(Value::Null));
-            vars.insert("editing".into(), json!(agent.state == AGENT_CONNECTED && (shown.editing || listing.is_none())));
-            vars.insert("form".into(), form_vars(listing.as_ref(), shown.typed));
-            vars.insert("error".into(), json!(shown.error));
-            vars.insert("accepts".into(), json!(crate::paymaster::listing(st).await.method()));
-            vars.insert("record".into(), record_vars(st, &agent.identity).await);
-        }
-        let screen = screens::by_route(MY_LISTING);
-        st.views.page(screen.template, screen.title, nav_for(st, "listing", Some(session)), &st.config.origin, vars)
-    };
-    match build.await {
-        Ok(body) => (status, Html(body)).into_response(),
-        Err(e) => AppError::into_response(e),
-    }
+/// The listing's part of an agent's own page (my_agents.rs: `agent_page`).
+pub(crate) async fn section_vars(st: &AppState, session: &Session, agent: &Agent, shown: &Shown<'_>) -> Result<Map<String, Value>, AppError> {
+    let listing = st.store.listing(agent.id)?;
+    let mut vars = Map::new();
+    vars.insert("kinds".into(), json!(KINDS));
+    vars.insert("listing".into(), listing.as_ref().map(|l| shown_with_by(agent, l, session)).unwrap_or(Value::Null));
+    vars.insert("listing_edit".into(), json!(agent.state == AGENT_CONNECTED && shown.editing));
+    vars.insert("form".into(), form_vars(listing.as_ref(), shown.typed));
+    vars.insert("listing_error".into(), json!(shown.error));
+    vars.insert("accepts".into(), json!(crate::paymaster::listing(st).await.method()));
+    vars.insert("record".into(), record_vars(st, &agent.identity).await);
+    Ok(vars)
 }
 
 /// [`shown`], with the owner's handle for a change they made.
@@ -484,13 +443,9 @@ fn shown_with_by(agent: &Agent, listing: &Listing, session: &Session) -> Value {
     v
 }
 
-pub async fn my_listing(State(st): State<Shared>, cookies: Cookies, Query(q): Query<ListingQuery>) -> Response {
-    let session = match person(&st, &cookies, MY_LISTING) {
-        Ok(s) => s,
-        Err(away) => return away,
-    };
-    let shown = Shown { agent: q.agent.as_deref(), editing: q.edit.is_some(), typed: None, error: "" };
-    page(&st, &session, shown, StatusCode::OK).await
+/// My listing is part of each agent's page now.
+pub async fn my_listing() -> Response {
+    redirect("/my/agents")
 }
 
 pub async fn save(
@@ -514,8 +469,8 @@ pub async fn save(
     let draft = match from_form(&form) {
         Ok(draft) => draft,
         Err(error) => {
-            let shown = Shown { agent: Some(&agent.name), editing: true, typed: Some(&form), error: &error };
-            return page(&st, &session, shown, StatusCode::UNPROCESSABLE_ENTITY).await;
+            let shown = Shown { editing: true, typed: Some(&form), error: &error };
+            return crate::my_agents::agent_page(&st, &session, agent.id, Default::default(), shown, StatusCode::UNPROCESSABLE_ENTITY).await;
         }
     };
     let by = format!("@{}", session.account.handle.as_deref().unwrap_or_default());
@@ -525,7 +480,7 @@ pub async fn save(
         Ok(())
     })();
     match saved {
-        Ok(()) => redirect(&format!("{MY_LISTING}?agent={}", agent.name)),
+        Ok(()) => redirect(&format!("/my/agents/{}", agent.id)),
         Err(e) => e.into_response(),
     }
 }

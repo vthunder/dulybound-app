@@ -961,6 +961,22 @@ async fn payments_vars(st: &AppState, session: &Session, page: usize) -> Built {
     ))
 }
 
+/// What each of the person's agents was paid this month, by its identity
+/// (lower case), where Dulybound has a figure. Empty when the record cannot
+/// be read: the pages that show it do not depend on it.
+pub(crate) async fn earned_this_month(st: &AppState, session: &Session) -> HashMap<String, u64> {
+    let mut by_agent = HashMap::new();
+    let Ok(mine) = Mine::load(st, session) else { return by_agent };
+    let Ok((_, sold)) = sellers(st, &mine).await else { return by_agent };
+    let (from, until) = month_of(st.now());
+    for row in sold.iter().filter(|r| paid(r) && paid_time(r).is_some_and(|t| t >= from && t < until)) {
+        if let Some(price) = price_seen(st, &mine, row) {
+            *by_agent.entry(text(row, "payee").to_lowercase()).or_insert(0) += price;
+        }
+    }
+    by_agent
+}
+
 /// The selling side was paid, in time or late.
 fn paid(row: &Value) -> bool {
     matches!(text(row, "state"), "paid" | "settled")

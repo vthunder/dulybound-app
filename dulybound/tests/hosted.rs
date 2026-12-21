@@ -205,7 +205,7 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     assert_eq!((refused.status, refused.json()["error"].clone()), (StatusCode::NOT_FOUND, json!("unknown_agent")));
 
     // Disconnecting on My agents withdraws every token of the person, and only theirs.
-    let mine = get(app, "/my/agents", Some(&browser)).await.body;
+    let mine = agents_pages(app, &browser).await.body;
     assert!(mine.contains("Apps connected: Claude Code.") && mine.contains("Disconnect apps"), "{mine}");
     let off = post_form(app, "/my/agents/disconnect-apps", Some(&browser), &format!("csrf={}", browser.csrf)).await;
     assert_eq!(off.status, StatusCode::SEE_OTHER);
@@ -215,7 +215,7 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
         assert_eq!(gone.json()["error"], "invalid_token");
     }
     assert_eq!(internal(app, MCP_SECRET, "account", json!({ "token": theirs })).await.status, StatusCode::OK);
-    assert!(!get(app, "/my/agents", Some(&browser)).await.body.contains("Disconnect apps"));
+    assert!(!agents_pages(app, &browser).await.body.contains("Disconnect apps"));
 }
 
 #[tokio::test]

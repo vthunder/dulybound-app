@@ -152,7 +152,7 @@ async fn pages_carry_their_sample_content() {
     let (_, _, deals) = get(&app, "/my/deals", Some(&browser)).await;
     assert!(deals.contains("href=\"/my/deals?side=selling\"") && !deals.contains("&#x2f;"));
     // The person's own pages are theirs, not the sample's (mine.rs has the rest).
-    for path in ["/overview", "/my/deals", "/payments", "/my/listing"] {
+    for path in ["/overview", "/my/deals", "/payments", "/my/agents"] {
         let (_, _, body) = get(&app, path, Some(&browser)).await;
         // (The nav bar's "Test credit" stamp is the canvas's own, on every page.)
         let body = &body[body.find("<main").unwrap()..];

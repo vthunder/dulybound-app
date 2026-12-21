@@ -222,7 +222,7 @@ async fn payment_methods_are_on_money_and_the_paymaster_is_named_under_its_metho
         let page = s.page(path).await;
         assert!(!page.contains("holds your money") && !page.contains("<h2 class=\"h2\">Paymaster</h2>") && !page.contains("Paid through"), "{path}");
     }
-    has(&s.page("/my/agents").await, &["<span class=\"sm\">Payment method</span><span class=\"sm\">Test money</span>", "Fees count."]);
+    has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"sm\">Payment method</span><span class=\"sm\">Test money</span>", "Fees count."]);
     // Its old page leads to Money.
     for who in [Some(&s.browser), None] {
         let gone = get(app, "/settings/paymaster", who).await;
@@ -371,7 +371,7 @@ async fn a_selling_agent_refuses_buyers_with_an_unpaid_debt_unless_told_otherwis
     assert_eq!((answer["error"].clone(), answer["fix"].clone()), (json!("counterparty_open_debt"), json!("owner")), "{answer}");
     // The owner turns it off on My agents.
     let id = w.app.state.store.agent_by_identity(&identity).unwrap().unwrap().id;
-    let page = get(&w.app, &format!("/my/agents?edit={id}"), Some(&browser)).await.body;
+    let page = get(&w.app, &format!("/my/agents/{id}?edit=limits"), Some(&browser)).await.body;
     assert!(page.contains("name=\"refuse_open_debt\""), "{page}");
     let form = format!("csrf={}&max_job=500&min_rating=0&refuse_open_debt=0", browser.csrf);
     let reply = post_form(&w.app, &format!("/my/agents/{id}/limits"), Some(&browser), &form).await;
@@ -398,7 +398,7 @@ async fn a_selling_agent_refuses_buyers_with_an_unpaid_debt_unless_told_otherwis
     };
     let answer = sell(sdk.assertion_for(ORIGIN).await.unwrap(), big.clone()).await;
     assert_eq!((answer["error"].clone(), answer["fix"].clone()), (json!("over_limit"), json!("owner")), "{answer}");
-    let page = get(&w.app, "/my/agents", Some(&browser)).await.body;
+    let page = agents_pages(&w.app, &browser).await.body;
     has(&page, &["<span class=\"sm\">Largest job</span><span class=\"id\">$500.00</span>", "<span class=\"sm\">Budget</span><span class=\"id\">$0.00 PER MONTH</span>"]);
     assert!(!page.contains("t-working") && !page.contains("t-hiring"), "an agent carries no kind tag");
     let form = format!("csrf={}&max_job=&min_rating=0&refuse_open_debt=0&confirmed=1", browser.csrf);
@@ -406,7 +406,7 @@ async fn a_selling_agent_refuses_buyers_with_an_unpaid_debt_unless_told_otherwis
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let answer = sell(sdk.assertion_for(ORIGIN).await.unwrap(), big).await;
     assert_eq!(answer["ok"], true, "{answer}");
-    has(&get(&w.app, "/my/agents", Some(&browser)).await.body, &["<span class=\"id\">NO LIMIT</span>", "Largest job: no limit, was $500.00"]);
+    has(&agents_pages(&w.app, &browser).await.body, &["<span class=\"id\">NO LIMIT</span>", "Largest job: no limit, was $500.00"]);
 }
 
 // --------------------------------------------------------------------------
@@ -551,7 +551,7 @@ async fn a_signed_deal_is_counted_once() {
     // Said again: counted once.
     assert_eq!(s.sign(&agreement, "100.00").await.json(), json!({ "ok": true }));
     has(
-        &s.page("/my/agents").await,
+        &agents_pages(s.app(), &s.browser).await.body,
         &["Budget used this month", "<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>", "<span class=\"id\">$393.00</span> left until", "Fees count."],
     );
     has(&s.page("/payments").await, &["Pending, to pay</span><span class=\"id\">$107.00</span>"]);
@@ -735,7 +735,7 @@ async fn asked_before_signing_then_allowed_and_the_limit_raised() {
     let history = s.app().state.store.history(s.account_id()).unwrap();
     assert!(history.iter().any(|h| h.what.contains("$200.00") && h.what.contains("$300.00") && h.by == "@ada"), "{history:?}");
     assert!(history.iter().any(|h| h.what == "Allowed a deal, and raised the limit"), "{history:?}");
-    has(&s.page("/my/agents").await, &["<span class=\"id\">$300.00</span>"]);
+    has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"id\">$300.00</span>"]);
     let page = s.page(&format!("/requests/{id}")).await;
     has(&page, &["Allowed, limit raised", "Its largest single deal is now <span class=\"id\">$300.00</span>", "Scout has been told.</p>"]);
 
@@ -842,7 +842,7 @@ async fn the_budget_counts_a_calendar_month_and_starts_again() {
         let agreement = s.signed(tag);
         assert_eq!(s.sign(&agreement, "190.00").await.json()["ok"], true, "{tag}");
     }
-    has(&s.page("/my/agents").await, &["<span class=\"id\">$395.80</span> of <span class=\"id\">$500.00</span>", "<span class=\"id\">$104.20</span> left until"]);
+    has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"id\">$395.80</span> of <span class=\"id\">$500.00</span>", "<span class=\"id\">$104.20</span> left until"]);
     // A third would make $593.70: over the budget, though each deal is inside the largest single deal.
     let body = s.check("190.00").await;
     assert_eq!((body["ok"].clone(), body["error"].clone()), (json!(false), json!("over_budget")), "{body}");
@@ -860,7 +860,7 @@ async fn the_budget_counts_a_calendar_month_and_starts_again() {
     assert_eq!(s.check("190.00").await["ok"], true);
     let third = s.signed("three");
     assert_eq!(s.sign(&third, "190.00").await.json()["ok"], true);
-    has(&s.page("/my/agents").await, &["<span class=\"id\">$197.90</span> of <span class=\"id\">$500.00</span>"]);
+    has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"id\">$197.90</span> of <span class=\"id\">$500.00</span>"]);
 }
 
 // --------------------------------------------------------------------------
@@ -1019,7 +1019,7 @@ async fn real_money_has_its_own_limits_budget_and_requests() {
     // Test money: $107.00 signed for, inside the agent's limits ($200.00 a deal, $500.00 a month).
     assert_eq!(s.check("100.00").await["ok"], true);
     assert_eq!(s.sign(&one, "100.00").await.status, StatusCode::OK);
-    has(&s.page("/my/agents").await, &["<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>"]);
+    has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>"]);
 
     // The paymaster's card now says real money. The agent has no limits for
     // it, so its person is asked: about a real deal, which the sandbox does not show.
@@ -1036,20 +1036,20 @@ async fn real_money_has_its_own_limits_budget_and_requests() {
     assert_eq!(post_form(s.app(), "/sandbox", Some(&s.browser), "csrf=x&on=0").await.status, StatusCode::FORBIDDEN);
     assert_eq!(switch("0").await.location(), "/overview");
     has(&s.page("/overview").await, &["Scout wants a deal over its limit", "aria-checked=\"false\""]);
-    has(&s.page("/my/agents").await, &["<span class=\"id\">$0.00</span> of <span class=\"id\">$0.00</span>"]);
+    has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"id\">$0.00</span> of <span class=\"id\">$0.00</span>"]);
     has(&s.page(&format!("/requests/{}", asked[0].id)).await, &["Over one limit: largest single deal.</span> The limit is <span class=\"id\">$0.00</span>", "<span class=\"id\">$0.00</span> of <span class=\"id\">$0.00</span> is left this month"]);
 
     // Its person sets them, here: the real ones, and the test ones stay as they were.
-    assert_eq!(limits("300").await.location(), "/my/agents");
+    assert_eq!(limits("300").await.location(), format!("/my/agents/{agent_id}"));
     let agent = s.app().state.store.agent(agent_id).unwrap().unwrap();
     assert_eq!((agent.real_limits["budget"].clone(), agent.real_limits["single_deal"].clone(), agent.limits["budget"].clone()), (json!(30_000), json!(20_000), json!(50_000)));
-    has(&s.page("/my/agents").await, &["<span class=\"id\">$0.00</span> of <span class=\"id\">$300.00</span>"]);
+    has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"id\">$0.00</span> of <span class=\"id\">$300.00</span>"]);
 
     // What was signed for in test money does not count against real money,
     // and what is signed for in real money does.
     assert_eq!(s.check("150.00").await["ok"], true);
     assert_eq!(s.sign(&two, "150.00").await.status, StatusCode::OK);
-    has(&s.page("/my/agents").await, &["<span class=\"id\">$157.50</span> of <span class=\"id\">$300.00</span>"]);
+    has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"id\">$157.50</span> of <span class=\"id\">$300.00</span>"]);
     let answer = s.check("140.00").await;
     assert_eq!(answer["error"], "over_budget", "{answer}");
     let ledger = s.app().state.store.commitments(account_id).unwrap();
@@ -1060,7 +1060,7 @@ async fn real_money_has_its_own_limits_budget_and_requests() {
     assert!(real.contains("$157.50") && !real.contains("$107.00"), "{real}");
     // A payment method is on the pages of its own money only.
     has(&real, &["<span class=\"b\">Paymaster</span><span class=\"stamp t-off\">Default</span>"]);
-    assert!(!real.contains("Test money") && !s.page("/my/agents").await.contains("Test money"));
+    assert!(!real.contains("Test money") && !agents_pages(s.app(), &s.browser).await.body.contains("Test money"));
     assert_eq!(switch("1").await.status, StatusCode::SEE_OTHER);
     let sandbox = s.page("/payments").await;
     assert!(sandbox.contains("$107.00") && !sandbox.contains("$157.50") && sandbox.contains("background: #f6e59a"), "{sandbox}");
@@ -1068,5 +1068,5 @@ async fn real_money_has_its_own_limits_budget_and_requests() {
     // A card that cannot be read leaves the deals what they were: real ones.
     s.app().indexer.set_card(None);
     assert_eq!(s.check("140.00").await["error"], "over_budget");
-    has(&s.page("/my/agents").await, &["<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>", "aria-checked=\"true\""]);
+    has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"id\">$107.00</span> of <span class=\"id\">$500.00</span>", "aria-checked=\"true\""]);
 }
