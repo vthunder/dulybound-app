@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T18:07:30Z
-updated_at: 2026-12-21T18:25:28Z
+updated_at: 2026-12-21T21:21:22Z
 parent: dulybound-app-ea29
 ---
 
@@ -24,3 +24,7 @@ As read from the code, plus: the window is titled 'Sign In'; the corner shows da
 ## Built, 2026-12-21
 
 In browserid-ng (its own bean, 'Approval cards in plain words'), pushed to main, which stages. The title is the address that gets the power, not its domain: a grant to bob@gmail.com is not a grant to gmail.com. The sites are named on the card by host, since where the power applies is not a detail. To do: Dan looks at it on staging; promote only when Dan asks.
+
+## Promoted
+
+21 Dec 2026: the broker's cards went to browserid.me (e762b05). The app went to production at 6629fe2 (Dan asked: "promote the whole stack"), and the MCP server at dulybound-services 4184381. Waiting as a task stays off in production: DULYBOUND_MCP_TASKS is set on staging only.
