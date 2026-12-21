@@ -46,7 +46,7 @@ BOARDS = [
     ("MyListing", None, None, (E, r"GET__my_listing$", 200, 0)),
     ("Earnings", None, None, ("earnings_add_up_the_prices", r"GET__earnings$", 200, "max")),
     ("Money", None, None, ("the_ledger_follows_the_record", r"GET__money$", 200, "max")),
-    ("Settings", "17 Settings and notifications", None, ("settings_shows_what_was_allowed", r"GET__settings$", 200, "max")),
+    ("Settings", "17 Settings and notifications", None, ("settings_shows_what_was_allowed", r"GET__settings$", 200, 1)),
     ("Connect", "A Connect an agent: the request", None, ("a_returning_person_goes_straight", r"GET__connect_", 200, "max")),
     ("OverLimit", None, None, ("over_the_limit_then_allowed_once", r"GET__requests_1$", 200, 0)),
 
@@ -174,7 +174,8 @@ def parts(page):
         on = re.search(r'href="([^"]+)" style="border-bottom-color: currentColor"', bars)
         signed = 'aria-label="My Dulybound"' in bars
         who = re.search(r'href="/settings"[^>]*>([^<]+)</a>', bars)
-        nav = {"active": ACTIVE.get(on.group(1), "home") if on else "home", "mode": "signed" if signed else "public", "who": html.unescape(who.group(1)).strip() if who else ""}
+        nav = {"active": ACTIVE.get(on.group(1), "home") if on else "home", "mode": "signed" if signed else "public", "who": html.unescape(who.group(1)).strip() if who else "",
+               "sandbox": 'aria-checked="true"' in bars}
     inside = re.sub(r"<script\b.*?</script>", "", inside, flags=re.S)
     inside = re.sub(r"<!--.*?-->", "", inside, flags=re.S)
     inside = re.sub(r'<input type="hidden"[^>]*>\n?', "", inside)
@@ -192,6 +193,7 @@ def board(title, nav, styles, inside, height):
     bar = ""
     if nav:
         who = f' who="{html.escape(nav["who"])}"' if nav["who"] else ""
+        who = (' sandbox="on"' if nav.get("sandbox") else "") + who
         bar = f'<dc-import name="Nav" active="{nav["active"]}" mode="{nav["mode"]}"{who} hint-size="100%,{110 if nav["mode"] == "signed" else 56}px"></dc-import>\n'
     return f"""<!doctype html>
 <html lang="en">
