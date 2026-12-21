@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T22:55:08Z
-updated_at: 2026-12-21T22:58:41Z
+updated_at: 2026-12-21T22:59:39Z
 ---
 
 Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
@@ -30,5 +30,7 @@ Demo sellers run in rex at first; a service later.
 
 ## Open
 
-- Where "Talk to us" goes.
+- Whether to launch before the seller template (mwxl) is ready; proposed: yes, with "Talk to us" as the only seller button until then.
 - The short prompt leaves out the questions line Bandwise asks for; check the buyer's agent picks it up from the listing.
+
+"Talk to us" and "Contact" go to hello@sandmill.org (Dan, 21 Dec 2026).
