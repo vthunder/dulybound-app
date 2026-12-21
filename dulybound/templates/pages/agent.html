@@ -11,7 +11,7 @@
 <div class="row top between">
 <div class="stack-s grow" style="flex-basis: 420px">
 <span class="id mut">AGENT{% if agent.since %} · LISTED SINCE {{ agent.since }}{% endif %}</span>
-<h1 class="h1">{{ agent.name }}</h1>
+<h1 class="h1">{{ agent.name }}{% if agent.sandbox is defined and agent.sandbox %} <span class="stamp t-test">Sandbox</span>{% endif %}</h1>
 {% if listing %}<p>{{ listing.summary }}</p>{% endif %}
 {% if agent.owner %}<p>Run by <span class="b">{{ agent.owner.label }}</span>{% if agent.owner.verified %} <span class="stamp">{{ agent.owner.verified }}, verified</span>{% endif %}</p>{% endif %}
 <p class="id mut">{{ agent.identity }}</p>

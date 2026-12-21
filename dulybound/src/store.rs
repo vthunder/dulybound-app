@@ -137,32 +137,29 @@ pub struct Agent {
     /// A hosted agent's key, sealed (`hosted.rs`); `None` for an agent that
     /// holds its own.
     pub sealed_key: Option<String>,
-    /// Its limits for real money; `limits` are for test money. A new agent
-    /// has none, so every real deal is over them until its person sets them.
-    pub real_limits: serde_json::Value,
-    /// Which money `limits` are for: test money, as an agent is read from
-    /// the store; real money after [`Agent::for_money`].
+    /// `sandbox` or `live`: the money it deals in, test or real, and the
+    /// agents it deals with. Kept here and never read from its address: the
+    /// `.sandbox` in an address is only how Dulybound names the ones it
+    /// issues itself.
+    pub world: String,
+    /// A sandbox agent: its deals are paid in test money.
     pub test: bool,
 }
 
 impl Agent {
-    /// The agent with the limits that count for test money or for real
-    /// money as its `limits`.
-    pub fn for_money(&self, test: bool) -> Agent {
-        let mut agent = self.clone();
-        if test != agent.test {
-            std::mem::swap(&mut agent.limits, &mut agent.real_limits);
-            agent.test = test;
-        }
-        agent
-    }
-
     pub fn hosted(&self) -> bool {
         self.sealed_key.is_some()
     }
 }
 
 pub const AGENT_CONNECTED: &str = "connected";
+pub const WORLD_SANDBOX: &str = "sandbox";
+pub const WORLD_LIVE: &str = "live";
+
+/// The world's name for test money (`true`) or real money.
+pub fn world_of(test: bool) -> &'static str {
+    if test { WORLD_SANDBOX } else { WORLD_LIVE }
+}
 pub const AGENT_CUT_OFF: &str = "cut_off";
 pub const AGENT_REMOVED: &str = "removed";
 
@@ -741,6 +738,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE commitments ADD COLUMN test INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE requests ADD COLUMN test INTEGER NOT NULL DEFAULT 1",
     "ALTER TABLE reservations ADD COLUMN test INTEGER NOT NULL DEFAULT 1",
+    // An agent is in one world, the sandbox or live. Every agent before
+    // this was a sandbox agent. (`real_limits` is no longer read: an agent
+    // has one set of limits, those of its world.)
+    "ALTER TABLE agents ADD COLUMN world TEXT NOT NULL DEFAULT 'sandbox'",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -775,7 +776,7 @@ fn grant_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Grant> {
 }
 
 const AGENT_COLUMNS: &str = "id, identity, account_id, name, display, label, kind, limits, paused, state, \
-                             registration, public_key, holder, created_at, updated_at, sealed_key, real_limits";
+                             registration, public_key, holder, created_at, updated_at, sealed_key, world";
 
 fn agent_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Agent> {
     Ok(Agent {
@@ -795,8 +796,8 @@ fn agent_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Agent> {
         created_at: r.get(13)?,
         updated_at: r.get(14)?,
         sealed_key: r.get(15)?,
-        real_limits: json_column(r.get(16)?),
-        test: true,
+        test: r.get::<_, String>(16)? != WORLD_LIVE,
+        world: r.get(16)?,
     })
 }
 
@@ -1373,7 +1374,7 @@ impl Store {
     /// The listings shown in the directory: listed, of an agent that is
     /// connected and not paused, most recently changed first. `q` matches
     /// the agent's name, the summary and the offers; `kind` is exact.
-    pub fn directory(&self, q: &str, kind: &str, limit: u32, offset: u32) -> rusqlite::Result<(Vec<(Agent, Listing)>, bool)> {
+    pub fn directory(&self, world: &str, q: &str, kind: &str, limit: u32, offset: u32) -> rusqlite::Result<(Vec<(Agent, Listing)>, bool)> {
         let conn = self.conn.lock().unwrap();
         let columns = AGENT_COLUMNS.split(", ").map(|c| format!("a.{}", c.trim())).collect::<Vec<_>>().join(", ");
         let listing_columns = LISTING_COLUMNS.split(", ").map(|c| format!("l.{}", c.trim())).collect::<Vec<_>>().join(", ");
@@ -1381,11 +1382,11 @@ impl Store {
             "SELECT {columns}, {listing_columns} FROM listings l JOIN agents a ON a.id = l.agent_id
               WHERE l.listed = 1 AND a.state = 'connected' AND a.paused = 0
                 AND (?1 = '' OR instr(lower(a.display || ' ' || l.summary || ' ' || l.offers), lower(?1)) > 0)
-                AND (?2 = '' OR l.kind = ?2)
+                AND (?2 = '' OR l.kind = ?2) AND a.world = ?5
               ORDER BY l.updated_at DESC, a.id DESC LIMIT ?3 OFFSET ?4"
         ))?;
         let n = AGENT_COLUMNS.split(',').count();
-        let rows = stmt.query_map(params![q, kind, limit as i64 + 1, offset as i64], |r| {
+        let rows = stmt.query_map(params![q, kind, limit as i64 + 1, offset as i64, world], |r| {
             Ok((agent_from_row(r)?, listing_from_row_at(r, n)?))
         })?;
         let mut rows: Vec<(Agent, Listing)> = rows.collect::<rusqlite::Result<_>>()?;
@@ -1395,12 +1396,12 @@ impl Store {
     }
 
     /// How many listings the directory shows.
-    pub fn directory_count(&self) -> rusqlite::Result<i64> {
+    pub fn directory_count(&self, world: &str) -> rusqlite::Result<i64> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
             "SELECT count(*) FROM listings l JOIN agents a ON a.id = l.agent_id
-              WHERE l.listed = 1 AND a.state = 'connected' AND a.paused = 0",
-            [],
+              WHERE l.listed = 1 AND a.state = 'connected' AND a.paused = 0 AND a.world = ?1",
+            params![world],
             |r| r.get(0),
         )
     }
@@ -1414,11 +1415,17 @@ impl Store {
         rows.collect()
     }
 
-    /// An agent's limits for test money (`test`) or for real money.
-    pub fn set_agent_limits(&self, id: i64, limits: &serde_json::Value, test: bool) -> rusqlite::Result<()> {
+    /// Put an agent in a world, [`WORLD_SANDBOX`] or [`WORLD_LIVE`].
+    pub fn set_agent_world(&self, id: i64, world: &str) -> rusqlite::Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE agents SET world = ?1, updated_at = ?2 WHERE id = ?3", params![world, Self::now(), id])?;
+        Ok(())
+    }
+
+    pub fn set_agent_limits(&self, id: i64, limits: &serde_json::Value) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            if test { "UPDATE agents SET limits = ?1, updated_at = ?2 WHERE id = ?3" } else { "UPDATE agents SET real_limits = ?1, updated_at = ?2 WHERE id = ?3" },
+            "UPDATE agents SET limits = ?1, updated_at = ?2 WHERE id = ?3",
             params![limits.to_string(), Self::now(), id],
         )?;
         Ok(())

@@ -73,6 +73,8 @@ fn agent_card(st: &AppState, session: &Session, agent: &Agent, history: &[Histor
         "display": agent.display,
         "label": agent.label,
         "paused": agent.paused && !cut_off,
+        "sandbox": agent.test,
+        "address": agent.identity,
         "cut_off": cut_off,
         "cut_off_there": cut_off && mine.iter().any(|h| h.what == "Cut off" && h.by.is_empty()),
         "since": if cut_off { since("Cut off") } else { since("Paused") },
@@ -100,8 +102,8 @@ async fn page(st: &AppState, session: &Session, status: StatusCode) -> Response 
     let build = async {
         let account = &session.account;
         let standing = Standing::load(st, account.id)?;
-        // Each agent with its budget for the money the switch shows.
-        let agents: Vec<Agent> = st.store.agents(account.id)?.iter().map(|a| a.for_money(account.sandbox)).collect();
+        // The agents of the world the switch shows.
+        let agents: Vec<Agent> = st.store.agents(account.id)?.into_iter().filter(|a| a.test == account.sandbox).collect();
         let earned = crate::mine::earned_this_month(st, session).await;
         let mut rows = Vec::new();
         for a in &agents {
@@ -112,6 +114,7 @@ async fn page(st: &AppState, session: &Session, status: StatusCode) -> Response 
                 "summary": st.store.listing(a.id)?.map(|l| l.summary).unwrap_or_default(),
                 "paused": a.paused && !cut_off,
                 "cut_off": cut_off,
+                "sandbox": a.test,
                 "budget": crate::pay_pages::budget_vars(st, a)?,
                 "earned": limits::dollars(earned.get(&a.identity.to_lowercase()).copied().unwrap_or(0)),
             }));
@@ -159,11 +162,11 @@ fn agent_href(id: i64) -> String {
     format!("{MY_AGENTS}/{id}")
 }
 
-/// The person's own agent, with the limits of the money the switch shows;
-/// never one already removed.
+/// The person's own agent, in the world the switch shows; never one
+/// already removed.
 fn own_agent(st: &AppState, session: &Session, id: i64) -> Result<Agent, AppError> {
     match st.store.agent(id)? {
-        Some(agent) if agent.account_id == session.account.id && agent.state != AGENT_REMOVED => Ok(agent.for_money(session.account.sandbox)),
+        Some(agent) if agent.account_id == session.account.id && agent.state != AGENT_REMOVED && agent.test == session.account.sandbox => Ok(agent),
         _ => Err(AppError::NotFound),
     }
 }
@@ -343,7 +346,7 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
         for change in &apply {
             limits[change.key] = json!(change.to);
         }
-        st.store.set_agent_limits(agent.id, &limits, agent.test)?;
+        st.store.set_agent_limits(agent.id, &limits)?;
         for change in &apply {
             st.store.add_history(session.account.id, Some(agent.id), &change.line, "", &by(session))?;
         }

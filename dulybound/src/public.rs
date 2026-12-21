@@ -244,11 +244,15 @@ fn agent_row(n: &Names<'_>, row: &Value) -> Value {
 // GET /directory?q=&kind=&lpage=&before=   listings here; /v1/stats, /v1/agents/directory
 // --------------------------------------------------------------------------
 pub async fn directory(State(st): State<Shared>, cookies: Cookies, Query(q): Query<PageQuery>) -> Response {
-    respond(&st, &cookies, "/directory", directory_vars(&st, &q).await)
+    // One world at a time: a signed-in person's switch says which, and a
+    // visitor is shown the live one.
+    let sandbox = matches!(current_session(&st, &cookies), Ok(Some(s)) if s.account.sandbox);
+    respond(&st, &cookies, "/directory", directory_vars(&st, &q, sandbox).await)
 }
 
-async fn directory_vars(st: &AppState, query: &PageQuery) -> Built {
-    let r = rec(st);
+async fn directory_vars(st: &AppState, query: &PageQuery, sandbox: bool) -> Built {
+    let r = Record(st.indexer.as_ref(), sandbox);
+    let world = crate::store::world_of(sandbox);
     let q = query.q.as_deref().map(str::trim).unwrap_or("");
     let kind = query.kind.as_deref().filter(|k| crate::listing::KINDS.contains(k)).unwrap_or("");
     let lpage = query.lpage.unwrap_or(1).clamp(1, 10_000);
@@ -264,7 +268,7 @@ async fn directory_vars(st: &AppState, query: &PageQuery) -> Built {
     let rated: HashMap<&str, &Value> = rated.rows.iter().map(|a| (text(a, "identity"), a)).collect();
 
     // Listed: the agents with a listing here, most recently changed first.
-    let (listed_rows, more) = st.store.directory(q, kind, DIRECTORY_PAGE, (lpage - 1) * DIRECTORY_PAGE)?;
+    let (listed_rows, more) = st.store.directory(world, q, kind, DIRECTORY_PAGE, (lpage - 1) * DIRECTORY_PAGE)?;
     let paymaster = crate::paymaster::listing(st).await;
     let mut listed: Vec<Value> = Vec::new();
     for (agent, listing) in &listed_rows {
@@ -314,7 +318,8 @@ async fn directory_vars(st: &AppState, query: &PageQuery) -> Built {
         "Directory".into(),
         vars(json!({
             "total": count(&stats, "/agents"),
-            "listed_total": st.store.directory_count()?,
+            "listed_total": st.store.directory_count(world)?,
+            "sandbox": sandbox,
             "q": q,
             "kind": kind,
             "kinds": crate::listing::KINDS,
@@ -377,11 +382,15 @@ fn history_line(identity: &str, sides: &Sides, row: &Value) -> String {
 }
 
 async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
-    let r = rec(st);
+    // One of this server's sandbox agents has its rating and counts from the
+    // sandbox. Its deals are test deals, which are not public: none are listed.
+    let sandbox = st.store.agent_by_identity(identity)?.is_some_and(|a| a.test);
+    let r = Record(st.indexer.as_ref(), sandbox);
+    let real = rec(st);
     let n = names(st);
     let (listed, deals, card, paymasters) = tokio::join!(
         r.directory(Some(identity), INDEXER_MAX_PAGE, None),
-        r.agreements(identity, None, None, AGENT_DEALS_PAGE, query.before()),
+        real.agreements(identity, None, None, AGENT_DEALS_PAGE, query.before()),
         r.reputation(identity),
         r.providers("paymasters"),
     );
@@ -457,6 +466,7 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
             "agent": {
                 "name": name,
                 "identity": identity,
+                "sandbox": sandbox,
                 "since": record::month(row.and_then(|a| a.pointer("/first_seen/time")).and_then(Value::as_i64)),
                 "owner": who.owner.as_ref().map(record::Owner::json),
             },

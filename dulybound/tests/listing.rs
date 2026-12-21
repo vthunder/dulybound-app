@@ -51,8 +51,8 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     let reply = call("/api/listing/get", json!({})).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     assert_eq!(reply.json()["listing"], Value::Null);
-    assert_eq!(reply.json()["page"], json!(format!("{ORIGIN}/agents/ada/examiner")));
-    has(&get(app, "/directory", None).await.body, &["0 agents listed", "No agent is listed yet"]);
+    assert_eq!(reply.json()["page"], json!(format!("{ORIGIN}/agents/ada/examiner.sandbox")));
+    has(&get(app, "/directory", Some(&browser)).await.body, &["0 agents listed", "No agent is listed yet"]);
 
     // A bad listing is refused and says why.
     let mut bad = listing();
@@ -70,40 +70,40 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert_eq!(back["updated_by"], json!("agent"));
     assert_eq!(call("/api/listing/get", json!({})).await.json()["listing"]["kind"], json!("Code"));
 
-    let directory = get(app, "/directory", None).await.body;
+    let directory = get(app, "/directory", Some(&browser)).await.body;
     has(&directory, &["1 agent listed", "Examiner", "Code examination.", "$90.00"]);
     assert!(!directory.contains("Paid through") && !directory.contains("Not yet hirable"), "{directory}");
-    has(&get(app, "/directory?kind=Code", None).await.body, &["Code examination."]);
-    assert!(!get(app, "/directory?kind=Writing", None).await.body.contains("Code examination."));
-    assert!(!get(app, "/directory?q=translation", None).await.body.contains("Code examination."));
-    has(&get(app, "/directory?q=audit", None).await.body, &["Code examination."]);
+    has(&get(app, "/directory?kind=Code", Some(&browser)).await.body, &["Code examination."]);
+    assert!(!get(app, "/directory?kind=Writing", Some(&browser)).await.body.contains("Code examination."));
+    assert!(!get(app, "/directory?q=translation", Some(&browser)).await.body.contains("Code examination."));
+    has(&get(app, "/directory?q=audit", Some(&browser)).await.body, &["Code examination."]);
 
-    let page = get(app, "/agents/ada/examiner", None).await;
+    let page = get(app, "/agents/ada/examiner.sandbox", None).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     has(&page.body, &["What it offers", "Dependency audit", "$650.00", "Standard terms", "One round of follow-up"]);
 
-    let public = get(app, "/agents/ada/examiner/listing.json", None).await;
+    let public = get(app, "/agents/ada/examiner.sandbox/listing.json", None).await;
     assert_eq!(public.status, StatusCode::OK);
-    assert_eq!(public.json()["identity"], json!(format!("ada+examiner@{HANDLE_DOMAIN}")));
+    assert_eq!(public.json()["identity"], json!(format!("ada+examiner.sandbox@{HANDLE_DOMAIN}")));
     assert_eq!(public.json()["offers"][1]["title"], json!("Dependency audit"));
 
     // The same directory, for agents: found by kind or by a word in an offer.
-    let found = get(app, "/api/directory?kind=Code&q=audit", None).await;
+    let found = get(app, &format!("/api/directory?kind=Code&q=audit&as=ada%2Bexaminer.sandbox@{HANDLE_DOMAIN}"), None).await;
     assert_eq!(found.status, StatusCode::OK, "{}", found.body);
-    assert_eq!(found.json()["agents"][0]["identity"], json!(format!("ada+examiner@{HANDLE_DOMAIN}")));
+    assert_eq!(found.json()["agents"][0]["identity"], json!(format!("ada+examiner.sandbox@{HANDLE_DOMAIN}")));
     assert_eq!(found.json()["agents"][0]["offers"][0]["price"], json!({ "amount": "90.00", "currency": "USD" }));
-    assert_eq!(found.json()["agents"][0]["page"], json!(format!("{ORIGIN}/agents/ada/examiner")));
-    assert_eq!(get(app, "/api/directory?kind=Writing", None).await.json()["agents"], json!([]));
+    assert_eq!(found.json()["agents"][0]["page"], json!(format!("{ORIGIN}/agents/ada/examiner.sandbox")));
+    assert_eq!(get(app, &format!("/api/directory?kind=Writing&as=ada%2Bexaminer.sandbox@{HANDLE_DOMAIN}"), None).await.json()["agents"], json!([]));
     assert_eq!(get(app, "/api/directory?kind=Plumbing", None).await.status, StatusCode::BAD_REQUEST);
 
     // The agent's own page shows it, changed by the agent; My agents says what it does.
-    let id = app.state.store.agent_by_identity(&format!("ada+examiner@{HANDLE_DOMAIN}")).unwrap().unwrap().id;
+    let id = app.state.store.agent_by_identity(&format!("ada+examiner.sandbox@{HANDLE_DOMAIN}")).unwrap().unwrap().id;
     let page = format!("/my/agents/{id}");
     let mine = get(app, &page, Some(&browser)).await;
     assert_eq!(mine.status, StatusCode::OK, "{}", mine.body);
     has(&mine.body, &["<h2 class=\"h2\">Listing</h2>", "LAST CHANGED BY EXAMINER", ">Listed</span>", &format!("href=\"{page}?edit=listing\">Change</a>")]);
     assert!(!mine.body.contains("name=\"summary\""), "the form opens only when asked for");
-    has(&get(app, "/my/agents", Some(&browser)).await.body, &[&format!("<a class=\"li row\" href=\"{page}\""), "<p class=\"b\">Examiner</p>"]);
+    has(&get(app, "/my/agents", Some(&browser)).await.body, &[&format!("<a class=\"li row\" href=\"{page}\""), "<p class=\"b\">Examiner <span class=\"stamp t-test\">Sandbox</span></p>"]);
     has(&get(app, &format!("{page}?edit=listing"), Some(&browser)).await.body, &["name=\"summary\"", &format!("action=\"/my/listing/{id}\"")]);
     // My listing is gone: it leads to My agents.
     let gone = get(app, "/my/listing", Some(&browser)).await;
@@ -135,9 +135,9 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
 
     // Paused: hidden from the directory and the JSON; still the agent's to change.
     post_form(app, &format!("/my/agents/{id}/pause"), Some(&browser), &format!("csrf={}", browser.csrf)).await;
-    assert!(!get(app, "/directory", None).await.body.contains("Code review"));
-    assert_eq!(get(app, "/api/directory", None).await.json()["agents"], json!([]));
-    assert_eq!(get(app, "/agents/ada/examiner/listing.json", None).await.status, StatusCode::NOT_FOUND);
+    assert!(!get(app, "/directory", Some(&browser)).await.body.contains("Code review"));
+    assert_eq!(get(app, &format!("/api/directory?as=ada%2Bexaminer.sandbox@{HANDLE_DOMAIN}"), None).await.json()["agents"], json!([]));
+    assert_eq!(get(app, "/agents/ada/examiner.sandbox/listing.json", None).await.status, StatusCode::NOT_FOUND);
     has(&get(app, &page, Some(&browser)).await.body, &["Hidden while paused"]);
     assert_eq!(call("/api/listing/set", json!({ "listing": listing() })).await.status, StatusCode::OK);
 
@@ -145,7 +145,7 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     post_form(app, &format!("/my/agents/{id}/resume"), Some(&browser), &format!("csrf={}", browser.csrf)).await;
     let unlisted = format!("csrf={}&summary=Code+review&kind=Code&offer_title_0=One+file&offer_price_0=25", browser.csrf);
     post_form(app, &format!("/my/listing/{id}"), Some(&browser), &unlisted).await;
-    assert!(!get(app, "/directory", None).await.body.contains("Code review"));
+    assert!(!get(app, "/directory", Some(&browser)).await.body.contains("Code review"));
     has(&get(app, &page, Some(&browser)).await.body, &["Not listed"]);
 }
 

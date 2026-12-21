@@ -156,7 +156,7 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     let reply = new_agent(app, &access, None).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     let found = reply.json();
-    assert_eq!(found["identity"], "sam+claude-code@users.dulybound.test");
+    assert_eq!(found["identity"], "sam+claude-code.sandbox@users.dulybound.test");
     assert_eq!(found["display"], "Sam's Claude Code");
     let handed = &found["credentials"];
     assert_eq!(handed["owner"], SAM_ID);
@@ -171,7 +171,7 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     let agent = TestAgent { key, code: String::new(), link: String::new() };
     presents(&w, &agent, handed, SAM_ID, RECORD_AUDIENCE).await;
     // The key is sealed at rest.
-    let row = app.state.store.agent_by_identity("sam+claude-code@users.dulybound.test").unwrap().unwrap();
+    let row = app.state.store.agent_by_identity("sam+claude-code.sandbox@users.dulybound.test").unwrap().unwrap();
     assert!(row.sealed_key.as_deref().unwrap().starts_with("xc1:"));
     assert!(!row.sealed_key.as_deref().unwrap().contains(&B64.encode(&seed)));
 
@@ -190,10 +190,10 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     assert_eq!(listed.len(), 1);
     assert_eq!((listed[0]["id"].as_i64(), listed[0]["display"].as_str()), (Some(row.id), Some("Sam's Claude Code")));
     let same = internal(app, MCP_SECRET, "agent", json!({ "token": access3, "agent_id": row.id })).await;
-    assert_eq!(same.json()["identity"], "sam+claude-code@users.dulybound.test");
-    assert_eq!(new_agent(app, &access3, None).await.json()["identity"], "sam+claude-code-2@users.dulybound.test");
+    assert_eq!(same.json()["identity"], "sam+claude-code.sandbox@users.dulybound.test");
+    assert_eq!(new_agent(app, &access3, None).await.json()["identity"], "sam+claude-code-2.sandbox@users.dulybound.test");
     let named = new_agent(app, &access3, Some("Summarizer")).await.json();
-    assert_eq!((named["identity"].as_str(), named["display"].as_str()), (Some("sam+summarizer@users.dulybound.test"), Some("Summarizer")));
+    assert_eq!((named["identity"].as_str(), named["display"].as_str()), (Some("sam+summarizer.sandbox@users.dulybound.test"), Some("Summarizer")));
     let bad = new_agent(app, &access3, Some("no spaces? no!")).await;
     assert_eq!((bad.status, bad.json()["error"].clone()), (StatusCode::BAD_REQUEST, json!("bad_name")));
     assert_eq!(agents_of(app, &access3).await.len(), 3);
@@ -229,7 +229,7 @@ async fn not_now_and_bad_requests_send_nothing() {
     let body = format!("csrf={}&{}&answer=deny", browser.csrf, query(&client));
     let reply = post_form(app, "/oauth/authorize", Some(&browser), &body).await;
     assert!(reply.location().starts_with(&format!("{CALLBACK}?error=access_denied")), "{}", reply.location());
-    assert!(app.state.store.agent_by_identity("sam+claude-code@users.dulybound.test").unwrap().is_none());
+    assert!(app.state.store.agent_by_identity("sam+claude-code.sandbox@users.dulybound.test").unwrap().is_none());
 
     // A redirect the client did not register is never followed.
     let q = query(&client).replace(&urlencode(CALLBACK), &urlencode("https://evil.example/cb"));
@@ -273,11 +273,11 @@ async fn a_new_person_gets_a_handle_from_their_address() {
     let code = allow(app, &browser, &client).await;
     let access = trade(app, &client, &code).await["access_token"].as_str().unwrap().to_string();
     assert_eq!(new_agent(app, &access, None).await.status, StatusCode::OK);
-    assert!(app.state.store.agent_by_identity("sam2+claude-code@users.dulybound.test").unwrap().unwrap().hosted());
+    assert!(app.state.store.agent_by_identity("sam2+claude-code.sandbox@users.dulybound.test").unwrap().unwrap().hosted());
 
     // A second agent gets the next name.
     new_agent(app, &access, None).await;
-    assert!(app.state.store.agent_by_identity("sam2+claude-code-2@users.dulybound.test").unwrap().is_some());
+    assert!(app.state.store.agent_by_identity("sam2+claude-code-2.sandbox@users.dulybound.test").unwrap().is_some());
 }
 
 /// A hosted agent, connected: its SDK, signed in as itself here.

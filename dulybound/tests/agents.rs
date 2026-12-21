@@ -156,10 +156,10 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
         let calls = w.fake.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0].0, "/api/v1/agents/register");
-        assert_eq!(calls[0].1["agent"], "ada+scout@users.dulybound.test");
+        assert_eq!(calls[0].1["agent"], "ada+scout.sandbox@users.dulybound.test");
         assert_eq!(Warrant::parse(calls[0].1["warrant"].as_str().unwrap()).unwrap().claims().audience, RECORD_AUDIENCE);
     }
-    let row = app.state.store.agent_by_identity("ada+scout@users.dulybound.test").unwrap().unwrap();
+    let row = app.state.store.agent_by_identity("ada+scout.sandbox@users.dulybound.test").unwrap().unwrap();
     assert_eq!((row.kind.as_str(), row.state.as_str(), row.paused), ("hiring", "connected", false));
     assert_eq!(row.limits, json!({ "budget": 30_000, "single_deal": 15_000, "min_rating": 85, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
     assert_eq!(row.public_key, agent.key.public_key().to_typed());
@@ -168,7 +168,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     // The agent learns of it, and is handed what it needs.
     let handed = agent.poll(app).await.json();
     assert_eq!(handed["status"], "done");
-    assert_eq!(handed["identity"], "ada+scout@users.dulybound.test");
+    assert_eq!(handed["identity"], "ada+scout.sandbox@users.dulybound.test");
     assert_eq!(handed["owner"], ADA_ID);
     assert_eq!(handed["manager"], MANAGER);
     assert_eq!(handed["idp"], format!("https://{HANDLE_DOMAIN}"));
@@ -191,7 +191,7 @@ async fn a_new_person_follows_the_link_to_a_connected_agent() {
     // My agents shows it, with its limits and its history.
     let mine = agents_pages(app, &browser).await;
     assert_eq!(mine.status, StatusCode::OK);
-    for text in ["<p class=\"b\">Scout</p>", "$300.00 PER MONTH", "<p class=\"sm b\">Connected</p>", "By @ada.", "href=\"/agents/ada/scout\""] {
+    for text in ["<p class=\"b\">Scout <span class=\"stamp t-test\">Sandbox</span></p>", "$300.00 PER MONTH", "<p class=\"sm b\">Connected</p>", "By @ada.", "href=\"/agents/ada/scout.sandbox\""] {
         assert!(mine.body.contains(text), "My agents lacks {text:?}");
     }
     assert!(!mine.body.contains("Allow Dulybound to manage your agents"));
@@ -435,7 +435,7 @@ async fn an_agent_is_never_passed_more_than_the_person_allowed() {
         }
         assert_eq!(claims.scopes.len(), allowed.len() - 1, "everything but the marker");
         assert_eq!((claims.grantor.as_str(), claims.manager.as_str()), (ADA_ID, MANAGER));
-        assert_eq!(claims.grantee, "ada+scout@users.dulybound.test");
+        assert_eq!(claims.grantee, "ada+scout.sandbox@users.dulybound.test");
         // Twenty-four hours, and the limits are nowhere in it.
         assert_eq!(claims.exp - claims.iat, 24 * 3600);
         assert_eq!(grant["expires_at"], claims.exp);
@@ -573,21 +573,73 @@ async fn cutting_off_retires_the_agent_and_is_final() {
     assert!(reply.body.contains("Remove it there to use the name again"));
     // Under another name, the same link connects.
     assert_eq!(allow_link(app, &browser, &second, "Scout-Two", HIRING_LIMITS).await.status, StatusCode::SEE_OTHER);
-    assert_eq!(second.poll(app).await.json()["identity"], "ada+scout-two@users.dulybound.test");
+    assert_eq!(second.poll(app).await.json()["identity"], "ada+scout-two.sandbox@users.dulybound.test");
 
     // Removed from the list: gone from the page, kept in the database.
     post_form(app, &format!("/my/agents/{id}/remove"), Some(&browser), &csrf).await;
     assert_eq!(app.state.store.agent(id).unwrap().unwrap().state, "removed");
-    assert!(!agents_pages(app, &browser).await.body.contains("<p class=\"b\">Scout</p>"));
+    assert!(!agents_pages(app, &browser).await.body.contains("<p class=\"b\">Scout <span class=\"stamp t-test\">Sandbox</span></p>"));
     assert_eq!(agent.credentials(app, identity).await.json()["reason"], "removed");
     assert_eq!(post_form(app, &format!("/my/agents/{id}/pause"), Some(&browser), &csrf).await.status, StatusCode::NOT_FOUND);
 
     // Removing one that is still connected retires it first.
-    let two = app.state.store.agent_by_identity("ada+scout-two@users.dulybound.test").unwrap().unwrap().id;
+    let two = app.state.store.agent_by_identity("ada+scout-two.sandbox@users.dulybound.test").unwrap().unwrap().id;
     let retired_before = w.fake.retired.lock().unwrap().len();
     post_form(app, &format!("/my/agents/{two}/remove"), Some(&browser), &csrf).await;
     assert_eq!(w.fake.retired.lock().unwrap().len(), retired_before + 1);
     assert_eq!(app.state.store.agent(two).unwrap().unwrap().state, "removed");
+}
+
+#[tokio::test]
+async fn a_new_agent_is_a_sandbox_agent_with_a_sandbox_address() {
+    let w = world().await;
+    let app = &w.app;
+    let store = &app.state.store;
+    let (browser, _) = person(&w, ADA, "ada").await;
+    let (_, handed) = connect(&w, &browser, "Scout").await;
+    assert_eq!(handed["identity"], "ada+scout.sandbox@users.dulybound.test");
+    let scout = store.agent_by_identity("ada+scout.sandbox@users.dulybound.test").unwrap().unwrap();
+    assert_eq!((scout.name.as_str(), scout.display.as_str(), scout.world.as_str(), scout.test), ("scout.sandbox", "Scout", "sandbox", true));
+    let page = get(app, &format!("/my/agents/{}", scout.id), Some(&browser)).await.body;
+    for text in ["<span class=\"stamp t-test\">Sandbox</span>", "<p class=\"id mut\">ada+scout.sandbox@users.dulybound.test</p>", "href=\"/agents/ada/scout.sandbox\""] {
+        assert!(page.contains(text), "the agent's page lacks {text:?}");
+    }
+
+    // An agent from before sandbox addresses holds the plain one. It is a
+    // sandbox agent all the same, and its name is taken.
+    let key = KeyPair::generate().public_key().to_string();
+    let limits = json!({ "budget": 1_000 });
+    store.create_connect_link("OLD-LNK", "a test machine", "Clerk", "hiring", &limits, &key, 900).unwrap();
+    let older = dulybound::store::NewAgent {
+        identity: "ada+clerk@users.dulybound.test",
+        account_id: scout.account_id,
+        name: "clerk",
+        display: "Clerk",
+        label: "a test machine",
+        kind: "hiring",
+        limits: &limits,
+        registration: "",
+        public_key: &key,
+        holder: "agent:clerk",
+    };
+    let clerk = store.connect_agent("OLD-LNK", &older, "@ada", "").unwrap().expect("the link was open");
+    assert!(store.agent(clerk).unwrap().unwrap().test);
+    let again = ask(app, "Clerk", "hiring", hiring_wants()).await;
+    let reply = allow_link(app, &browser, &again, "Clerk", HIRING_LIMITS).await;
+    assert_eq!(reply.status, StatusCode::CONFLICT, "{}", reply.body);
+    assert!(reply.body.contains("You already have an agent named Clerk."));
+    assert!(store.agent_by_identity("ada+clerk.sandbox@users.dulybound.test").unwrap().is_none());
+
+    // The ending is Dulybound's own: nobody names an agent with it.
+    let odd = ask(app, "Odd", "hiring", hiring_wants()).await;
+    let reply = allow_link(app, &browser, &odd, "Odd.sandbox", HIRING_LIMITS).await;
+    assert_ne!(reply.status, StatusCode::SEE_OTHER);
+    assert!(reply.body.contains("does not end in .sandbox"), "{}", reply.body);
+
+    // Which world an agent is in is kept with it, never read from its address.
+    store.set_agent_world(scout.id, dulybound::store::WORLD_LIVE).unwrap();
+    let live = store.agent(scout.id).unwrap().unwrap();
+    assert_eq!((live.identity.as_str(), live.test), ("ada+scout.sandbox@users.dulybound.test", false));
 }
 
 #[tokio::test]
@@ -623,7 +675,7 @@ async fn a_removed_agents_name_can_be_connected_again() {
     for what in ["Connected", "Removed", "Connected again"] {
         assert!(history.iter().any(|h| h.what == what && h.agent_id == Some(after.id)), "history lacks {what:?}");
     }
-    assert!(agents_pages(app, &browser).await.body.contains("<p class=\"b\">Scout</p>"));
+    assert!(agents_pages(app, &browser).await.body.contains("<p class=\"b\">Scout <span class=\"stamp t-test\">Sandbox</span></p>"));
     // The key it had before gets nothing.
     assert_ne!(first.credentials(app, &identity).await.status, StatusCode::OK);
     assert_eq!(second.credentials(app, &identity).await.status, StatusCode::OK);

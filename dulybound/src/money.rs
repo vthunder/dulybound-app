@@ -205,7 +205,7 @@ pub async fn refresh_ledger(st: &AppState, account_id: i64) -> Result<(), IndexE
 
 /// What an agent has signed for in the calendar month that holds `now`,
 /// and when the next month starts: in test money or in real money, as the
-/// agent was read ([`Agent::for_money`]).
+/// agent is in.
 pub fn budget_used(st: &AppState, agent: &Agent, now: i64) -> Result<(u64, i64), AppError> {
     let (from, until) = month_of(now);
     Ok((st.store.committed_between(agent.id, from, until, agent.test)?, until))
@@ -389,10 +389,11 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
     if let Some(refusal) = gate(agent) {
         return Ok(refusal.json());
     }
-    // Test money and real money each have their own limits, budget and
-    // ratings: the deal is weighed with those of the money it is paid with.
+    // A sandbox agent deals in test money only, a live one in real money only.
     let listing = crate::paymaster::listing(st).await;
-    let agent = &agent.for_money(listing.test);
+    if let Some(refusal) = wrong_money(agent, listing.test) {
+        return Ok(refusal.json());
+    }
     let Some(counterparty) = deal["counterparty"].as_str().map(str::trim).filter(|c| c.contains('@')) else {
         return Ok(bad_deal("deal.counterparty is the other agent's identity"));
     };
@@ -537,8 +538,23 @@ pub async fn api_signed(State(st): State<Shared>, headers: HeaderMap, body: Stri
     }
 }
 
+/// The refusal for an agent asked to deal in the other world's money
+/// (`test`: the paymaster's card says the deal is paid with test money).
+fn wrong_money(agent: &Agent, test: bool) -> Option<Refusal> {
+    (agent.test != test).then(|| {
+        let message = match agent.test {
+            true => format!("{} is a sandbox agent. It makes deals for test money only.", agent.display),
+            false => format!("{} is a live agent. It makes deals for real money only.", agent.display),
+        };
+        Refusal::new(StatusCode::FORBIDDEN, "wrong_money", "agent", message)
+    })
+}
+
 /// `test`: the deal is paid with test money (the paymaster's card says so).
 pub(crate) fn signed(st: &AppState, agent: &Agent, account: &Account, req: &Value, test: bool) -> Result<Result<(), Refusal>, AppError> {
+    if let Some(refusal) = wrong_money(agent, test) {
+        return Ok(Err(refusal));
+    }
     let bad = |detail: &str| Ok(Err(Refusal::new(StatusCode::BAD_REQUEST, "bad_request", "agent", detail)));
     let Some(deal) = req["deal"].as_str().filter(|id| is_agreement_id(id)) else {
         return bad("deal is the deal's id on the record (agr_…).");

@@ -333,6 +333,9 @@ pub struct DirectoryQuery {
     pub q: Option<String>,
     pub kind: Option<String>,
     pub limit: Option<u32>,
+    /// The identity of the agent that asks: it is shown the sellers of its own world.
+    #[serde(rename = "as")]
+    pub asking: Option<String>,
 }
 
 /// What `/directory` shows, as JSON: how an agent finds someone to hire
@@ -345,7 +348,16 @@ pub async fn api_directory(State(st): State<Shared>, Query(q): Query<DirectoryQu
     }
     let text = q.q.as_deref().map(str::trim).unwrap_or("");
     let limit = q.limit.unwrap_or(20).clamp(1, 50);
-    match st.store.directory(text, kind, limit, 0) {
+    // The sellers of the asking agent's world; of the live one when nobody says who asks.
+    let asking = match q.asking.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+        Some(identity) => match st.store.agent_by_identity(&identity.to_lowercase()) {
+            Ok(agent) => agent,
+            Err(e) => return AppError::from(e).into_response(),
+        },
+        None => None,
+    };
+    let world = asking.as_ref().map_or(crate::store::WORLD_LIVE, |a| crate::store::world_of(a.test));
+    match st.store.directory(world, text, kind, limit, 0) {
         Ok((rows, more)) => {
             let agents: Vec<Value> = rows
                 .iter()
@@ -354,10 +366,11 @@ pub async fn api_directory(State(st): State<Shared>, Query(q): Query<DirectoryQu
                     v["identity"] = json!(agent.identity);
                     v["name"] = json!(agent.display);
                     v["page"] = json!(page_url(&st, agent));
+                    v["sandbox"] = json!(agent.test);
                     v
                 })
                 .collect();
-            Json(json!({ "agents": agents, "more": more, "kinds": KINDS })).into_response()
+            Json(json!({ "agents": agents, "more": more, "kinds": KINDS, "sandbox": world == crate::store::WORLD_SANDBOX })).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
     }

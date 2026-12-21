@@ -31,7 +31,7 @@
 </div>
 {% for a in agents %}
 <a class="li row" href="/my/agents/{{ a.id }}" style="color: #141214; text-decoration: none">
-<div class="grow" style="flex-basis: 380px"><p class="b">{{ a.display }}</p>{% if a.summary %}<p class="sm mut">{{ a.summary }}</p>{% endif %}</div>
+<div class="grow" style="flex-basis: 380px"><p class="b">{{ a.display }}{% if a.sandbox %} <span class="stamp t-test">Sandbox</span>{% endif %}</p>{% if a.summary %}<p class="sm mut">{{ a.summary }}</p>{% endif %}</div>
 <span style="flex: 0 0 110px">{% if a.cut_off %}<span class="stamp t-cut">Cut off</span>{% elif a.paused %}<span class="stamp t-paused">Paused</span>{% else %}<span class="stamp">On</span>{% endif %}</span>
 <span class="sm" style="flex: 0 0 210px; text-align: right">{% if a.budget %}<span class="id">{{ a.budget.used }}</span> of <span class="id">{{ a.budget.of }}</span>{% endif %}</span>
 <span class="sm" style="flex: 0 0 170px; text-align: right"><span class="id">{{ a.earned }}</span></span>

@@ -629,11 +629,16 @@ async fn every_page_is_the_owners_alone() {
 #[tokio::test]
 async fn the_sandbox_switch_shows_test_deals_or_real_ones() {
     let s = scene().await;
-    // The record says of two more of Scribe's deals which they are. (The
-    // scene's own do not say: an index that does not tell them apart.)
+    // Ada has a live agent too: a sandbox agent has test deals only, a live one real deals only.
+    const LIVE: &str = "ada+clerk@users.dulybound.test";
+    let account = s.app.state.store.account_by_handle("ada").unwrap().unwrap().id;
+    let clerk = add_agent(&s.app.state.store, account, "clerk", "hiring");
+    s.app.state.store.set_agent_world(clerk, dulybound::store::WORLD_LIVE).unwrap();
+    // The record says of two more deals which they are. (The scene's own do
+    // not say: an index that does not tell them apart.)
     let mut canned = scene_record();
     for (tag, test) in [("trial", true), ("real1", false)] {
-        let mut row = PublicDeal::approved(tag, if test { 200 } else { 210 }, DAY, (SCRIBE, ADA), (SMITH, BO)).row();
+        let mut row = PublicDeal::approved(tag, if test { 200 } else { 210 }, DAY, (if test { SCRIBE } else { LIVE }, ADA), (SMITH, BO)).row();
         row["test"] = json!(test);
         canned.agreements.push(row);
     }
@@ -684,11 +689,22 @@ async fn the_sandbox_switch_shows_test_deals_or_real_ones() {
 
     // The public pages show real deals only, whatever the switch says and whoever looks.
     let before = s.app.indexer.calls().len();
-    for path in ["/feed", "/directory", "/", "/agents/ada/sorter"] {
+    for path in ["/feed", "/", "/agents/ada/clerk"] {
         assert_eq!(s.get(path).await.status, StatusCode::OK, "{path}");
     }
+    assert_eq!(get(&s.app, "/directory", None).await.status, StatusCode::OK);
     let asked: Vec<String> = s.app.indexer.calls()[before..].iter().filter(|c| c.contains("test=")).cloned().collect();
     assert!(!asked.is_empty() && asked.iter().all(|c| c.ends_with("test=false")), "{asked:?}");
+    // The directory is of one world: a visitor's is the live one, a person's what their switch says.
+    let before = s.app.indexer.calls().len();
+    let directory = s.get("/directory").await.body;
+    assert!(directory.contains("Directory <span class=\"stamp t-test\">Sandbox</span>") && !get(&s.app, "/directory", None).await.body.contains("t-test\">Sandbox"));
+    assert!(s.app.indexer.calls()[before..].iter().any(|c| c.contains("/directory") && c.ends_with("test=true")), "{:?}", &s.app.indexer.calls()[before..]);
+    // A sandbox agent's page is marked, and its rating is the sandbox's.
+    let before = s.app.indexer.calls().len();
+    let sorter = get(&s.app, "/agents/ada/sorter", None).await.body;
+    assert!(sorter.contains("<span class=\"stamp t-test\">Sandbox</span>") && !get(&s.app, "/agents/ada/clerk", None).await.body.contains("t-test\">Sandbox"));
+    assert!(s.app.indexer.calls()[before..].iter().any(|c| c.contains("/reputation?") && c.ends_with("test=true")), "{:?}", &s.app.indexer.calls()[before..]);
     let feed = get(&s.app, "/feed", None).await.body;
     assert!(feed.contains(&format!("href=\"/deals/{real}\"")) && !feed.contains(&format!("href=\"/deals/{trial}\"")), "{feed}");
     // A test deal's page is there for its two sides' people, and for nobody else.

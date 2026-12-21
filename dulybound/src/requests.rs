@@ -109,8 +109,6 @@ pub struct Seen {
 impl Seen {
     pub async fn of(st: &AppState, request: &Request, agent: &Agent) -> Result<Self, AppError> {
         let money = Money::from_json(&request.deal["money"]).ok_or_else(|| AppError::Internal("a request without its money".into()))?;
-        // The limits, budget and ratings of the money the deal is paid with.
-        let agent = &agent.for_money(request.test);
         let names = Names { handle_domain: &st.config.handle_domain, store: &st.store };
         let card = Record(&*st.indexer, request.test).reputation(&request.counterparty).await.ok();
         let other = names.who(&request.counterparty, card.as_ref().and_then(|c| c["grantor"].as_str()));
@@ -427,7 +425,7 @@ pub async fn answer(
         _ => (answer, form),
     };
     let done: Result<Response, AppError> = async {
-        let agent = st.store.agent(request.agent_id)?.ok_or_else(|| AppError::Internal("a request without its agent".into()))?.for_money(request.test);
+        let agent = st.store.agent(request.agent_id)?.ok_or_else(|| AppError::Internal("a request without its agent".into()))?;
         let seen = Seen::of(&st, &request, &agent).await?;
         let now = st.now();
         match answer.as_str() {
@@ -465,7 +463,7 @@ pub async fn answer(
                 }
                 manager::device_confirmation(session.account.id, &sentence)?;
                 if let Some((new, changes)) = raised {
-                    st.store.set_agent_limits(agent.id, &new, request.test)?;
+                    st.store.set_agent_limits(agent.id, &new)?;
                     for change in &changes {
                         st.store.add_history_at(session.account.id, Some(agent.id), &change.line, &format!("For request {id}."), &by, now)?;
                     }

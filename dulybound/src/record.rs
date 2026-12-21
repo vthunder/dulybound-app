@@ -177,6 +177,8 @@ impl<'a> Names<'a> {
         if let Some((handle, name)) = self.agent_parts(identity) {
             // The handle in the identity is its person: this server issues
             // `handle+name` only to that handle's agents.
+            // The sandbox ending is part of the address, not of the name people read.
+            let name = name.strip_suffix(crate::connect::SANDBOX_SUFFIX).filter(|n| !n.is_empty()).unwrap_or(name);
             return Who { identity: identity.into(), name: name.into(), href, owner: Some(self.handle_owner(handle)) };
         }
         let name = match self.handle_of(identity) {
@@ -941,6 +943,14 @@ mod tests {
         assert_eq!((agent.name.as_str(), agent.href.as_str()), ("scribe", "/agents/ada/scribe"));
         assert_eq!(agent.owner.unwrap().line(), "@ada (example.org, verified)");
         assert_eq!(n.agent_identity("ada", "scribe"), "ada+scribe@users.dulybound.test");
+
+        // The sandbox side of one: the ending is in its address and its
+        // page's, not in the name people read.
+        let sandbox = n.who("ada+scribe.sandbox@users.dulybound.test", None);
+        assert_eq!((sandbox.name.as_str(), sandbox.href.as_str()), ("scribe", "/agents/ada/scribe.sandbox"));
+        assert_eq!(n.who("ada+.sandbox@users.dulybound.test", None).name, ".sandbox");
+        // An address from elsewhere is read as it is, whatever it ends in.
+        assert_eq!(n.who("carol+helper.sandbox@example.org", None).name, "carol+helper.sandbox@example.org");
 
         // A handle nobody has an account for is still shown as a handle.
         assert_eq!(n.who("zed+bot@Users.Dulybound.test", None).owner.unwrap().line(), "@zed");

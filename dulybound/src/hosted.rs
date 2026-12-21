@@ -151,9 +151,11 @@ pub fn next_name(st: &AppState, handle: &str, client: &str, named: Option<&str>)
             1 => (base.clone(), base_display.clone()),
             n => (format!("{base}-{n}"), format!("{base_display} {n}")),
         };
-        let identity = format!("{handle}+{name}@{}", st.config.handle_domain);
-        if !st.store.address_taken(&identity)? {
-            return Ok(Ok((name, display, identity)));
+        // A sandbox agent, with the address of one. A name an older agent
+        // holds without the ending is taken too.
+        let (identity, plain) = crate::connect::sandbox_addresses(handle, &name, &st.config.handle_domain);
+        if !st.store.address_taken(&identity)? && !st.store.address_taken(&plain)? {
+            return Ok(Ok((format!("{name}{}", crate::connect::SANDBOX_SUFFIX), display, identity)));
         }
     }
     Err(AppError::Internal("no free agent name".into()))
@@ -329,7 +331,7 @@ pub async fn internal_account(State(st): State<Shared>, headers: HeaderMap, Json
         };
         let agents: Vec<Value> = hosted_agents(&st, account.id)?
             .iter()
-            .map(|a| json!({ "id": a.id, "identity": a.identity, "display": a.display, "label": a.label, "paused": a.paused }))
+            .map(|a| json!({ "id": a.id, "identity": a.identity, "display": a.display, "label": a.label, "paused": a.paused, "sandbox": a.test }))
             .collect();
         Ok(Json(json!({ "account_id": account.id, "handle": account.handle, "agents": agents })).into_response())
     })())

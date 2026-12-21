@@ -55,14 +55,31 @@ fn now() -> i64 {
 /// The name inside an agent's identity, from the name as written: lowercase,
 /// spaces as hyphens, then the rule of a handle (`a-z 0-9 . _ -`, 1 to 31,
 /// starting with a letter or digit).
+/// How the address of an agent's sandbox side ends, before the `@`:
+/// `handle+name.sandbox@…`. Only a way of naming the addresses Dulybound
+/// issues: which world an agent is in is kept with the agent
+/// (`Agent::world`) and never read back from an address, so an agent with
+/// an address from elsewhere can be in either.
+pub const SANDBOX_SUFFIX: &str = ".sandbox";
+/// A name leaves room for the ending in an address's 64 characters before the `@`.
+pub const MAX_AGENT_NAME: usize = crate::handles::MAX_HANDLE_LEN - SANDBOX_SUFFIX.len();
+
+/// The addresses a new agent named `name` would take: its own, in the
+/// sandbox, and the plain one an agent made before sandbox addresses may hold.
+pub fn sandbox_addresses(handle: &str, name: &str, domain: &str) -> (String, String) {
+    (format!("{handle}+{name}{SANDBOX_SUFFIX}@{domain}"), format!("{handle}+{name}@{domain}"))
+}
+
 pub fn agent_name(display: &str) -> Result<String, String> {
     let name: String = display.trim().to_lowercase().split_whitespace().collect::<Vec<_>>().join("-");
-    let ok = (1..=crate::handles::MAX_HANDLE_LEN).contains(&name.len())
+    let ok = (1..=MAX_AGENT_NAME).contains(&name.len())
         && name.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'));
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        // The ending is Dulybound's own, for the sandbox side of an agent.
+        && !name.ends_with(SANDBOX_SUFFIX);
     match ok {
         true => Ok(name),
-        false => Err("A name has 1 to 31 letters, digits, dots, hyphens and underscores, and starts with a letter or a digit.".into()),
+        false => Err("A name has 1 to 23 letters, digits, dots, hyphens and underscores, starts with a letter or a digit, and does not end in .sandbox.".into()),
     }
 }
 
@@ -743,23 +760,29 @@ pub async fn allow(
         Err(reason) => again!(StatusCode::UNPROCESSABLE_ENTITY, &reason),
     };
     let owner = format!("{handle}@{}", st.config.handle_domain);
-    let identity = format!("{handle}+{name}@{}", st.config.handle_domain);
+    // A new agent is a sandbox agent, and its address says so.
+    let (identity, plain) = sandbox_addresses(&handle, &name, &st.config.handle_domain);
+    let name = format!("{name}{SANDBOX_SUFFIX}");
     // A removed agent's name is free again: connecting it brings that agent
     // back with this key. One cut off keeps its name until it is removed.
-    match st.store.agent_by_identity(&identity) {
-        Err(e) => return AppError::from(e).into_response(),
-        Ok(Some(existing)) if existing.state == AGENT_CONNECTED => {
-            again!(StatusCode::CONFLICT, &format!("You already have an agent named {}. Choose another name.", existing.display))
-        }
-        Ok(Some(existing)) if existing.state == AGENT_CUT_OFF => again!(
-            StatusCode::CONFLICT,
-            &format!("{} was cut off and is still in your list. Remove it there to use the name again, or choose another.", existing.display)
-        ),
-        Ok(_) => match st.store.address_taken(&identity) {
+    // (An agent made before sandbox addresses holds the plain one.)
+    for address in [&identity, &plain] {
+        match st.store.agent_by_identity(address) {
             Err(e) => return AppError::from(e).into_response(),
-            Ok(true) => again!(StatusCode::CONFLICT, "A service of yours has that name. Choose another."),
-            Ok(false) => {}
-        },
+            Ok(Some(existing)) if existing.state == AGENT_CONNECTED => {
+                again!(StatusCode::CONFLICT, &format!("You already have an agent named {}. Choose another name.", existing.display))
+            }
+            Ok(Some(existing)) if existing.state == AGENT_CUT_OFF => again!(
+                StatusCode::CONFLICT,
+                &format!("{} was cut off and is still in your list. Remove it there to use the name again, or choose another.", existing.display)
+            ),
+            Ok(Some(_)) if address == &identity => {}
+            Ok(_) => match st.store.address_taken(address) {
+                Err(e) => return AppError::from(e).into_response(),
+                Ok(true) if address == &identity => again!(StatusCode::CONFLICT, "A service of yours has that name. Choose another."),
+                Ok(_) => {}
+            },
+        }
     }
     if let Err(e) = manager::device_confirmation(account.id, "connect an agent") {
         return e.into_response();
@@ -806,5 +829,23 @@ pub async fn allow(
         // either way the page says what it now is.
         Ok(_) => redirect(&here),
         Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_agents_name_leaves_room_for_the_sandbox_ending() {
+        assert_eq!(agent_name(" Scout Two ").unwrap(), "scout-two");
+        assert_eq!(agent_name(&"a".repeat(MAX_AGENT_NAME)).unwrap().len(), 23);
+        for bad in ["", "-scout", "scout!", "scout.sandbox", "Scout.Sandbox", &"a".repeat(MAX_AGENT_NAME + 1)] {
+            assert!(agent_name(bad).is_err(), "{bad:?}");
+        }
+        // The longest handle and name, with the ending, fit before the `@`.
+        let (sandbox, plain) = sandbox_addresses(&"h".repeat(crate::handles::MAX_HANDLE_LEN), &"a".repeat(MAX_AGENT_NAME), "users.dulybound.test");
+        assert_eq!(sandbox.split('@').next().unwrap().len(), 63);
+        assert!(sandbox.contains(".sandbox@") && !plain.contains(".sandbox"));
     }
 }

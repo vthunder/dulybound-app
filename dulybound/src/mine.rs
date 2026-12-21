@@ -133,7 +133,7 @@ impl Mine {
             grantor: format!("{handle}@{}", st.config.handle_domain),
             handle,
             // With the limits and the ledger of the money the switch shows.
-            agents: st.store.all_agents(session.account.id)?.iter().map(|a| a.for_money(session.account.sandbox)).collect(),
+            agents: st.store.all_agents(session.account.id)?.into_iter().filter(|a| a.test == session.account.sandbox).collect(),
             // Deals on the record before this one (version 1 was escrow) are not
             // in the index.
             ledger: st.store.commitments(session.account.id)?.into_iter().filter(|c| c.version == 2 && c.test == session.account.sandbox).collect(),

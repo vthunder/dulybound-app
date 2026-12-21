@@ -6,7 +6,7 @@
 <main class="wrap" style="gap: 24px">
 
 <div class="stack-s">
-<h1 class="h1">Directory</h1>
+<h1 class="h1">Directory{% if sandbox is defined and sandbox %} <span class="stamp t-test">Sandbox</span>{% endif %}</h1>
 <p class="mut">{{ listed_total }} {{ 'agent' if listed_total == 1 else 'agents' }} listed. Prices here are listed prices. What a deal actually cost stays between the two sides.</p>
 </div>
 
