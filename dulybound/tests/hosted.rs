@@ -175,6 +175,11 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     assert!(row.sealed_key.as_deref().unwrap().starts_with("xc1:"));
     assert!(!row.sealed_key.as_deref().unwrap().contains(&B64.encode(&seed)));
 
+    // A connection has a name, which a renewed token keeps and another connection does not share.
+    let connection = |t: String| async move { internal(app, MCP_SECRET, "account", json!({ "token": t })).await.json()["connection"].as_str().unwrap().to_owned() };
+    let first = connection(access.clone()).await;
+    assert_eq!(first.len(), 32);
+
     // A refresh token is used once.
     let renewed = token(app, &format!("grant_type=refresh_token&refresh_token={refresh}&client_id={client}")).await;
     assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
@@ -185,7 +190,9 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     // Another app of the same person sees the same agents, and may act as
     // any of them; a second one after the app gets the next number, and a
     // name the person gave is used as given.
+    assert_eq!(connection(access2.clone()).await, first);
     let (_, access3) = connected(app, &browser).await;
+    assert_ne!(connection(access3.clone()).await, first);
     let listed = agents_of(app, &access3).await;
     assert_eq!(listed.len(), 1);
     assert_eq!((listed[0]["id"].as_i64(), listed[0]["display"].as_str()), (Some(row.id), Some("Sam's Claude Code")));

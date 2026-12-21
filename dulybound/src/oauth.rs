@@ -327,11 +327,14 @@ fn pkce_ok(verifier: &str, challenge: &str) -> bool {
     (43..=128).contains(&verifier.len()) && URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())) == challenge
 }
 
-fn issue(st: &AppState, client_id: &str, account_id: i64) -> Result<Response, AppError> {
+/// `grant`: the connection being renewed; none for a new one, or for one
+/// from before connections had names, which gets one now.
+fn issue(st: &AppState, client_id: &str, account_id: i64, grant: Option<&str>) -> Result<Response, AppError> {
     let now = st.now();
     let (access, refresh) = (new_secret(), new_secret());
-    st.store.add_oauth_token(&hash(&access), "access", client_id, account_id, now, now + ACCESS_TTL_SECS)?;
-    st.store.add_oauth_token(&hash(&refresh), "refresh", client_id, account_id, now, now + REFRESH_TTL_SECS)?;
+    let grant = grant.filter(|g| !g.is_empty()).map_or_else(|| hash(&new_secret())[..32].to_owned(), str::to_owned);
+    st.store.add_oauth_token(&hash(&access), "access", client_id, account_id, now, now + ACCESS_TTL_SECS, &grant)?;
+    st.store.add_oauth_token(&hash(&refresh), "refresh", client_id, account_id, now, now + REFRESH_TTL_SECS, &grant)?;
     Ok((
         [(axum::http::header::CACHE_CONTROL, "no-store")],
         Json(json!({
@@ -379,7 +382,7 @@ fn token_inner(st: &AppState, form: &HashMap<String, String>) -> Result<Response
             if !pkce_ok(verifier, &issued.challenge) {
                 return invalid_grant("The code_verifier does not match the code_challenge.");
             }
-            issue(st, client_id, issued.account_id)
+            issue(st, client_id, issued.account_id, None)
         }
         Some("refresh_token") => {
             let Some(refresh) = get("refresh_token") else {
@@ -395,7 +398,7 @@ fn token_inner(st: &AppState, form: &HashMap<String, String>) -> Result<Response
             if !st.store.revoke_oauth_token(&h, now)? {
                 return invalid_grant("The refresh token was used meanwhile.");
             }
-            issue(st, client_id, live.account_id)
+            issue(st, client_id, live.account_id, Some(&live.grant_id))
         }
         _ => Ok(oauth_error(StatusCode::BAD_REQUEST, "unsupported_grant_type", "authorization_code or refresh_token.")),
     }

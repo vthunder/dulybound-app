@@ -742,6 +742,9 @@ const MIGRATIONS: &[&str] = &[
     // this was a sandbox agent. (`real_limits` is no longer read: an agent
     // has one set of limits, those of its world.)
     "ALTER TABLE agents ADD COLUMN world TEXT NOT NULL DEFAULT 'sandbox'",
+    // One connection of an app to an account: every token that comes of one
+    // Allow, through each renewal, carries its name. Tokens from before have none.
+    "ALTER TABLE mcp_tokens ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -1990,6 +1993,8 @@ pub struct OAuthToken {
     pub client_id: String,
     pub account_id: i64,
     pub expires_at: i64,
+    /// The connection the token belongs to; empty for an older token.
+    pub grant_id: String,
 }
 
 impl Store {
@@ -2075,11 +2080,12 @@ impl Store {
         .optional()
     }
 
-    pub fn add_oauth_token(&self, hash: &str, kind: &str, client_id: &str, account_id: i64, now: i64, expires_at: i64) -> rusqlite::Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_oauth_token(&self, hash: &str, kind: &str, client_id: &str, account_id: i64, now: i64, expires_at: i64, grant_id: &str) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO mcp_tokens (hash, kind, client_id, account_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![hash, kind, client_id, account_id, now, expires_at],
+            "INSERT INTO mcp_tokens (hash, kind, client_id, account_id, created_at, expires_at, grant_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![hash, kind, client_id, account_id, now, expires_at, grant_id],
         )?;
         Ok(())
     }
@@ -2088,10 +2094,10 @@ impl Store {
     pub fn oauth_token(&self, hash: &str, kind: &str, now: i64) -> rusqlite::Result<Option<OAuthToken>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT kind, client_id, account_id, expires_at FROM mcp_tokens
+            "SELECT kind, client_id, account_id, expires_at, grant_id FROM mcp_tokens
              WHERE hash = ?1 AND kind = ?2 AND revoked_at IS NULL AND expires_at > ?3",
             params![hash, kind, now],
-            |r| Ok(OAuthToken { kind: r.get(0)?, client_id: r.get(1)?, account_id: r.get(2)?, expires_at: r.get(3)? }),
+            |r| Ok(OAuthToken { kind: r.get(0)?, client_id: r.get(1)?, account_id: r.get(2)?, expires_at: r.get(3)?, grant_id: r.get(4)? }),
         )
         .optional()
     }

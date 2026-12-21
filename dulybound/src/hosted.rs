@@ -303,7 +303,9 @@ fn refused(status: StatusCode, error: &str, detail: &str) -> Response {
 
 /// The account a call's token is for and the name of the app it was issued
 /// to, or the answer to give instead.
-fn account_for(st: &AppState, headers: &HeaderMap, token: &str) -> Result<Result<(Account, String), Response>, AppError> {
+/// The account a token is for, the app it was issued to, and the name of
+/// the connection it belongs to (the same through every renewal).
+fn account_for(st: &AppState, headers: &HeaderMap, token: &str) -> Result<Result<(Account, String, String), Response>, AppError> {
     if !secret_ok(st, headers) {
         return Ok(Err(refused(StatusCode::UNAUTHORIZED, "unauthorized", "This call is for dulybound-mcp.")));
     }
@@ -315,7 +317,7 @@ fn account_for(st: &AppState, headers: &HeaderMap, token: &str) -> Result<Result
     };
     let account = st.store.get_account(live.account_id)?.ok_or_else(|| AppError::Internal("a token without its account".into()))?;
     let app = st.store.oauth_client(&live.client_id)?.map(|c| c.name).unwrap_or_else(|| "Agent".into());
-    Ok(Ok((account, app)))
+    Ok(Ok((account, app, live.grant_id)))
 }
 
 fn answered(r: Result<Response, AppError>) -> Response {
@@ -325,7 +327,7 @@ fn answered(r: Result<Response, AppError>) -> Response {
 // POST /internal/mcp/account  { token }
 pub async fn internal_account(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<McpReq>) -> Response {
     answered((|| {
-        let (account, _) = match account_for(&st, &headers, &req.token)? {
+        let (account, _, connection) = match account_for(&st, &headers, &req.token)? {
             Ok(a) => a,
             Err(answer) => return Ok(answer),
         };
@@ -333,7 +335,7 @@ pub async fn internal_account(State(st): State<Shared>, headers: HeaderMap, Json
             .iter()
             .map(|a| json!({ "id": a.id, "identity": a.identity, "display": a.display, "label": a.label, "paused": a.paused, "sandbox": a.test }))
             .collect();
-        Ok(Json(json!({ "account_id": account.id, "handle": account.handle, "agents": agents })).into_response())
+        Ok(Json(json!({ "account_id": account.id, "handle": account.handle, "agents": agents, "connection": connection })).into_response())
     })())
 }
 
@@ -341,7 +343,7 @@ pub async fn internal_account(State(st): State<Shared>, headers: HeaderMap, Json
 pub async fn internal_agent(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<McpReq>) -> Response {
     answered(
         async {
-            let (account, _) = match account_for(&st, &headers, &req.token)? {
+            let (account, _, _) = match account_for(&st, &headers, &req.token)? {
                 Ok(a) => a,
                 Err(answer) => return Ok(answer),
             };
@@ -359,7 +361,7 @@ pub async fn internal_agent(State(st): State<Shared>, headers: HeaderMap, Json(r
 pub async fn internal_new_agent(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<McpReq>) -> Response {
     answered(
         async {
-            let (account, app) = match account_for(&st, &headers, &req.token)? {
+            let (account, app, _) = match account_for(&st, &headers, &req.token)? {
                 Ok(a) => a,
                 Err(answer) => return Ok(answer),
             };
