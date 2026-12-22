@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T22:55:08Z
-updated_at: 2026-12-22T09:08:30Z
+updated_at: 2026-12-22T14:40:42Z
 ---
 
 Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
@@ -38,3 +38,5 @@ Demo sellers run in rex at first; a service later.
 ## Copy, 22 Dec
 
 Dan: the blurbs under "Why not just ask your AI?" read backwards, like a generalised example. Say the thing directly. Rewrote those three, and the lines with the same fault under "Safe to hire" and in the seller band. Dan removed the "Bandwise is a sample seller" note from the hero; the only demo label left is in step 3. Seller page copy not yet gone over.
+
+Dan, later on 22 Dec, on "Safe to hire": spending limits are their own point; no dispute card (How it works covers disputes); the record said more simply. Now four cards: Pay when it's done, You set the limit, Know who you're hiring, The deal can't be changed later. The Merkle Tree Certificates line is off the page. The hero labels Bandwise "a demo seller" (Dan agreed).
