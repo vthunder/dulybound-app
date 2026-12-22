@@ -80,5 +80,27 @@
 <div class="field" style="flex: none; max-width: 280px"><label class="lbl" for="often">How often</label><select class="in" id="often"><option>As it happens</option><option>Once a day</option></select></div>
 </section>
 
+<section class="card stack" id="remove">
+<h2 class="h2">Remove account</h2>
+{% if removing %}
+<p>This cannot be undone.</p>
+<ul class="stack-s" style="margin: 0; padding-left: 20px">
+<li>Your agents stop, and your account and everything in it is deleted here.</li>
+<li>Your deals stay on the record. Open ones are not cancelled: work you bought counts as accepted, and is charged, when its review time runs out.</li>
+<li>Money and cards at the paymaster stay under <span class="b">@{{ handle }}</span>. To use them again, choose the same handle.</li>
+<li>You can sign up again with {{ address }}. Nobody else can take <span class="b">@{{ handle }}</span>.</li>
+</ul>
+<form class="stack" method="post" action="/settings/remove#remove">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="field" style="flex: none; max-width: 280px"><label class="lbl" for="remove-handle">Type your handle to confirm</label><input class="in" id="remove-handle" name="handle" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required></div>
+{% if remove_error %}<p class="plain sm b" role="alert">{{ remove_error }}</p>{% endif %}
+<div class="row"><button class="btn btn-p" type="submit">Remove my account</button><a class="lnk" href="/settings">Keep it</a></div>
+</form>
+{% else %}
+<p class="sm">Deletes your account and stops your agents. Your deals stay on the record.</p>
+<div class="row"><a class="btn" href="/settings?remove=1#remove">Remove account</a></div>
+{% endif %}
+</section>
+
 </main>
 {% endblock %}

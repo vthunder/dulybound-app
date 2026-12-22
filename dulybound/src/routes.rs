@@ -185,7 +185,7 @@ pub(crate) fn current_session(st: &AppState, cookies: &Cookies) -> Result<Option
 
 /// HttpOnly, 30 days, Secure outside dev. SameSite=Lax: every page that uses
 /// the session is on this site, and Lax keeps the cookie off cross-site POSTs.
-fn session_cookie(config: &Config, value: String, max_age: CookieDuration) -> Cookie<'static> {
+pub(crate) fn session_cookie(config: &Config, value: String, max_age: CookieDuration) -> Cookie<'static> {
     let mut b = Cookie::build((config.cookie_name.clone(), value))
         .path("/")
         .http_only(true)
@@ -638,7 +638,7 @@ pub async fn check_handle(
     }
     let body = match normalize_handle(&q.handle) {
         Err(e) => json!({ "ok": false, "reason": e.reason(), "handle": null }),
-        Ok(h) if st.store.handle_taken(&h)? => json!({ "ok": false, "reason": format!("@{h} is taken."), "handle": h }),
+        Ok(h) if st.store.handle_taken(&h, &session.account.address)? => json!({ "ok": false, "reason": format!("@{h} is taken."), "handle": h }),
         Ok(h) => json!({ "ok": true, "reason": null, "handle": h }),
     };
     Ok(Json(body).into_response())
@@ -654,6 +654,13 @@ pub async fn settings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
         Ok(s) => s,
         Err(away) => return away,
     };
+    let removing = uri.query().is_some_and(|q| q.split('&').any(|p| p == "remove=1"));
+    settings_page(&st, &session, removing, "", StatusCode::OK)
+}
+
+/// `removing`: the second step of removing the account is open; `error`: why
+/// it was not removed.
+pub(crate) fn settings_page(st: &AppState, session: &Session, removing: bool, error: &str, status: StatusCode) -> Response {
     let account = &session.account;
     let personal = is_personal_mail_domain(account.domain());
     let mut vars = Map::new();
@@ -666,11 +673,17 @@ pub async fn settings(State(st): State<Shared>, cookies: Cookies, uri: Uri) -> R
     vars.insert("issuer".into(), json!(session.issuer));
     vars.insert("share_deals".into(), json!(account.share_deals));
     // "What Dulybound may do for you": the person's own grants.
-    match crate::my_agents::allowed_vars(&st, &session) {
+    vars.insert("removing".into(), json!(removing));
+    vars.insert("remove_error".into(), json!(error));
+    match crate::my_agents::allowed_vars(st, session) {
         Ok(allowed) => vars.insert("allowed".into(), allowed),
         Err(e) => return e.into_response(),
     };
-    render_screen(&st, screens::by_route("/settings"), Some(&session), vars)
+    let mut page = render_screen(st, screens::by_route("/settings"), Some(session), vars);
+    if page.status() == StatusCode::OK {
+        *page.status_mut() = status;
+    }
+    page
 }
 
 #[derive(Deserialize)]

@@ -320,7 +320,7 @@ async fn choosing_a_handle() {
     let reply = choose("another").await;
     assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/payments"));
     assert_eq!(handle_of(&app, ADA).as_deref(), Some("ada.l-1_x"));
-    assert!(!app.state.store.handle_taken("another").unwrap());
+    assert!(!app.state.store.handle_taken("another", ADA).unwrap());
 }
 
 #[tokio::test]
@@ -463,6 +463,8 @@ async fn with_a_personal_mail_address_the_handle_is_shown_alone() {
         ("pay", json!({ "name": "Paymaster", "identity": "paymaster@pay.test", "fee": "$1.00", "pages": "https://pay.test", "test": true, "hold": null })),
         ("updated", json!(false)),
         ("share_deals", json!(true)),
+        ("removing", json!(false)),
+        ("remove_error", json!("")),
     ] {
         vars.insert(key.into(), value);
     }

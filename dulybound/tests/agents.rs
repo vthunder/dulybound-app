@@ -930,6 +930,61 @@ async fn a_registry_that_does_not_answer_connects_nothing() {
     assert_eq!(w.app.state.store.agent(id).unwrap().unwrap().state, "cut_off");
 }
 
+/// Settings, Remove account: the person types their handle; the agents are
+/// retired first; then nothing is left, and the same address signs up anew.
+#[tokio::test]
+async fn an_account_is_removed_and_made_anew() {
+    let w = world().await;
+    let app = &w.app;
+    let (browser, _) = person(&w, ADA, "ada").await;
+    let (agent, handed) = connect(&w, &browser, "Scout").await;
+    let identity = handed["identity"].as_str().unwrap().to_string();
+    let ben = sign_in_with_handle(app, BEN, "ben").await;
+    let kept = |app: &App| app.state.store.account_by_handle("ada").unwrap().is_some() && app.state.store.agent_by_identity(&identity).unwrap().is_some_and(|a| a.state == "connected");
+
+    // A button, then a second step that says what happens.
+    let page = get(app, "/settings", Some(&browser)).await.body;
+    assert!(page.contains("href=\"/settings?remove=1#remove\">Remove account</a>") && !page.contains("Remove my account"));
+    let page = get(app, "/settings?remove=1", Some(&browser)).await.body;
+    for want in ["This cannot be undone.", "Your deals stay on the record.", "action=\"/settings/remove#remove\"", "Remove my account"] {
+        assert!(page.contains(want), "{want}");
+    }
+
+    // Not without the session's own form, nor with another handle.
+    let body = |handle: &str| format!("csrf={}&handle={handle}", browser.csrf);
+    assert_eq!(post_form(app, "/settings/remove", Some(&browser), "csrf=x&handle=ada").await.status, StatusCode::FORBIDDEN);
+    for wrong in ["", "ben"] {
+        let reply = post_form(app, "/settings/remove", Some(&browser), &body(wrong)).await;
+        assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(reply.body.contains("That is not your handle. Nothing was removed."));
+    }
+    // Nor while the agents cannot be stopped.
+    w.fake.registry_down.store(true, Ordering::SeqCst);
+    let reply = post_form(app, "/settings/remove", Some(&browser), &body("ada")).await;
+    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
+    assert!(reply.body.contains("your account was not removed") && kept(app));
+    w.fake.registry_down.store(false, Ordering::SeqCst);
+
+    // Removed: signed out, the agent retired and unknown here, others untouched.
+    let reply = post_form(app, "/settings/remove", Some(&browser), &body("%40Ada")).await;
+    assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/"));
+    assert!(w.fake.retired.lock().unwrap().contains(&format!("{ADA_ID}|{MANAGER}|{identity}")));
+    assert_ne!(agent.credentials(app, &identity).await.status, StatusCode::OK);
+    assert!(app.state.store.agent_by_identity(&identity).unwrap().is_none());
+    assert_eq!(get(app, "/settings", Some(&browser)).await.location(), "/sign-in?next=%2Fsettings");
+    assert_eq!(get(app, "/settings", Some(&ben)).await.status, StatusCode::OK);
+
+    // Someone else is told the handle is taken; the same address may have it back.
+    let eve = sign_in(app, "eve@example.com").await;
+    assert_eq!(get(app, "/api/handles/check?handle=ada", Some(&eve)).await.json()["ok"], false);
+    let anew = sign_in(app, ADA).await;
+    assert_eq!(get(app, "/overview", Some(&anew)).await.location(), "/welcome/handle?next=%2Foverview");
+    assert_eq!(get(app, "/api/handles/check?handle=ada", Some(&anew)).await.json()["ok"], true);
+    let (browser, _) = person(&w, ADA, "ada").await;
+    let (_, handed) = connect(&w, &browser, "Runner").await;
+    assert_eq!(handed["identity"], "ada+runner.sandbox@users.dulybound.test");
+}
+
 // --------------------------------------------------------------------------
 // The words on the pages
 // --------------------------------------------------------------------------

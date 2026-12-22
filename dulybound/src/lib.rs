@@ -114,6 +114,7 @@ pub fn build_router(state: Shared) -> Router {
         // What agents share about their deals, if their person lets them.
         .route("/api/deals/sharing", post(sharing::api_sharing))
         .route("/api/deals/share", post(sharing::api_share))
+        .route("/settings/remove", post(my_agents::remove_account))
         .route("/settings/sharing", post(sharing::save_setting))
         // The person's answer to a request.
         .route("/requests/:id/:answer", post(requests::answer))

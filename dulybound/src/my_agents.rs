@@ -21,7 +21,7 @@ use crate::error::AppError;
 use crate::limits;
 use crate::manager::{self, Standing};
 use crate::record;
-use crate::routes::{check_csrf, nav_for, person, redirect, AppState, Shared};
+use crate::routes::{check_csrf, nav_for, person, redirect, session_cookie, settings_page, AppState, Shared};
 use crate::screens;
 use crate::store::{Agent, Grant, HistoryRow, Session, AGENT_CONNECTED, AGENT_CUT_OFF, AGENT_REMOVED};
 
@@ -495,4 +495,44 @@ pub async fn withdraw(State(st): State<Shared>, cookies: Cookies, Form(form): Fo
         Ok(()) => redirect("/settings"),
         Err(e) => e.into_response(),
     }
+}
+
+// --------------------------------------------------------------------------
+// POST /settings/remove   (form: csrf, handle)
+// Removes the account: each agent is retired at the registry, then every row
+// goes. The person types their handle, since nothing brings it back. The
+// record is left as it is.
+// --------------------------------------------------------------------------
+pub async fn remove_account(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
+    let session = match person(&st, &cookies, "/settings") {
+        Ok(s) => s,
+        Err(away) => return away,
+    };
+    if let Err(e) = check_csrf(&session, form.get("csrf").map(String::as_str)) {
+        return e.into_response();
+    }
+    let typed = form.get("handle").map(|h| h.trim().trim_start_matches('@').to_lowercase()).unwrap_or_default();
+    if session.account.handle.as_deref() != Some(typed.as_str()) {
+        return settings_page(&st, &session, true, "That is not your handle. Nothing was removed.", StatusCode::UNPROCESSABLE_ENTITY);
+    }
+    let agents = match st.store.all_agents(session.account.id) {
+        Ok(agents) => agents,
+        Err(e) => return AppError::from(e).into_response(),
+    };
+    for agent in agents.iter().filter(|a| a.state != AGENT_REMOVED) {
+        match remove_agent(&st, &owner(&st, &session), agent, &by(&session)).await {
+            Ok(true) => {}
+            Ok(false) => {
+                let error = "BrowserID could not be reached to stop all your agents, so your account was not removed. Some agents may have stopped already. Try again in a moment.";
+                return settings_page(&st, &session, true, error, StatusCode::BAD_GATEWAY);
+            }
+            Err(e) => return e.into_response(),
+        }
+    }
+    if let Err(e) = st.store.remove_account(session.account.id) {
+        return AppError::from(e).into_response();
+    }
+    tracing::info!(account = session.account.id, "an account was removed by its person");
+    cookies.add(session_cookie(&st.config, String::new(), tower_cookies::cookie::time::Duration::ZERO));
+    redirect("/")
 }

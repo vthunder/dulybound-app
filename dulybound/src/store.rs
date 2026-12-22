@@ -17,6 +17,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
 
 /// How long a session stays valid. Matches the cookie's max-age, so cookie
 /// and session end together; an expired session is deleted when it is read.
@@ -398,6 +399,15 @@ pub enum HandleOutcome {
     AlreadyChosen,
 }
 
+/// Whether handle ?1 is not free for the holder ?2 (`holder_of`).
+const HANDLE_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM accounts WHERE handle = ?1
+    UNION ALL SELECT 1 FROM freed_handles WHERE handle = ?1 AND holder != ?2)";
+
+/// Who had a handle, without keeping their address.
+fn holder_of(handle: &str, address: &str) -> String {
+    hex::encode(Sha256::digest(format!("{handle}\n{}", address.trim().to_lowercase())))
+}
+
 /// Whether an address is an agent's, whatever its state, or a service's.
 /// An address in use: an agent's that is not removed, or a service's.
 const TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM agents WHERE identity = ?1 AND state != 'removed'
@@ -451,6 +461,13 @@ const SCHEMA: &str = r#"
         show_domain  INTEGER NOT NULL DEFAULT 0,
         created_at   INTEGER NOT NULL,
         share_deals  INTEGER NOT NULL DEFAULT 1
+    );
+    -- The handles of removed accounts. The record and the paymaster still know
+    -- the person by it, so only the address that had it may choose it again.
+    -- `holder` is a hash of the handle and that address (`holder_of`).
+    CREATE TABLE IF NOT EXISTS freed_handles (
+        handle  TEXT PRIMARY KEY,
+        holder  TEXT NOT NULL
     );
     CREATE TABLE IF NOT EXISTS sessions (
         id          TEXT PRIMARY KEY,
@@ -970,30 +987,53 @@ impl Store {
         .optional()
     }
 
-    /// Some account has this handle (already normalised).
-    pub fn handle_taken(&self, handle: &str) -> rusqlite::Result<bool> {
+    /// This handle (already normalised) is not free for `address`: some
+    /// account has it, or a removed account of another address had it.
+    pub fn handle_taken(&self, handle: &str, address: &str) -> rusqlite::Result<bool> {
         let conn = self.conn.lock().unwrap();
-        conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM accounts WHERE handle = ?1)",
-            params![handle],
-            |r| r.get(0),
-        )
+        conn.query_row(HANDLE_TAKEN, params![handle, holder_of(handle, address)], |r| r.get(0))
+    }
+
+    /// Removes an account and everything kept for it, whatever the table: every
+    /// row that names it or one of its agents. Its handle is kept for its
+    /// address alone. The record is not touched. False: there is none.
+    pub fn remove_account(&self, account_id: i64) -> rusqlite::Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        // The rows name each other: checked when all are gone.
+        tx.execute_batch("PRAGMA defer_foreign_keys = ON")?;
+        let account: Option<(String, Option<String>)> =
+            tx.query_row("SELECT address, handle FROM accounts WHERE id = ?1", params![account_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
+        let Some((address, handle)) = account else { return Ok(false) };
+        if let Some(handle) = handle {
+            tx.execute("INSERT OR REPLACE INTO freed_handles (handle, holder) VALUES (?1, ?2)", params![handle, holder_of(&handle, &address)])?;
+        }
+        let owned = |column: &str| -> rusqlite::Result<Vec<String>> {
+            let mut stmt = tx.prepare("SELECT m.name FROM sqlite_master m JOIN pragma_table_info(m.name) c WHERE m.type = 'table' AND c.name = ?1")?;
+            let names = stmt.query_map(params![column], |r| r.get(0))?.collect();
+            names
+        };
+        for table in owned("agent_id")? {
+            tx.execute(&format!("DELETE FROM \"{table}\" WHERE agent_id IN (SELECT id FROM agents WHERE account_id = ?1)"), params![account_id])?;
+        }
+        for table in owned("account_id")? {
+            tx.execute(&format!("DELETE FROM \"{table}\" WHERE account_id = ?1"), params![account_id])?;
+        }
+        tx.execute("DELETE FROM accounts WHERE id = ?1", params![account_id])?;
+        tx.commit()?;
+        Ok(true)
     }
 
     /// Give an account its handle (already normalised). A handle is chosen
     /// once: an account that has one keeps it.
     pub fn choose_handle(&self, account_id: i64, handle: &str, show_domain: bool) -> rusqlite::Result<HandleOutcome> {
         let conn = self.conn.lock().unwrap();
-        let current: Option<String> = conn
-            .query_row("SELECT handle FROM accounts WHERE id = ?1", params![account_id], |r| r.get(0))?;
+        let (current, address): (Option<String>, String) =
+            conn.query_row("SELECT handle, address FROM accounts WHERE id = ?1", params![account_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
         if current.is_some() {
             return Ok(HandleOutcome::AlreadyChosen);
         }
-        let taken: bool = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM accounts WHERE handle = ?1)",
-            params![handle],
-            |r| r.get(0),
-        )?;
+        let taken: bool = conn.query_row(HANDLE_TAKEN, params![handle, holder_of(handle, &address)], |r| r.get(0))?;
         if taken {
             return Ok(HandleOutcome::Taken);
         }
@@ -2195,14 +2235,76 @@ mod tests {
         assert_eq!((a.handle, a.show_domain), (None, false));
     }
 
+    /// Every table that names an account or an agent is emptied of a removed
+    /// one, including tables added after this was written, and of nobody else.
+    #[test]
+    fn removing_an_account_leaves_nothing_of_it_but_its_handle() {
+        let s = Store::open_in_memory().unwrap();
+        let (ada, bob) = (s.find_or_create_account("ada@example.com").unwrap(), s.find_or_create_account("bob@example.com").unwrap());
+        s.choose_handle(ada.id, "ada", true).unwrap();
+        s.choose_handle(bob.id, "bob", true).unwrap();
+        let tables = |conn: &Connection| -> Vec<(String, bool, bool)> {
+            let has = |t: &str, c: &str| conn.query_row("SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)", params![t, c], |r| r.get::<_, bool>(0)).unwrap();
+            let mut stmt = conn.prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name").unwrap();
+            let names: Vec<String> = stmt.query_map([], |r| r.get(0)).unwrap().map(Result::unwrap).collect();
+            names.into_iter().map(|t| { let (a, g) = (has(&t, "account_id"), has(&t, "agent_id")); (t, a, g) }).filter(|(_, a, g)| *a || *g).collect()
+        };
+        {
+            let conn = s.conn.lock().unwrap();
+            assert!(conn.query_row("PRAGMA foreign_keys", [], |r| r.get::<_, bool>(0)).unwrap());
+            conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+            // One row in each table for each person, its other columns filled with anything.
+            let all = tables(&conn);
+            assert!(all.len() >= 14, "{all:?}");
+            for (table, _, _) in &all {
+                for id in [ada.id, bob.id] {
+                    let mut stmt = conn.prepare("SELECT name, type FROM pragma_table_info(?1)").unwrap();
+                    let columns: Vec<(String, String)> = stmt.query_map(params![table], |r| Ok((r.get(0)?, r.get(1)?))).unwrap().map(Result::unwrap).collect();
+                    let value = |(name, kind): &(String, String)| match name.as_str() {
+                        "id" | "account_id" | "agent_id" | "request_id" => id.to_string(),
+                        _ if kind == "INTEGER" => "1".into(),
+                        _ => format!("'{id}'"),
+                    };
+                    let names: Vec<&str> = columns.iter().map(|c| c.0.as_str()).collect();
+                    let values: Vec<String> = columns.iter().map(value).collect();
+                    conn.execute(&format!("INSERT INTO {table} ({}) VALUES ({})", names.join(", "), values.join(", ")), []).unwrap();
+                }
+            }
+            conn.execute_batch("PRAGMA foreign_keys = ON").unwrap();
+        }
+        assert!(s.remove_account(ada.id).unwrap());
+        assert!(!s.remove_account(ada.id).unwrap());
+        {
+            let conn = s.conn.lock().unwrap();
+            for (table, account, agent) in tables(&conn) {
+                for column in [account.then_some("account_id"), agent.then_some("agent_id")].into_iter().flatten() {
+                    let left = |id: i64| conn.query_row(&format!("SELECT count(*) FROM {table} WHERE {column} = ?1"), params![id], |r| r.get::<_, i64>(0)).unwrap();
+                    assert_eq!((left(ada.id), left(bob.id)), (0, 1), "{table}.{column}");
+                }
+            }
+        }
+        assert!(s.get_account(ada.id).unwrap().is_none());
+
+        // Its handle: free for the same address, and for nobody else.
+        let eve = s.find_or_create_account("eve@example.com").unwrap();
+        assert!(s.handle_taken("ada", "eve@example.com").unwrap() && !s.handle_taken("ada", "Ada@example.com").unwrap());
+        assert_eq!(s.choose_handle(eve.id, "ada", false).unwrap(), HandleOutcome::Taken);
+        let again = s.find_or_create_account("ada@example.com").unwrap();
+        assert!(again.id > ada.id && again.handle.is_none());
+        assert_eq!(s.choose_handle(again.id, "lovelace", false).unwrap(), HandleOutcome::Set);
+        assert!(s.remove_account(again.id).unwrap());
+        let third = s.find_or_create_account("ada@example.com").unwrap();
+        assert_eq!(s.choose_handle(third.id, "ada", false).unwrap(), HandleOutcome::Set);
+    }
+
     #[test]
     fn a_handle_is_chosen_once_and_by_one_account() {
         let s = Store::open_in_memory().unwrap();
         let ada = s.find_or_create_account("ada@example.com").unwrap();
         let bob = s.find_or_create_account("bob@example.com").unwrap();
-        assert!(!s.handle_taken("ada").unwrap());
+        assert!(!s.handle_taken("ada", "bob@example.com").unwrap());
         assert_eq!(s.choose_handle(ada.id, "ada", true).unwrap(), HandleOutcome::Set);
-        assert!(s.handle_taken("ada").unwrap());
+        assert!(s.handle_taken("ada", "bob@example.com").unwrap());
         assert_eq!(s.choose_handle(bob.id, "ada", false).unwrap(), HandleOutcome::Taken);
         assert_eq!(s.choose_handle(ada.id, "lovelace", false).unwrap(), HandleOutcome::AlreadyChosen);
         let ada = s.get_account(ada.id).unwrap().unwrap();
