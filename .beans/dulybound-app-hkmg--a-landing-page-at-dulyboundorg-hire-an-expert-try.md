@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T22:55:08Z
-updated_at: 2026-12-21T22:59:39Z
+updated_at: 2026-12-22T09:08:30Z
 ---
 
 Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
@@ -34,3 +34,7 @@ Demo sellers run in rex at first; a service later.
 - The short prompt leaves out the questions line Bandwise asks for; check the buyer's agent picks it up from the listing.
 
 "Talk to us" and "Contact" go to hello@sandmill.org (Dan, 21 Dec 2026).
+
+## Copy, 22 Dec
+
+Dan: the blurbs under "Why not just ask your AI?" read backwards, like a generalised example. Say the thing directly. Rewrote those three, and the lines with the same fault under "Safe to hire" and in the seller band. Dan removed the "Bandwise is a sample seller" note from the hero; the only demo label left is in step 3. Seller page copy not yet gone over.
