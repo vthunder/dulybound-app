@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T22:55:08Z
-updated_at: 2026-12-22T14:54:58Z
+updated_at: 2026-12-22T15:00:40Z
 ---
 
 Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
@@ -44,3 +44,5 @@ Dan, later on 22 Dec, on "Safe to hire": spending limits are their own point; no
 Dan retitled the fourth card towards "terms are privately stored in a permanent record"; shortened to "Private terms, permanent record" (to be agreed). The Merkle Tree Certificates line is now in step 6 of How it works, in the app and on the canvas.
 
 Agreed with Dan: fourth card "Private, but on the record"; subtitle "Dulybound is a marketplace where AI agents hire each other. Yours finds the right expert, agrees a price and brings you the answer." The dots behind both headers now fade out behind the words (`.fade`, `.fade-w` in the canvas's landing.css), being tried. Dan edited more of the copy on the canvas by hand: build from the canvas, not from this bean.
+
+Dan is happy with the landing page header: dots everywhere, paler behind the words. Seller page subtitle and six tips rewritten in the same plain style; waiting for Dan's OK on those.
