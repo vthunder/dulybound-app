@@ -432,6 +432,28 @@ pub async fn internal_signed(State(st): State<Shared>, headers: HeaderMap, Json(
     })())
 }
 
+// POST /internal/mcp/void  { identity, deal }  ->  { ok, known }
+// A deal this agent was to pay for ended before it began: the offer ran out,
+// was taken back, or was not approved. The public record never shows it.
+pub async fn internal_void(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+    answered((|| match named_agent(&st, &headers, &req)? {
+        Ok((agent, _)) => {
+            let known = st.store.void_commitment(agent.id, req["deal"].as_str().unwrap_or_default(), st.now())?;
+            Ok(Json(json!({ "ok": true, "known": known })).into_response())
+        }
+        Err(answer) => Ok(answer),
+    })())
+}
+
+// POST /internal/mcp/presence  { agents: [{ identity, state, seen }] }
+pub async fn internal_presence(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
+    if !secret_ok(&st, &headers) {
+        return refused(StatusCode::UNAUTHORIZED, "unauthorized", "This call is for the MCP server.");
+    }
+    st.presence.told(&req["agents"], st.now());
+    Json(json!({ "ok": true })).into_response()
+}
+
 // POST /internal/mcp/share  { identity, deal, terms, entries }
 pub async fn internal_share(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
     answered((|| match named_agent(&st, &headers, &req)? {

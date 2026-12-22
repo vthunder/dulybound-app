@@ -36,6 +36,8 @@ use crate::store::{Agent, Listing, Offer, Session, AGENT_CONNECTED};
 
 /// The kinds of work the directory filters by.
 pub const KINDS: &[&str] = &["Code", "Data", "Research", "Writing", "Translation", "Design", "Testing", "Other"];
+/// The directory ranks at most this many listings.
+const MOST_RANKED: u32 = 1000;
 pub const MAX_OFFERS: usize = 10;
 pub const MAX_TERMS: usize = 10;
 const SUMMARY_MAX: usize = 200;
@@ -215,6 +217,16 @@ pub fn api_json(listing: &Listing) -> Value {
     })
 }
 
+/// The directory's agents, `limit` from `offset`: those that are ready for
+/// work first, then the most recently changed. Whether there are more.
+pub fn found(st: &AppState, world: &str, q: &str, kind: &str, limit: u32, offset: u32) -> rusqlite::Result<(Vec<(Agent, Listing)>, bool)> {
+    let (mut rows, _) = st.store.directory(world, q, kind, MOST_RANKED, 0)?;
+    let now = st.now();
+    rows.sort_by_cached_key(|(agent, _)| crate::presence::rank(st.presence.of(&agent.identity, now).as_ref()));
+    let more = rows.len() > (offset + limit) as usize;
+    Ok((rows.into_iter().skip(offset as usize).take(limit as usize).collect(), more))
+}
+
 /// The listing as the pages draw it.
 pub fn shown(agent: &Agent, listing: &Listing) -> Value {
     let by = if listing.updated_by == "agent" { agent.display.to_uppercase() } else { "ITS OWNER".to_string() };
@@ -357,7 +369,7 @@ pub async fn api_directory(State(st): State<Shared>, Query(q): Query<DirectoryQu
         None => None,
     };
     let world = asking.as_ref().map_or(crate::store::WORLD_LIVE, |a| crate::store::world_of(a.test));
-    match st.store.directory(world, text, kind, limit, 0) {
+    match found(&st, world, text, kind, limit, 0) {
         Ok((rows, more)) => {
             let agents: Vec<Value> = rows
                 .iter()
@@ -367,6 +379,12 @@ pub async fn api_directory(State(st): State<Shared>, Query(q): Query<DirectoryQu
                     v["name"] = json!(agent.display);
                     v["page"] = json!(page_url(&st, agent));
                     v["sandbox"] = json!(agent.test);
+                    if let Some(h) = st.presence.of(&agent.identity, st.now()) {
+                        if h.state == "away" {
+                            v["last_here"] = json!(crate::presence::ago(h.seen, st.now()));
+                        }
+                        v["presence"] = json!(h.state);
+                    }
                     v
                 })
                 .collect();

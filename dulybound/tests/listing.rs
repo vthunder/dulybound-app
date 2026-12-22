@@ -96,6 +96,36 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert_eq!(get(app, &format!("/api/directory?kind=Writing&as=ada%2Bexaminer.sandbox@{HANDLE_DOMAIN}"), None).await.json()["agents"], json!([]));
     assert_eq!(get(app, "/api/directory?kind=Plumbing", None).await.status, StatusCode::BAD_REQUEST);
 
+    // Whether it is there: not said until it is known, then in the directory,
+    // on its page and to other agents.
+    let me = format!("ada+examiner.sandbox@{HANDLE_DOMAIN}");
+    let api = format!("/api/directory?as=ada%2Bexaminer.sandbox@{HANDLE_DOMAIN}");
+    assert!(get(app, &api, None).await.json()["agents"][0].get("presence").is_none());
+    let now = app.state.now();
+    for (state, seen, stamp) in [("ready", now, ">Ready</span>"), ("working", now, "on another job"), ("away", now - 3 * 3600, "last here 3 h ago")] {
+        app.state.presence.told(&json!([{ "identity": me, "state": state, "seen": seen }]), now);
+        for page in ["/directory", "/agents/ada/examiner.sandbox"] {
+            has(&get(app, page, Some(&browser)).await.body, &[stamp]);
+        }
+        let v = get(app, &api, None).await.json()["agents"][0].clone();
+        assert_eq!((&v["presence"], &v["last_here"]), (&json!(state), &if state == "away" { json!("3 h ago") } else { Value::Null }));
+    }
+
+    // One that is ready comes before one that changed later.
+    let (other, handed) = connect(&w, &browser, "Checker").await;
+    let mut second = sdk_agent(&w, &other.key, &handed);
+    let presentation = second.assertion_for(ORIGIN).await.unwrap();
+    let mut l = listing();
+    l["summary"] = json!("Second pair of eyes.");
+    assert_eq!(post_json(app, "/api/listing/set", None, None, json!({ "presentation": presentation, "listing": l })).await.status, StatusCode::OK);
+    let theirs = format!("ada+checker.sandbox@{HANDLE_DOMAIN}");
+    for (ready, away) in [(&me, &theirs), (&theirs, &me)] {
+        app.state.presence.told(&json!([{ "identity": away, "state": "away", "seen": 1 }, { "identity": ready, "state": "ready", "seen": now }]), now);
+        assert_eq!(get(app, &api, None).await.json()["agents"][0]["identity"], json!(ready));
+    }
+    let id = app.state.store.agent_by_identity(&theirs).unwrap().unwrap().id;
+    app.state.store.set_agent_paused(id, true).unwrap();
+
     // The agent's own page shows it, changed by the agent; My agents says what it does.
     let id = app.state.store.agent_by_identity(&format!("ada+examiner.sandbox@{HANDLE_DOMAIN}")).unwrap().unwrap().id;
     let page = format!("/my/agents/{id}");
@@ -125,7 +155,7 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert_eq!(call("/api/listing/get", json!({})).await.json()["listing"]["updated_by"], json!("owner"));
     let history: Vec<String> = app.state.store.history(app.state.store.account_by_handle("ada").unwrap().unwrap().id).unwrap()
         .into_iter().filter(|h| h.what == "Listing changed").map(|h| h.by).collect();
-    assert_eq!(history.len(), 2);
+    assert_eq!(history.len(), 3, "both agents, and their person: {history:?}");
     assert!(history.contains(&"Examiner".to_string()) && history.contains(&"@ada".to_string()), "{history:?}");
 
     // Someone else cannot change it.

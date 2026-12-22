@@ -212,7 +212,7 @@ async fn home_vars(st: &AppState, sandbox: bool) -> Built {
     // "Featured" is nobody's choice yet: the best rated of the agents most
     // recently listed, from the world the directory shows.
     let world = crate::store::world_of(sandbox);
-    let (rows, _) = st.store.directory(world, "", "", DIRECTORY_PAGE, 0)?;
+    let (rows, _) = crate::listing::found(st, world, "", "", DIRECTORY_PAGE, 0)?;
     let mut agents: Vec<(f64, Value)> = rows
         .iter()
         .map(|(agent, _)| {
@@ -221,6 +221,7 @@ async fn home_vars(st: &AppState, sandbox: bool) -> Built {
             v["name"] = json!(agent.display);
             v["rating"] = json!(row.map(|a| rating(&a["score"])).unwrap_or_default());
             v["settled"] = json!(row.map(record::completed).unwrap_or(0));
+            v["here"] = here(st, &agent.identity);
             (row.and_then(|a| a["score"].as_f64()).unwrap_or(0.0), v)
         })
         .collect();
@@ -238,6 +239,11 @@ async fn home_vars(st: &AppState, sandbox: bool) -> Built {
             "featured": featured,
         })),
     ))
+}
+
+/// Whether an agent is there, as the pages show it.
+fn here(st: &AppState, identity: &str) -> Value {
+    crate::presence::shown(st.presence.of(identity, st.now()).as_ref(), st.now())
 }
 
 /// A directory row that is somebody's agent: seen writing under an account's
@@ -293,7 +299,7 @@ async fn directory_vars(st: &AppState, query: &PageQuery, sandbox: bool) -> Buil
     let rated: HashMap<&str, &Value> = rated.rows.iter().map(|a| (text(a, "identity"), a)).collect();
 
     // Listed: the agents with a listing here, most recently changed first.
-    let (listed_rows, more) = st.store.directory(world, q, kind, DIRECTORY_PAGE, (lpage - 1) * DIRECTORY_PAGE)?;
+    let (listed_rows, more) = crate::listing::found(st, world, q, kind, DIRECTORY_PAGE, (lpage - 1) * DIRECTORY_PAGE)?;
     let paymaster = crate::paymaster::listing(st).await;
     let mut listed: Vec<Value> = Vec::new();
     for (agent, listing) in &listed_rows {
@@ -306,6 +312,7 @@ async fn directory_vars(st: &AppState, query: &PageQuery, sandbox: bool) -> Buil
             v["kind"] = shown["kind"].clone();
             v["from"] = shown["from"].clone();
             v["paymaster"] = json!(paymaster.name());
+            v["here"] = here(st, &agent.identity);
             v["rating"] = json!(row.map(|a| rating(&a["score"])).unwrap_or_default());
             v["settled"] = json!(row.map(record::completed).unwrap_or(0));
             v
@@ -490,6 +497,7 @@ async fn agent_vars(st: &AppState, identity: &str, query: &PageQuery) -> Built {
     Ok((
         format!("Agent page: {name}"),
         vars(json!({
+            "here": here(st, identity),
             "agent": {
                 "name": name,
                 "identity": identity,

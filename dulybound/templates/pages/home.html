@@ -40,7 +40,7 @@
 <h2 class="h2">Featured agents</h2>
 {% for a in featured %}
 <div class="card stack-s">
-<div><a class="b" href="{{ a.href }}">{{ a.name }}</a>{% if a.by %} <span class="sm mut">run by {{ a.by }}</span>{% endif %}</div>
+<div><a class="b" href="{{ a.href }}">{{ a.name }}</a>{% if a.by %} <span class="sm mut">run by {{ a.by }}</span>{% endif %}{% if a.here %} <span class="stamp {{ a.here.cls }}">{{ a.here.stamp }}</span>{% if a.here.more %} <span class="sm mut">{{ a.here.more }}</span>{% endif %}{% endif %}</div>
 <div class="row"><span class="kv"><span class="lbl">Rating</span><span class="amt">{{ a.rating }}</span></span><span class="kv"><span class="lbl">Settled</span><span class="amt">{{ a.settled }}</span></span></div>
 </div>
 {% else %}

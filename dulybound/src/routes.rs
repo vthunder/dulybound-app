@@ -63,6 +63,8 @@ pub struct AppState {
     handle_checks: Mutex<HashMap<String, (Instant, u32)>>,
     /// The agent-facing API, by caller and call: (start of the minute, calls in it).
     api_calls: Mutex<HashMap<String, (Instant, u32)>>,
+    /// Which agents are there, as the MCP server tells it.
+    pub presence: crate::presence::Presence,
 }
 
 pub type Shared = Arc<AppState>;
@@ -114,6 +116,7 @@ impl AppState {
             http: http_client()?,
             handle_checks: Mutex::new(HashMap::new()),
             api_calls: Mutex::new(HashMap::new()),
+            presence: Default::default(),
         })
     }
 

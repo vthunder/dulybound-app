@@ -407,6 +407,16 @@ async fn the_mcp_server_asks_for_hosted_agents_only() {
     let row = app.state.store.commitment(agent_id, &agreement).unwrap().unwrap();
     assert_eq!((row.price, row.request_id), (300, Some(id)));
 
+    // The offer came to nothing: it no longer counts against the budget. An
+    // offer the app was not told of yet is said to be unknown.
+    let now = app.state.now();
+    let spent = || app.state.store.committed_between(agent_id, now - 3600, now + 3600, true).unwrap();
+    assert!(spent() >= 400, "{}", spent());
+    assert_eq!(ask("void", json!({ "identity": identity, "deal": common::record::agreement_id("other") })).await.json()["known"], false);
+    assert_eq!(ask("void", json!({ "identity": identity, "deal": agreement })).await.json()["known"], true);
+    assert_eq!(spent(), 0);
+    assert!(app.state.store.commitment(agent_id, &agreement).unwrap().unwrap().ended_at.is_some());
+
     // Shared, and shown to its person alone.
     let share = json!({ "identity": identity, "deal": agreement, "terms": { "title": "Summarize an article" },
                         "entries": [{ "n": 4, "kind": "delivery", "by": "glossa+writer@users.example.com", "time": 1_796_900_000, "content": "A summary." }] });
@@ -416,6 +426,11 @@ async fn the_mcp_server_asks_for_hosted_agents_only() {
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].entries[0]["content"], "A summary.");
 
+    // Who is there is told with the secret only.
+    assert_eq!(internal(app, "wrong-secret-wrong-secret-wrong-sec", "presence", json!({ "agents": [] })).await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(ask("presence", json!({ "agents": [{ "identity": identity, "state": "ready", "seen": now }] })).await.status, StatusCode::OK);
+    assert_eq!(app.state.presence.of(&identity, now).unwrap().state, "ready");
+
     // The listing, read and set.
     let listing = ask("listing", json!({ "identity": identity })).await;
     assert_eq!(listing.status, StatusCode::OK, "{}", listing.body);
@@ -424,7 +439,7 @@ async fn the_mcp_server_asks_for_hosted_agents_only() {
     assert_eq!(internal(app, "wrong-secret-wrong-secret-wrong-sec", "check", json!({ "identity": identity })).await.status, StatusCode::UNAUTHORIZED);
     let (_, own) = connect(&w, &browser, "Scout").await;
     for identity in [own["identity"].clone(), json!("nobody@users.dulybound.test")] {
-        for call in ["check", "signed", "share", "listing"] {
+        for call in ["check", "signed", "void", "share", "listing"] {
             let reply = ask(call, json!({ "identity": identity, "deal": deal("3.00", "payer") })).await;
             assert_eq!(reply.status, StatusCode::NOT_FOUND, "{call}: {}", reply.body);
         }

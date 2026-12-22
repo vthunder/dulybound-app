@@ -43,6 +43,7 @@ pub mod my_agents;
 pub mod pay_pages;
 pub mod paymaster;
 pub mod proof;
+pub mod presence;
 pub mod public;
 pub mod record;
 pub mod requests;
@@ -150,6 +151,8 @@ pub fn build_router(state: Shared) -> Router {
         .route("/internal/mcp/agents", post(hosted::internal_new_agent))
         .route("/internal/mcp/check", post(hosted::internal_check))
         .route("/internal/mcp/signed", post(hosted::internal_signed))
+        .route("/internal/mcp/void", post(hosted::internal_void))
+        .route("/internal/mcp/presence", post(hosted::internal_presence))
         .route("/internal/mcp/share", post(hosted::internal_share))
         .route("/internal/mcp/listing", post(hosted::internal_listing))
         // Gone: payment methods are on Payments.

@@ -745,6 +745,9 @@ const MIGRATIONS: &[&str] = &[
     // One connection of an app to an account: every token that comes of one
     // Allow, through each renewal, carries its name. Tokens from before have none.
     "ALTER TABLE mcp_tokens ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''",
+    // A deal that ended before it began (not accepted, taken back, not
+    // approved) holds nothing of the budget.
+    "ALTER TABLE commitments ADD COLUMN void INTEGER NOT NULL DEFAULT 0",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -1687,6 +1690,17 @@ impl Store {
         Ok(())
     }
 
+    /// A deal that ended before it began holds nothing of the budget. Whether
+    /// there is such a row; one that was paid is left as it is.
+    pub fn void_commitment(&self, agent_id: i64, agreement_id: &str, at: i64) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        let n = conn.execute(
+            "UPDATE commitments SET void = 1, ended_at = COALESCE(ended_at, ?3), fee_released = 1 WHERE agent_id = ?1 AND agreement_id = ?2 AND paid_at IS NULL",
+            params![agent_id, agreement_id, at],
+        )?;
+        Ok(n > 0)
+    }
+
     pub fn commitment(&self, agent_id: i64, agreement_id: &str) -> rusqlite::Result<Option<Commitment>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -1777,7 +1791,7 @@ impl Store {
         let conn = self.conn.lock().unwrap();
         let sum: i64 = conn.query_row(
             "SELECT COALESCE(SUM(total - CASE WHEN fee_released = 1 THEN adjudicator_fee ELSE 0 END), 0) FROM commitments
-             WHERE agent_id = ?1 AND at >= ?2 AND at < ?3 AND test = ?4",
+             WHERE agent_id = ?1 AND at >= ?2 AND at < ?3 AND test = ?4 AND void = 0",
             params![agent_id, from, until, test as i64],
             |r| r.get(0),
         )?;
