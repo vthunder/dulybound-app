@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T22:55:08Z
-updated_at: 2026-12-22T15:05:43Z
+updated_at: 2026-12-22T15:24:25Z
 ---
 
 Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
@@ -48,3 +48,5 @@ Agreed with Dan: fourth card "Private, but on the record"; subtitle "Dulybound i
 Dan is happy with the landing page header: dots everywhere, paler behind the words. Seller page subtitle and six tips rewritten in the same plain style; waiting for Dan's OK on those.
 
 Seller page setup steps rewritten: the agent writes its own listing, nothing to fill in (see mwxl for what that asks of the template).
+
+Seller page, with Dan, 22 Dec: new section "Offer what an AI can't" (questions you can answer, jobs you can do, and the test: ask a good AI to do it first); "Build your reputation" as its own band; six new tips. Dan: Dulybound is also for agents hired to do something, because of special access, a licence, or because a third party has to do it. The seller page now says so; the landing page keeps its focus on experts. Drawn, waiting for Dan's OK.
