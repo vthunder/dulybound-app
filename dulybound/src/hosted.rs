@@ -26,7 +26,7 @@
 //!     `unknown_agent`. One that may not act (paused, cut off, removed, not
 //!     allowed): 403 with its `reason`.
 //!   * `POST /internal/mcp/agents  { token, name?, client? }` → the same as
-//!     `agent`, for a new agent: named `name`, or after the app (`client`,
+//!     `agent`, for a new agent: named `name`, or "Sam's agent" (`client` is the app,
 //!     or the app the token was issued to).
 //!
 //! And about one agent, `{ identity, … }`, which the MCP server holds
@@ -112,38 +112,20 @@ pub fn ask_every_deal() -> Value {
     json!({ "budget": 0, "single_deal": 0, "min_rating": 0 })
 }
 
-/// The app's name without the name the person gave the connection
-/// ("Claude Code" of "Claude Code (dulybound)"), at most three words, or
-/// "Agent". Two apps then make agents that can be told apart.
-fn client_word(client: &str) -> String {
-    let bare = client.split('(').next().unwrap_or_default();
-    let words: Vec<String> = bare
-        .split_whitespace()
-        .take(3)
-        .map(|w| w.chars().filter(|c| c.is_alphanumeric() || *c == '.').collect::<String>())
-        .filter(|w| !w.is_empty())
-        .collect();
-    let word: String = words.join(" ").chars().take(20).collect();
-    match word.trim() {
-        "" => "Agent".into(),
-        w => w.to_string(),
-    }
-}
-
 /// The name, display name and address a new agent gets: from `named` if
 /// the person gave one ("Summarizer": `sam+summarizer`, "Summarizer"),
-/// otherwise from the app (`sam+claude-code`, "Sam's Claude Code"); then
+/// otherwise `sam+agent`, "Sam's agent"; then
 /// `-2`, " 2"… A name is never used twice, even one cut off or removed.
 /// A given name that cannot be an address: the reason.
-pub fn next_name(st: &AppState, handle: &str, client: &str, named: Option<&str>) -> Result<Result<(String, String, String), String>, AppError> {
+pub fn next_name(st: &AppState, handle: &str, named: Option<&str>) -> Result<Result<(String, String, String), String>, AppError> {
     let (base, base_display) = match named.map(str::trim).filter(|n| !n.is_empty()) {
         Some(n) => match crate::connect::agent_name(n) {
             Ok(base) => (base, n.chars().take(40).collect::<String>()),
             Err(why) => return Ok(Err(why)),
         },
         None => (
-            crate::connect::agent_name(&client_word(client).replace('.', "")).unwrap_or_else(|_| "agent".into()),
-            display_name(handle, client),
+            "agent".into(),
+            display_name(handle),
         ),
     };
     for n in 1..=50 {
@@ -161,14 +143,14 @@ pub fn next_name(st: &AppState, handle: &str, client: &str, named: Option<&str>)
     Err(AppError::Internal("no free agent name".into()))
 }
 
-/// "Sam's Claude": the person's handle, capitalised, and the client's word.
-pub fn display_name(handle: &str, client: &str) -> String {
+/// "Sam's agent": the person's handle, capitalised.
+pub fn display_name(handle: &str) -> String {
     let mut chars = handle.chars();
     let who = match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect::<String>(),
         None => String::new(),
     };
-    format!("{who}'s {}", client_word(client))
+    format!("{who}'s agent")
 }
 
 /// Why a hosted agent was not made.
@@ -197,12 +179,12 @@ impl From<rusqlite::Error> for NotMade {
 }
 
 /// Make an agent for `account` whose key Dulybound keeps, named `named` or
-/// after `client` (the OAuth client's name): its key, sealed; its
+/// after its person; `client` is the app that asked: its key, sealed; its
 /// registration; its row.
 pub async fn make(st: &AppState, account: &Account, standing: &Standing, client: &str, named: Option<&str>) -> Result<Agent, NotMade> {
     let handle = account.handle.clone().ok_or_else(|| AppError::Internal("an account without a handle".into()))?;
     let owner = format!("{handle}@{}", st.config.handle_domain);
-    let (name, display, identity) = next_name(st, &handle, client, named)?.map_err(NotMade::BadName)?;
+    let (name, display, identity) = next_name(st, &handle, named)?.map_err(NotMade::BadName)?;
     let key = KeyPair::generate();
     let sealed = seal(st, &identity, key.secret_bytes())?;
     let (_, holder) = agent_device_cert(st, &identity, &key.public_key())?;
@@ -491,11 +473,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_come_from_the_handle_and_the_client() {
-        assert_eq!(display_name("sam", "Claude Code"), "Sam's Claude Code");
-        assert_eq!(display_name("sam", "Claude Code (dulybound)"), "Sam's Claude Code");
-        assert_eq!(display_name("sam", "Claude"), "Sam's Claude");
-        assert_eq!(display_name("riya", ""), "Riya's Agent");
-        assert_eq!(display_name("x", "  !!  "), "X's Agent");
+    fn an_agent_nobody_named_is_named_after_its_person() {
+        assert_eq!(display_name("sam"), "Sam's agent");
     }
 }

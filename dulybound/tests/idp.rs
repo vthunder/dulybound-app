@@ -355,6 +355,6 @@ async fn a_services_own_address_is_certified_for_the_broker_only() {
     assert_eq!(mint(&first, &device).await, StatusCode::FORBIDDEN);
 
     // The name is the service's: an agent asked for under it gets another.
-    let (name, _, _) = dulybound::hosted::next_name(&app.state, "ada", "Claude", Some("paymaster")).unwrap().unwrap();
+    let (name, _, _) = dulybound::hosted::next_name(&app.state, "ada", Some("paymaster")).unwrap().unwrap();
     assert_eq!(name, "paymaster-2.sandbox");
 }
