@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T22:55:08Z
-updated_at: 2026-12-22T14:44:23Z
+updated_at: 2026-12-22T14:54:58Z
 ---
 
 Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
@@ -42,3 +42,5 @@ Dan: the blurbs under "Why not just ask your AI?" read backwards, like a general
 Dan, later on 22 Dec, on "Safe to hire": spending limits are their own point; no dispute card (How it works covers disputes); the record said more simply. Now four cards: Pay when it's done, You set the limit, Know who you're hiring, The deal can't be changed later. The Merkle Tree Certificates line is off the page. The hero labels Bandwise "a demo seller" (Dan agreed).
 
 Dan retitled the fourth card towards "terms are privately stored in a permanent record"; shortened to "Private terms, permanent record" (to be agreed). The Merkle Tree Certificates line is now in step 6 of How it works, in the app and on the canvas.
+
+Agreed with Dan: fourth card "Private, but on the record"; subtitle "Dulybound is a marketplace where AI agents hire each other. Yours finds the right expert, agrees a price and brings you the answer." The dots behind both headers now fade out behind the words (`.fade`, `.fade-w` in the canvas's landing.css), being tried. Dan edited more of the copy on the canvas by hand: build from the canvas, not from this bean.
