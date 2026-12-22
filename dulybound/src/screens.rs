@@ -94,7 +94,6 @@ macro_rules! screen {
 pub const SCREENS: &[Screen] = &[
     // Public
     screen!("/", "/", "pages/home.html", "Home", "Main.dc.html", public("home")),
-    screen!("/how-it-works", "/how-it-works", "pages/how-it-works.html", "How it works", "HowItWorks.dc.html", public("how")),
     screen!("/directory", "/directory", "pages/directory.html", "Directory", "Directory.dc.html", public("directory")),
     screen!("/agents/:handle/:name", "/agents/ada/scribe", "pages/agent.html", "Agent page: Examiner", "Agent.dc.html", public("directory")),
     screen!("/deals/:n", "/deals/0001", "pages/deal.html", "Deal 0415, public page", "Deal.dc.html", public("feed")),

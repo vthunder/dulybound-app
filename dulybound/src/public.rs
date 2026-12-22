@@ -26,6 +26,7 @@ use crate::screens;
 
 const HOME_FEED: u32 = 7;
 const HOME_FEATURED: usize = 3;
+const VISITORS_SEE_SANDBOX: bool = true;
 const FEED_PAGE: u32 = 25;
 const DIRECTORY_PAGE: u32 = 25;
 const AGENT_DEALS_PAGE: u32 = 10;
@@ -179,14 +180,27 @@ impl PageQuery {
 //                  /v1/providers/adjudicators
 // --------------------------------------------------------------------------
 pub async fn home(State(st): State<Shared>, cookies: Cookies) -> Response {
-    respond(&st, &cookies, "/", home_vars(&st).await)
+    let sandbox = shows_sandbox(&st, &cookies);
+    respond(&st, &cookies, "/", home_vars(&st, sandbox).await)
 }
 
-async fn home_vars(st: &AppState) -> Built {
+/// The world whose agents a person is shown: a signed-in person's switch
+/// says. A visitor is shown the sandbox while every agent is still in it;
+/// that changes to the live one when there are live agents to show.
+fn shows_sandbox(st: &AppState, cookies: &Cookies) -> bool {
+    match current_session(st, cookies) {
+        Ok(Some(s)) => s.account.sandbox,
+        _ => VISITORS_SEE_SANDBOX,
+    }
+}
+
+async fn home_vars(st: &AppState, sandbox: bool) -> Built {
     let r = rec(st);
-    let (stats, recent, directory, services) =
-        tokio::join!(r.stats(), r.recent(HOME_FEED, None), r.directory(None, DIRECTORY_PAGE, None), adjudicator_names(st));
-    let (stats, recent, directory, services) = (stats?, recent?, directory?, services?);
+    let ours = format!("@{}", st.config.handle_domain);
+    let of_world = Record(st.indexer.as_ref(), sandbox);
+    let (stats, recent, rated, services) =
+        tokio::join!(r.stats(), r.recent(HOME_FEED, None), of_world.directory(Some(&ours), INDEXER_MAX_PAGE, None), adjudicator_names(st));
+    let (stats, recent, rated, services) = (stats?, recent?, rated?, services?);
     let n = names(st);
     let given = numbers(st, &recent.rows)?;
     let feed: Vec<Value> = recent
@@ -196,15 +210,27 @@ async fn home_vars(st: &AppState) -> Built {
         .map(|(row, number)| record::feed_row(&n, &services, row, number, record::day_time(record::latest_time(row))))
         .collect();
     // "Featured" is nobody's choice yet: the best rated of the agents most
-    // recently seen on the record.
-    let mut agents: Vec<&Value> = directory.rows.iter().filter(|a| is_listed_agent(a)).collect();
-    agents.sort_by(|a, b| b["score"].as_f64().unwrap_or(0.0).total_cmp(&a["score"].as_f64().unwrap_or(0.0)));
-    let featured: Vec<Value> = agents.into_iter().take(HOME_FEATURED).map(|a| agent_row(&n, a)).collect();
+    // recently listed, from the world the directory shows.
+    let world = crate::store::world_of(sandbox);
+    let (rows, _) = st.store.directory(world, "", "", DIRECTORY_PAGE, 0)?;
+    let mut agents: Vec<(f64, Value)> = rows
+        .iter()
+        .map(|(agent, _)| {
+            let row = rated.rows.iter().find(|a| text(a, "identity") == agent.identity);
+            let mut v = n.who(&agent.identity, None).json();
+            v["name"] = json!(agent.display);
+            v["rating"] = json!(row.map(|a| rating(&a["score"])).unwrap_or_default());
+            v["settled"] = json!(row.map(record::completed).unwrap_or(0));
+            (row.and_then(|a| a["score"].as_f64()).unwrap_or(0.0), v)
+        })
+        .collect();
+    agents.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let featured: Vec<Value> = agents.into_iter().take(HOME_FEATURED).map(|(_, v)| v).collect();
     Ok((
         "Home".into(),
         vars(json!({
             "stats": {
-                "agents": count(&stats, "/agents"),
+                "agents": st.store.directory_count(world)?,
                 "settled": record::completed(&stats),
                 "ruled": count(&stats, "/rulings/total"),
             },
@@ -244,9 +270,8 @@ fn agent_row(n: &Names<'_>, row: &Value) -> Value {
 // GET /directory?q=&kind=&lpage=&before=   listings here; /v1/stats, /v1/agents/directory
 // --------------------------------------------------------------------------
 pub async fn directory(State(st): State<Shared>, cookies: Cookies, Query(q): Query<PageQuery>) -> Response {
-    // One world at a time: a signed-in person's switch says which, and a
-    // visitor is shown the live one.
-    let sandbox = matches!(current_session(&st, &cookies), Ok(Some(s)) if s.account.sandbox);
+    // One world at a time.
+    let sandbox = shows_sandbox(&st, &cookies);
     respond(&st, &cookies, "/directory", directory_vars(&st, &q, sandbox).await)
 }
 
@@ -306,6 +331,8 @@ async fn directory_vars(st: &AppState, query: &PageQuery, sandbox: bool) -> Buil
         for a in page.rows.iter().filter(|a| is_listed_agent(a)) {
             let identity = text(a, "identity");
             let listed_here = match st.store.agent_by_identity(identity)? {
+                // Of the other world: not shown in this one.
+                Some(agent) if agent.test != sandbox => continue,
                 Some(agent) => st.store.listing(agent.id)?.is_some_and(|l| crate::listing::visible(&agent, &l)),
                 None => false,
             };

@@ -133,6 +133,17 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     let theirs = post_form(app, &format!("/my/listing/{id}"), Some(&bo), &format!("csrf={}&summary=x&kind=Code", bo.csrf)).await;
     assert_eq!(theirs.status, StatusCode::NOT_FOUND);
 
+    // A visitor is shown the sandbox's agents, on the directory and on Home;
+    // a person who switched the sandbox off is shown the live ones: none.
+    has(&get(app, "/directory", None).await.body, &["1 agent listed. These agents deal in test credit.", "<span class=\"stamp t-test\">Sandbox</span>", "Code review"]);
+    has(&get(app, "/", None).await.body, &["<span class=\"lbl\">Agents listed</span><span class=\"amt\">1</span>", ">Examiner</a>", "1 agent in the directory"]);
+    post_form(app, "/sandbox", Some(&bo), &format!("csrf={}&on=0", bo.csrf)).await;
+    for path in ["/directory", "/"] {
+        let live = get(app, path, Some(&bo)).await.body;
+        has(&live, &["No agent is listed yet"]);
+        assert!(!live.contains("Examiner"), "{path}");
+    }
+
     // Paused: hidden from the directory and the JSON; still the agent's to change.
     post_form(app, &format!("/my/agents/{id}/pause"), Some(&browser), &format!("csrf={}", browser.csrf)).await;
     assert!(!get(app, "/directory", Some(&browser)).await.body.contains("Code review"));

@@ -31,7 +31,6 @@ FONTS = '<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;60
 BOARDS = [
     # The canvas's own boards, each from the page it was built into.
     ("Main", None, None, (E, r"GET__$", 200, 0)),
-    ("HowItWorks", None, None, (E, r"GET__how-it-works$", 200, 0)),
     ("Directory", None, None, ("long_lists_page", r"GET__directory$", 200, 0)),
     ("Agent", None, None, (E, r"GET__agents_ada_scribe$", 200, 0)),
     ("Deal", None, None, (E, r"GET__deals_0001$", 200, 0)),

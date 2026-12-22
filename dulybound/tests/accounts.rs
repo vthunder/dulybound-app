@@ -34,7 +34,7 @@ fn handle_of(app: &App, address: &str) -> Option<String> {
 #[tokio::test]
 async fn sign_in_opens_the_window_from_any_page() {
     let app = app(false);
-    for path in ["/", "/how-it-works", "/sign-in?next=/my/agents"] {
+    for path in ["/", "/directory", "/sign-in?next=/my/agents"] {
         let page = get(&app, path, None).await;
         assert_eq!(page.status, StatusCode::OK, "{path}");
         assert!(page.body.contains("<script src=\"https://broker.example/include.js\"></script>"), "{path}");
@@ -42,7 +42,7 @@ async fn sign_in_opens_the_window_from_any_page() {
         assert!(page.body.contains("<a class=\"nv\" href=\"/sign-in\" data-sign-in"), "{path}");
     }
     let browser = sign_in_with_handle(&app, ADA, "ada").await;
-    let page = get(&app, "/how-it-works", Some(&browser)).await;
+    let page = get(&app, "/", Some(&browser)).await;
     assert!(!page.body.contains("include.js") && !page.body.contains("sign-in.js") && !page.body.contains("data-sign-in"));
 }
 

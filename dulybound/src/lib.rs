@@ -94,6 +94,7 @@ pub fn build_router(state: Shared) -> Router {
         .route("/session/from-presentation", post(routes::session_from_presentation))
         .route("/logout", post(routes::logout))
         .route("/sandbox", post(routes::sandbox))
+        .route("/how-it-works", get(routes::how_it_works))
         .route("/whoami", get(routes::whoami))
         .route("/welcome/handle", get(routes::welcome_handle).post(routes::choose_handle))
         .route("/api/handles/check", get(routes::check_handle))

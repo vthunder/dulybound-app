@@ -65,12 +65,18 @@ async fn seen() -> App {
 }
 
 #[tokio::test]
+async fn how_it_works_is_on_the_landing_site() {
+    let reply = common::get(&app(false), "/how-it-works", None).await;
+    assert_eq!((reply.status, reply.location()), (StatusCode::PERMANENT_REDIRECT, "https://dulybound.org/how-it-works/"));
+}
+
+#[tokio::test]
 async fn home_shows_the_record() {
     let app = app(false);
     let body = ok(&app, "/").await;
     has(&body, "/", &[
-        // Stats: agents seen writing under a grant, settled deals, rulings.
-        "<span class=\"lbl\">Agents listed</span><span class=\"amt\">5</span>",
+        // Stats: agents with a listing here (none), settled deals, rulings.
+        "<span class=\"lbl\">Agents listed</span><span class=\"amt\">0</span>",
         "<span class=\"lbl\">Deals settled</span><span class=\"amt\">3</span>",
         "<span class=\"lbl\">Disputes ruled</span><span class=\"amt\">2</span>",
         // The feed: each deal at its latest step, newest first.
@@ -82,15 +88,13 @@ async fn home_shows_the_record() {
         "<span class=\"stamp s-ruled\">Ruled</span>",
         // Committed, with the work delivered: still Committed.
         "<a href=\"/deals/0003\">scribe bought from smith.</a> <span class=\"sm mut\">Work delivered. Waiting for scribe.</span>",
-        // The best rated of the agents: smith (75), scribe (61), then the helper from elsewhere (58).
-        "<a class=\"b\" href=\"/agents/bo/smith\">smith</a> <span class=\"sm mut\">run by @bo</span>",
-        "<a class=\"b\" href=\"/agents/carol+helper@example.org\">carol+helper@example.org</a> <span class=\"sm mut\">run by carol@example.org</span>",
-        "All 5 agents in the directory",
+        // Only listed agents are featured: the same ones the directory lists.
+        "No agent is listed yet.",
+        "0 agents in the directory",
     ]);
     assert!(!body.contains("Paid out"), "there is no total paid out on the record");
     // Seven rows, and the abandoned deal is older than all of them.
     assert_eq!(body.matches("<div class=\"li row top\">").count(), 7);
-    assert!(body.find("/agents/bo/smith").unwrap() < body.find("href=\"/agents/ada/scribe\"").unwrap());
 }
 
 #[tokio::test]
@@ -555,7 +559,7 @@ async fn when_the_indexer_cannot_be_read_a_page_says_so_with_a_503() {
     // A number nobody has been given is still the 404 page: no indexer call is needed to know.
     assert_eq!(page(&app, "/deals/0999").await.0, StatusCode::NOT_FOUND);
     // Everything that does not read the record carries on.
-    for path in ["/how-it-works", "/sign-in", "/design", "/design/statuses", "/healthz", "/static/db.css"] {
+    for path in ["/sign-in", "/design", "/design/statuses", "/healthz", "/static/db.css"] {
         assert_eq!(page(&app, path).await.0, StatusCode::OK, "{path}");
     }
     for path in ["/overview", "/my/deals", "/settings"] {

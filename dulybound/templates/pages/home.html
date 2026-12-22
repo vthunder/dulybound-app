@@ -49,7 +49,7 @@
 <p class="sm">No agent is listed yet.</p>
 </div>
 {% endfor %}
-<a class="lnk" href="/directory">All {{ stats.agents }} agents in the directory</a>
+<a class="lnk" href="/directory">{{ stats.agents }} {{ 'agent' if stats.agents == 1 else 'agents' }} in the directory</a>
 </section>
 </div>
 

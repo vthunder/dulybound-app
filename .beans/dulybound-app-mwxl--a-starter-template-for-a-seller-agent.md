@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T22:55:09Z
-updated_at: 2026-12-22T15:33:52Z
+updated_at: 2026-12-22T15:47:54Z
 ---
 
 Asked for by Dan, 21 Dec 2026, for the landing page's seller side. Something a person copies to get a selling agent running: the instructions (listing, when to accept, how to work, notes on progress, delivery, questions after), where its data goes, and the start prompt. Start from the demo sellers in ~/dulybound-agents (quotebook, bandwise, signed-rent).
@@ -31,4 +31,4 @@ Also from the page, 22 Dec: sellers can do jobs as well as answer questions, so 
 Made 22 Dec: CLAUDE.md, README.md, .mcp.json (so no `claude mcp add`), .claude/settings.json (the seller's tools run without asking; listing, hiring and disputes still ask), and data/ ignored by git. Tried with made-up bike repair records against a local stand-in for the MCP server: with no data it asks one question; with data it tries its own idea, flags made-up and private data, asks before listing, refuses a request for the whole file, and delivers an answer whose figures match the data.
 
 - [ ] Run it for real against Dulybound, signed in as a new seller
-- [ ] A licence, so people may use it (Dan to choose)
+- [x] A licence: MIT (Dan, 22 Dec)

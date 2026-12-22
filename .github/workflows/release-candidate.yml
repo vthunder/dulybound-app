@@ -76,7 +76,7 @@ jobs:
           # Pages that need nothing but the server itself. The public pages
           # that show the record (/, /feed, ...) read the indexer, and with no
           # network they answer 503 by design; tests/public.rs covers them.
-          PROBES: "/healthz /how-it-works /static/db.css /sign-in /.well-known/browserid"
+          PROBES: "/healthz /static/db.css /sign-in /.well-known/browserid"
         run: |
           set -uo pipefail
           docker run -d --name rc --network none -e DULYBOUND_DB=/tmp/rc/dulybound.sqlite rc-dulybound

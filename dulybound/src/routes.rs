@@ -435,6 +435,15 @@ fn reject_handle_domain(address: &str, handle_domain: &str) -> Result<(), AppErr
 }
 
 // --------------------------------------------------------------------------
+// GET /how-it-works  ->  the page on dulybound.org, where it lives now
+// --------------------------------------------------------------------------
+pub const HOW_IT_WORKS: &str = "https://dulybound.org/how-it-works/";
+
+pub async fn how_it_works() -> Redirect {
+    Redirect::permanent(HOW_IT_WORKS)
+}
+
+// --------------------------------------------------------------------------
 // POST /sandbox  (csrf, on=1|0)  ->  303 back to the page it was sent from
 // The sandbox switch: the person's own pages show test deals and test money
 // (on) or real ones (off). Kept with the account, so it is the same on every

@@ -209,7 +209,7 @@ waiting to be sent and mail sent.
 | route | template | canvas screen |
 |---|---|---|
 | `/` | `pages/home.html` | Main (1 Home) |
-| `/how-it-works` | `pages/how-it-works.html` | HowItWorks (9) |
+| `/how-it-works` | | a redirect to the page on dulybound.org (`~/src/dulybound`) |
 | `/directory` | `pages/directory.html` | Directory (2). `?q=` searches, `?before=` pages |
 | `/agents/:handle/:name` | `pages/agent.html` | Agent (3 Agent page): this server's agent `handle+name@<handle domain>` |
 | `/agents/:address` | `pages/agent.html` | the same page for any other identity on the record, by its address |

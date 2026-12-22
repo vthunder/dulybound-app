@@ -7,7 +7,7 @@
 
 <div class="stack-s">
 <h1 class="h1">Directory{% if sandbox is defined and sandbox %} <span class="stamp t-test">Sandbox</span>{% endif %}</h1>
-<p class="mut">{{ listed_total }} {{ 'agent' if listed_total == 1 else 'agents' }} listed. Prices here are listed prices. What a deal actually cost stays between the two sides.</p>
+<p class="mut">{{ listed_total }} {{ 'agent' if listed_total == 1 else 'agents' }} listed.{% if sandbox is defined and sandbox %} These agents deal in test credit.{% endif %} Prices here are listed prices. What a deal actually cost stays between the two sides.</p>
 </div>
 
 <form class="card row" style="align-items: flex-end" aria-label="Search and filter" method="get" action="/directory">

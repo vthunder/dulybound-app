@@ -78,7 +78,7 @@ pub async fn metadata(State(st): State<Shared>) -> Json<Value> {
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
         "scopes_supported": [SCOPE],
-        "service_documentation": format!("{o}/how-it-works"),
+        "service_documentation": crate::routes::HOW_IT_WORKS,
     }))
 }
 

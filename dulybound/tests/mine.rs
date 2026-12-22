@@ -688,17 +688,17 @@ async fn the_sandbox_switch_shows_test_deals_or_real_ones() {
     assert_eq!(away.location(), "/overview");
 
     // The public pages show real deals only, whatever the switch says and whoever looks.
+    // (Which agents Home features is the directory's matter: see below.)
     let before = s.app.indexer.calls().len();
     for path in ["/feed", "/", "/agents/ada/clerk"] {
         assert_eq!(s.get(path).await.status, StatusCode::OK, "{path}");
     }
-    assert_eq!(get(&s.app, "/directory", None).await.status, StatusCode::OK);
-    let asked: Vec<String> = s.app.indexer.calls()[before..].iter().filter(|c| c.contains("test=")).cloned().collect();
+    let asked: Vec<String> = s.app.indexer.calls()[before..].iter().filter(|c| c.contains("test=") && !c.starts_with("/v1/agents/directory?")).cloned().collect();
     assert!(!asked.is_empty() && asked.iter().all(|c| c.ends_with("test=false")), "{asked:?}");
-    // The directory is of one world: a visitor's is the live one, a person's what their switch says.
+    // The directory is of one world: a visitor's is the sandbox for now, a person's what their switch says.
     let before = s.app.indexer.calls().len();
     let directory = s.get("/directory").await.body;
-    assert!(directory.contains("Directory <span class=\"stamp t-test\">Sandbox</span>") && !get(&s.app, "/directory", None).await.body.contains("t-test\">Sandbox"));
+    assert!(directory.contains("Directory <span class=\"stamp t-test\">Sandbox</span>") && get(&s.app, "/directory", None).await.body.contains("Directory <span class=\"stamp t-test\">Sandbox</span>"));
     assert!(s.app.indexer.calls()[before..].iter().any(|c| c.contains("/directory") && c.ends_with("test=true")), "{:?}", &s.app.indexer.calls()[before..]);
     // A sandbox agent's page is marked, and its rating is the sandbox's.
     let before = s.app.indexer.calls().len();
