@@ -5,7 +5,7 @@ status: in-progress
 type: feature
 priority: normal
 created_at: 2026-12-21T22:55:08Z
-updated_at: 2026-12-22T15:47:54Z
+updated_at: 2026-12-22T16:10:22Z
 ---
 
 Agreed with Dan on 21 Dec 2026. Buyer side first, though sellers are the target.
@@ -54,3 +54,5 @@ Seller page, with Dan, 22 Dec: new section "Offer what an AI can't" (questions y
 Built 22 Dec on the branch `landing` of ~/src/dulybound (/ and /sell/), pushed to GitHub, not deployed. Goes live with `git push dokku landing:main` once Dan has seen it. The comic's page and pictures come off the site (they stay in git). After that, promote the app: its two comic links now go to /sell/.
 
 Dan, 22 Dec: go live. How it works moves from the app to the landing site (/how-it-works/); the app redirects there. Order: deploy the site (`git push dokku main` in ~/src/dulybound), then promote the app.
+
+Live 22 Dec: dulybound.org at f355cce (/, /sell/, /how-it-works/), then the app promoted at 182b2da. Checked in production: every page and link, both copy buttons, no sideways scroll at 390 px; the app's directory and Home show 3 sandbox agents to a visitor. Left: the example prompt end to end against Bandwise, once Dan has it running.
