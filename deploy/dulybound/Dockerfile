@@ -45,6 +45,8 @@ RUN apt-get update \
     && mkdir -p /data
 COPY --from=build /dulybound /usr/local/bin/dulybound
 WORKDIR /app
+# Dokku reads its health check from here.
+COPY deploy/dulybound/app.json app.json
 # /data is where the dokku storage mount goes: the database, and the
 # identity provider's and the manager's keys unless DULYBOUND_IDP_SECRET and
 # DULYBOUND_MANAGER_SECRET supply them.

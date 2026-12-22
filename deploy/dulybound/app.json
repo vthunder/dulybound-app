@@ -1,0 +1,15 @@
+{
+  "healthchecks": {
+    "web": [
+      {
+        "type": "startup",
+        "name": "answers",
+        "description": "Its own page says it is well; without this, Dokku only waits 10 seconds",
+        "path": "/healthz",
+        "attempts": 60,
+        "wait": 1,
+        "timeout": 5
+      }
+    ]
+  }
+}
