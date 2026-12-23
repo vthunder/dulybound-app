@@ -1,11 +1,11 @@
 ---
 # dulybound-app-gsip
 title: 'Budget: check and hold in one step, and count two offers alike as two'
-status: todo
+status: in-progress
 type: bug
 priority: high
 created_at: 2026-12-23T13:46:14Z
-updated_at: 2026-12-23T13:46:14Z
+updated_at: 2026-12-23T13:56:40Z
 ---
 
 Found by reading the code, 2026-12-23; not reproduced yet. Must be done before dulybound-services drops the agent lock (its epic "An agent is an identity, not a session"), which makes both easier to hit.

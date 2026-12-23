@@ -367,7 +367,7 @@ agent's seven objects are refused here: they are its person's authority.
 
 | route | body | answer |
 |---|---|---|
-| `POST /api/agents/check` | `{ presentation, deal: { role?, counterparty, paymaster, adjudicator?, title?, price, fees, contribution?, payment?, schedule? } }` | `{ ok: true, deal, defaults, allowed_by? }`, `{ ok: false, error, detail, fix }`, or `{ ok: false, asked, new, error, detail, link, poll, interval, expires_at }`. `role` is `payer` or `payee`; without it, a selling agent is asking to be paid |
+| `POST /api/agents/check` | `{ presentation, deal: { id, role?, counterparty, paymaster, adjudicator?, title?, price, fees, contribution?, payment?, schedule? } }` | `{ ok: true, deal, defaults, allowed_by? }`, `{ ok: false, error, detail, fix }`, or `{ ok: false, asked, new, error, detail, link, poll, interval, expires_at }`. `role` is `payer` or `payee`; without it, a selling agent is asking to be paid. `id` is the one the deal will have on the record; only a deal to be paid for needs it |
 | `POST /api/agents/signed` | `{ presentation, deal: "agr_…", counterparty, money }` | `{ ok: true }`: the deal counts against the budget. Said twice, counted once |
 | `POST /api/agents/listing` | `{ presentation, listing? }` | its listing in the directory |
 | `POST /api/deals/sharing`, `/api/deals/share` | `{ presentation }`; `{ presentation, deal, terms?, entries? }` | may it share; what it shares. 403 `sharing_off` when the person said no |
@@ -380,12 +380,15 @@ identity and under `DULYBOUND_MCP_SECRET`: `/internal/mcp/check`, `signed`,
 
 `fix` says who can do something: `owner`, `agent`, `other_side`, `later`,
 `nobody`. An offer that passed `check` holds its total against the budget for
-seven hours, or until it is signed.
+seven hours, or until it is signed or, for the MCP server's agents, said to
+have come to nothing (`void`). Each offer holds by its own id, so two with the
+same terms count as two.
 
 **Requests.** A deal over a limit or the budget becomes a question to the
 person, open for a day and mailed to their sign-in address: Decline, Allow
 this one, or Allow and raise the limit. Allowing lets the agent sign that deal
-(same other side, no more money) within a day, once. An agent an app runs asks
+(same other side, no more money) within a day, once: the first offer checked
+after the answer has it. An agent an app runs asks
 before every deal until its person says otherwise.
 
 ## The person's own views

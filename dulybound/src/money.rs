@@ -41,7 +41,7 @@ use crate::manager::Standing;
 use crate::paymaster::{month_of, Money, PaymasterListing, ON_COMPLETION};
 use crate::requests;
 use crate::routes::{AppState, Shared};
-use crate::store::{Account, Agent, NewCommitment, AGENT_CONNECTED, AGENT_CUT_OFF};
+use crate::store::{Account, Agent, NewCommitment, Weigh, Weighed, AGENT_CONNECTED, AGENT_CUT_OFF};
 
 const CHECKS_PER_MINUTE: u32 = 120;
 
@@ -215,23 +215,6 @@ pub fn budget_used(st: &AppState, agent: &Agent, now: i64) -> Result<(u64, i64),
 /// agent's budget, if it is not signed sooner: a little past the
 /// six hours a proposal is open for by default.
 pub const RESERVE_SECS: i64 = 7 * 3600;
-
-/// Which of a hiring agent's own limits a deal is over: `over_limit` (the
-/// price against its largest single deal) and `over_budget` (everything the
-/// deal may cost against what is left of the month's budget, after what
-/// its other open offers hold).
-pub fn over_own_limits(st: &AppState, agent: &Agent, money: &Money, counterparty: &str, now: i64) -> Result<Vec<&'static str>, AppError> {
-    let mut over = Vec::new();
-    if money.price > limits::get(&agent.limits, "single_deal") {
-        over.push(OVER_LIMIT);
-    }
-    let (used, _) = budget_used(st, agent, now)?;
-    let held = st.store.reserved(agent.id, now, Some((counterparty, money.total())), agent.test)?;
-    if used + held + money.total() > limits::get(&agent.limits, "budget") {
-        over.push(OVER_BUDGET);
-    }
-    Ok(over)
-}
 
 /// The other side's rating at the indexer, if the agent has a minimum and
 /// the other side is below it.
@@ -478,21 +461,34 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
         }
         return Ok(ok(None));
     }
+    // Two offers alike are two offers: each is weighed by its own id.
+    let Some(id) = deal["id"].as_str().filter(|id| is_agreement_id(id)) else {
+        return Ok(bad_deal("deal.id is the id the deal will have on the record (agr_…)"));
+    };
     let now = st.now();
     // Deals that ended with no dispute stop counting the adjudicator's fee.
     if let Err(e) = refresh_ledger(st, account.id).await {
         tracing::warn!("the ledger could not be brought up to date: {e:?}");
     }
-    // The person already allowed this deal.
-    let allowed = st.store.allowed_request_for(agent.id, None, &counterparty, money.total(), now - ALLOWED_FOR_SECS)?;
-    let over = match &allowed {
-        Some(_) => Vec::new(),
-        None => over_own_limits(st, agent, &money, &counterparty, now)?,
+    let weigh = Weigh {
+        agent_id: agent.id,
+        agreement_id: id,
+        counterparty: &counterparty,
+        title: &title,
+        price: money.price,
+        total: money.total(),
+        single_deal: limits::get(&agent.limits, "single_deal"),
+        budget: limits::get(&agent.limits, "budget"),
+        month: month_of(now),
+        now,
+        expires_at: now + RESERVE_SECS,
+        allowed_since: now - ALLOWED_FOR_SECS,
+        test: agent.test,
     };
-    let Some(kind) = over.first().copied() else {
-        // The offer fits: it holds its total against the budget from now.
-        st.store.reserve(agent.id, &counterparty, money.total(), &title, now, now + RESERVE_SECS, agent.test)?;
-        return Ok(ok(allowed.map(|a| ("allowed_by", json!(a.id)))));
+    let kind = match st.store.weigh(&weigh)? {
+        Weighed::Held { allowed_by } => return Ok(ok(allowed_by.map(|a| ("allowed_by", json!(a))))),
+        Weighed::Over { limit: true, .. } => OVER_LIMIT,
+        Weighed::Over { .. } => OVER_BUDGET,
     };
     if let Some(open) = st.store.open_request_for(agent.id, None, &counterparty, money.total(), now)? {
         return Ok(asked_json(st, &open, false));
@@ -567,7 +563,7 @@ pub(crate) fn signed(st: &AppState, agent: &Agent, account: &Account, req: &Valu
         Err(refusal) => return Ok(Err(refusal)),
     };
     let now = st.now();
-    let allowed = st.store.allowed_request_for(agent.id, Some(deal), &counterparty, money.total(), now - ALLOWED_FOR_SECS)?;
+    let allowed = st.store.allowed_request_for(agent.id, deal)?;
     let new = st.store.add_commitment(&NewCommitment {
         account_id: account.id,
         agent_id: agent.id,
@@ -588,7 +584,7 @@ pub(crate) fn signed(st: &AppState, agent: &Agent, account: &Account, req: &Valu
         test,
     })?;
     if new {
-        st.store.release_reservation(agent.id, &counterparty, money.total())?;
+        st.store.release_reservation(agent.id, deal)?;
         if let Some(request) = allowed {
             st.store.set_request_result(request.id, &json!({ "ok": true, "deal": deal }), Some(now))?;
         }

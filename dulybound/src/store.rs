@@ -661,7 +661,7 @@ const SCHEMA: &str = r#"
     CREATE INDEX IF NOT EXISTS idx_commitments_agent ON commitments(agent_id, at);
     -- What a buying agent has offered and not yet had approved: a deal that
     -- passed `check` holds its total against the agent's monthly budget until
-    -- it is approved (the commitment takes over) or the offer runs out. So
+    -- it is signed (the commitment takes over) or the offer runs out. So
     -- open offers never add up to more than the budget.
     CREATE TABLE IF NOT EXISTS reservations (
         id            INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -765,6 +765,12 @@ const MIGRATIONS: &[&str] = &[
     // A deal that ended before it began (not accepted, taken back, not
     // approved) holds nothing of the budget.
     "ALTER TABLE commitments ADD COLUMN void INTEGER NOT NULL DEFAULT 0",
+    // A hold is one offer's, by its id on the record: two offers with the
+    // same terms have two ids. So is what the person allowed, once an offer
+    // uses it (`requests.held_for`).
+    "ALTER TABLE reservations ADD COLUMN agreement_id TEXT NOT NULL DEFAULT ''",
+    "CREATE UNIQUE INDEX IF NOT EXISTS idx_reservations_deal ON reservations(agent_id, agreement_id) WHERE agreement_id != ''",
+    "ALTER TABLE requests ADD COLUMN held_for TEXT",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -781,6 +787,39 @@ fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
 
 fn json_column(text: String) -> serde_json::Value {
     serde_json::from_str(&text).unwrap_or(serde_json::Value::Null)
+}
+
+/// The sum an agent committed in a stretch of time, of one kind of money.
+const COMMITTED: &str = "SELECT COALESCE(SUM(total - CASE WHEN fee_released = 1 THEN adjudicator_fee ELSE 0 END), 0) FROM commitments
+     WHERE agent_id = ?1 AND at >= ?2 AND at < ?3 AND test = ?4 AND void = 0";
+
+/// An offer an agent is about to sign and pay for, and the limits it is
+/// weighed against. Amounts are cents. `test`: which money it would be paid
+/// with; only that money's holds and deals count against it.
+pub struct Weigh<'a> {
+    pub agent_id: i64,
+    /// The offer's id on the record.
+    pub agreement_id: &'a str,
+    pub counterparty: &'a str,
+    pub title: &'a str,
+    pub price: u64,
+    pub total: u64,
+    pub single_deal: u64,
+    pub budget: u64,
+    /// The calendar month the budget counts: from, and up to.
+    pub month: (i64, i64),
+    pub now: i64,
+    pub expires_at: i64,
+    /// Answers of the person older than this no longer allow anything.
+    pub allowed_since: i64,
+    pub test: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Weighed {
+    /// It may be signed. `allowed_by`: the request the person allowed it in.
+    Held { allowed_by: Option<i64> },
+    Over { limit: bool, budget: bool },
 }
 
 const GRANT_COLUMNS: &str = "account_id, audience, pair, cap, allowed_at, expires_at, withdrawn_at, withdrawn_where";
@@ -1615,25 +1654,13 @@ impl Store {
         conn.query_row(&sql, params![agent_id, now, agreement_id, counterparty, total as i64], request_from_row).optional()
     }
 
-    /// The request that allows this deal, if the person allowed one and it
-    /// has not been used: for this agreement, or one allowed before signing
-    /// for the same other side and at least this much, answered since `since`.
-    pub fn allowed_request_for(
-        &self,
-        agent_id: i64,
-        agreement_id: Option<&str>,
-        counterparty: &str,
-        total: u64,
-        since: i64,
-    ) -> rusqlite::Result<Option<Request>> {
+    /// The request that allows this deal: the one `weigh` tied it to, if the
+    /// person allowed one.
+    pub fn allowed_request_for(&self, agent_id: i64, agreement_id: &str) -> rusqlite::Result<Option<Request>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            &format!(
-                "SELECT {REQUEST_COLUMNS} FROM requests WHERE agent_id = ?1 AND state = 'allowed' AND used_at IS NULL
-                 AND counterparty = ?2 AND total >= ?3 AND answered_at >= ?4
-                 AND (agreement_id IS NULL OR agreement_id = ?5) ORDER BY id LIMIT 1"
-            ),
-            params![agent_id, counterparty, total as i64, since, agreement_id],
+            &format!("SELECT {REQUEST_COLUMNS} FROM requests WHERE agent_id = ?1 AND state = 'allowed' AND used_at IS NULL AND held_for = ?2 LIMIT 1"),
+            params![agent_id, agreement_id],
             request_from_row,
         )
         .optional()
@@ -1774,64 +1801,80 @@ impl Store {
         rows.collect()
     }
 
-    /// What an agent committed from `from` up to (not including) `until`, in cents.
-    /// Hold `total` for an offer `agent_id` is about to make. The same offer
-    /// checked again (same other side, total and title) keeps one hold, renewed.
-    /// `test`: which money it would be paid with; a hold counts only against
-    /// that money's budget.
-    #[allow(clippy::too_many_arguments)]
-    pub fn reserve(&self, agent_id: i64, counterparty: &str, total: u64, title: &str, now: i64, expires_at: i64, test: bool) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().unwrap();
-        let renewed = conn.execute(
-            "UPDATE reservations SET expires_at = ?5 WHERE agent_id = ?1 AND counterparty = ?2 AND total = ?3 AND title = ?4 AND expires_at > ?6 AND test = ?7",
-            params![agent_id, counterparty, total as i64, title, expires_at, now, test as i64],
-        )?;
-        if renewed == 0 {
-            conn.execute(
-                "INSERT INTO reservations (agent_id, counterparty, total, title, created_at, expires_at, test) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![agent_id, counterparty, total as i64, title, now, expires_at, test as i64],
-            )?;
-        }
-        Ok(())
-    }
-
-    /// What `agent_id`'s open offers hold, leaving out one offer to
-    /// `except` (the other side and total of the deal being weighed: its own
-    /// hold is not counted against it).
-    pub fn reserved(&self, agent_id: i64, now: i64, except: Option<(&str, u64)>, test: bool) -> rusqlite::Result<u64> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare("SELECT counterparty, total FROM reservations WHERE agent_id = ?1 AND expires_at > ?2 AND test = ?3 ORDER BY id")?;
-        let rows = stmt.query_map(params![agent_id, now, test as i64], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)))?;
-        let mut skip = except;
-        let mut sum = 0;
-        for row in rows {
-            let (cp, total) = row?;
-            if skip.is_some_and(|(c, t)| c.eq_ignore_ascii_case(&cp) && t == total) {
-                skip = None;
-                continue;
+    /// Weighs an offer against its agent's limits and, if it fits or the
+    /// person allowed it, holds its total against the budget: in one
+    /// transaction, so that offers made at the same moment are weighed one
+    /// after the other. The same offer weighed again keeps its one hold.
+    ///
+    /// What the person allowed is found by the terms, since an offer made
+    /// again after their answer has a new id, and is then that offer's alone.
+    pub fn weigh(&self, w: &Weigh) -> rusqlite::Result<Weighed> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let allowed: Option<i64> = tx
+            .query_row(
+                "SELECT id FROM requests WHERE agent_id = ?1 AND state = 'allowed' AND used_at IS NULL
+                 AND (held_for = ?2 OR (held_for IS NULL AND agreement_id IS NULL AND counterparty = ?3 AND total >= ?4 AND answered_at >= ?5))
+                 ORDER BY held_for IS NULL, id LIMIT 1",
+                params![w.agent_id, w.agreement_id, w.counterparty, w.total as i64, w.allowed_since],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match allowed {
+            Some(id) => {
+                tx.execute("UPDATE requests SET held_for = ?2 WHERE id = ?1", params![id, w.agreement_id])?;
             }
-            sum += total;
+            None => {
+                let used: i64 = tx.query_row(
+                    &format!("{COMMITTED} AND agreement_id != ?5"),
+                    params![w.agent_id, w.month.0, w.month.1, w.test as i64, w.agreement_id],
+                    |r| r.get(0),
+                )?;
+                let held: i64 = tx.query_row(
+                    "SELECT COALESCE(SUM(total), 0) FROM reservations WHERE agent_id = ?1 AND expires_at > ?2 AND test = ?3 AND agreement_id != ?4",
+                    params![w.agent_id, w.now, w.test as i64, w.agreement_id],
+                    |r| r.get(0),
+                )?;
+                let (limit, budget) = (w.price > w.single_deal, (used + held) as u64 + w.total > w.budget);
+                if limit || budget {
+                    return Ok(Weighed::Over { limit, budget });
+                }
+            }
         }
-        Ok(sum)
+        // One that is signed is counted already.
+        tx.execute(
+            "INSERT INTO reservations (agent_id, agreement_id, counterparty, total, title, created_at, expires_at, test)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (SELECT 1 FROM commitments WHERE agent_id = ?1 AND agreement_id = ?2)
+             ON CONFLICT (agent_id, agreement_id) WHERE agreement_id != '' DO UPDATE SET total = excluded.total, expires_at = excluded.expires_at",
+            params![w.agent_id, w.agreement_id, w.counterparty, w.total as i64, w.title, w.now, w.expires_at, w.test as i64],
+        )?;
+        tx.commit()?;
+        Ok(Weighed::Held { allowed_by: allowed })
     }
 
-    /// The offer to `counterparty` for `total` was approved: its hold goes
-    /// (the oldest such, if there are several).
-    pub fn release_reservation(&self, agent_id: i64, counterparty: &str, total: u64) -> rusqlite::Result<()> {
+    /// The offer was signed, and counts by itself now: its hold goes.
+    pub fn release_reservation(&self, agent_id: i64, agreement_id: &str) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "DELETE FROM reservations WHERE id = (SELECT id FROM reservations WHERE agent_id = ?1 AND lower(counterparty) = lower(?2) AND total = ?3 ORDER BY id LIMIT 1)",
-            params![agent_id, counterparty, total as i64],
-        )?;
+        conn.execute("DELETE FROM reservations WHERE agent_id = ?1 AND agreement_id = ?2", params![agent_id, agreement_id])?;
         Ok(())
     }
 
-    /// What an agent signed for in test money (`test`) or in real money.
+    /// The offer came to nothing: it holds nothing, and what the person
+    /// allowed is there for another. Whether it held anything.
+    pub fn drop_offer(&self, agent_id: i64, agreement_id: &str) -> rusqlite::Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let n = tx.execute("DELETE FROM reservations WHERE agent_id = ?1 AND agreement_id = ?2", params![agent_id, agreement_id])?;
+        tx.execute("UPDATE requests SET held_for = NULL WHERE agent_id = ?1 AND held_for = ?2 AND used_at IS NULL", params![agent_id, agreement_id])?;
+        tx.commit()?;
+        Ok(n > 0)
+    }
+
+    /// What an agent committed from `from` up to (not including) `until`, in cents.
     pub fn committed_between(&self, agent_id: i64, from: i64, until: i64, test: bool) -> rusqlite::Result<u64> {
         let conn = self.conn.lock().unwrap();
         let sum: i64 = conn.query_row(
-            "SELECT COALESCE(SUM(total - CASE WHEN fee_released = 1 THEN adjudicator_fee ELSE 0 END), 0) FROM commitments
-             WHERE agent_id = ?1 AND at >= ?2 AND at < ?3 AND test = ?4 AND void = 0",
+            COMMITTED,
             params![agent_id, from, until, test as i64],
             |r| r.get(0),
         )?;

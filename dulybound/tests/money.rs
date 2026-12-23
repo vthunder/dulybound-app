@@ -121,9 +121,16 @@ impl Scene {
         self.call_as(&presentation, path, body).await
     }
 
-    /// Ask before signing a deal with Glossa at this price.
+    /// Ask before signing a deal with Glossa at this price: a new offer each time.
     async fn check(&self, price: &str) -> Value {
-        let reply = self.call("/api/agents/check", json!({ "deal": deal(price) })).await;
+        self.check_as(&fresh_id(), price).await
+    }
+
+    /// Ask before signing the deal with this id.
+    async fn check_as(&self, id: &str, price: &str) -> Value {
+        let mut d = deal(price);
+        d["id"] = json!(id);
+        let reply = self.call("/api/agents/check", json!({ "deal": d })).await;
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
         reply.json()
     }
@@ -170,6 +177,12 @@ impl Scene {
 
 }
 
+/// The id of an offer not made before.
+fn fresh_id() -> String {
+    static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    agreement_id(&format!("offer{}", N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)))
+}
+
 /// The money part of a deal's terms: the price, the paymaster's fee of
 /// $1.00, the adjudicator's fee of $5.00, and a contribution of 1%.
 /// Paid at completion (agreement-v2), on the default schedule.
@@ -187,6 +200,7 @@ fn money(price: &str) -> Value {
 /// What an agent sends to ask before signing.
 fn deal(price: &str) -> Value {
     let mut deal = money(price);
+    deal["id"] = json!(fresh_id());
     deal["counterparty"] = json!(GLOSSA);
     deal["paymaster"] = json!(PAYMASTER_IDENTITY);
     deal["adjudicator"] = json!("judge@example.net");
@@ -703,6 +717,7 @@ async fn over_the_limit_then_allowed_once() {
     let history = s.app().state.store.history(s.account_id()).unwrap();
     assert!(history.iter().any(|h| h.what == "Allowed a deal over the limit, once" && h.by == "@ada"), "{history:?}");
     let agreement = s.signed("big");
+    assert_eq!(s.check_as(&agreement, "250.00").await["allowed_by"], id);
     assert_eq!(s.sign(&agreement, "250.00").await.json()["ok"], true);
     let agent = s.app().state.store.agent(s.agent_id()).unwrap().unwrap();
     assert_eq!(agent.limits["single_deal"], 20_000);
@@ -752,18 +767,59 @@ async fn allowed_once_before_signing_lets_that_deal_through_and_no_other() {
     let id = s.check("250.00").await["asked"].as_i64().unwrap();
     assert_eq!(s.answer(id, "once", "").await.status, StatusCode::SEE_OTHER);
     assert_eq!(s.poll(id).await, json!({ "status": "allowed" }));
-    // Asking again says yes, by that answer.
-    let answer = s.check("250.00").await;
-    assert_eq!((answer["ok"].clone(), answer["allowed_by"].clone()), (json!(true), json!(id)));
+    // Proposing again is another id with the same terms: yes, by that
+    // answer; and yes again for the same offer.
+    let first = s.signed("first");
+    for _ in 0..2 {
+        let answer = s.check_as(&first, "250.00").await;
+        assert_eq!((answer["ok"].clone(), answer["allowed_by"].clone()), (json!(true), json!(id)), "{answer}");
+    }
     // A dearer deal is not what was allowed.
     assert_eq!(s.check("260.00").await["error"], "over_limit");
-    // The deal allowed is signed; a second like it is asked about again.
-    let first = s.signed("first");
-    assert_eq!(s.sign(&first, "250.00").await.json(), json!({ "ok": true }));
+    // Nor is a second one alike, though the first is not signed yet.
     let again = s.check("250.00").await;
     assert_eq!(again["error"], "over_limit", "{again}");
     assert_ne!(again["asked"], id);
+    assert_eq!(s.sign(&first, "250.00").await.json(), json!({ "ok": true }));
+    let row = s.app().state.store.commitment(s.agent_id(), &first).unwrap().unwrap();
+    assert_eq!(row.request_id, Some(id));
+    assert_eq!(s.check("250.00").await["error"], "over_limit");
     assert_eq!(s.app().state.store.agent(s.agent_id()).unwrap().unwrap().limits["single_deal"], 20_000);
+}
+
+/// Two chats of one agent may offer at the same moment, and may offer the
+/// same thing: what they hold never adds up to more than the budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn offers_made_at_once_and_offers_alike_stay_inside_the_budget() {
+    let s = scene().await;
+    // Of $500.00, each takes $197.90: two fit.
+    let p = s.presentation().await;
+    let asked = futures_util::future::join_all((0..8).map(|_| s.call_as(&p, "/api/agents/check", json!({ "deal": deal("190.00") })))).await;
+    let ok = asked.iter().filter(|r| r.json()["ok"] == true).count();
+    assert_eq!(ok, 2, "{:?}", asked.iter().map(|r| r.body.clone()).collect::<Vec<_>>());
+}
+
+/// An offer that came to nothing before it was signed holds nothing, and the
+/// person's leave is there for the next.
+#[tokio::test]
+async fn an_offer_that_was_dropped_frees_what_it_held() {
+    let s = scene().await;
+    let (agent, store) = (s.agent_id(), &s.app().state.store);
+    let (one, two) = (fresh_id(), fresh_id());
+    assert_eq!(s.check_as(&one, "190.00").await["ok"], true);
+    assert_eq!(s.check_as(&two, "190.00").await["ok"], true);
+    assert_eq!(s.check("190.00").await["error"], "over_budget");
+    assert!(store.drop_offer(agent, &one).unwrap());
+    assert!(!store.drop_offer(agent, &one).unwrap());
+    assert_eq!(s.check("190.00").await["ok"], true);
+    store.drop_offer(agent, &two).unwrap();
+
+    let id = s.check("210.00").await["asked"].as_i64().unwrap();
+    s.answer(id, "once", "").await;
+    let three = fresh_id();
+    assert_eq!(s.check_as(&three, "210.00").await["allowed_by"], id);
+    store.drop_offer(agent, &three).unwrap();
+    assert_eq!(s.check("210.00").await["allowed_by"], id);
 }
 
 #[tokio::test]
@@ -810,18 +866,19 @@ async fn a_declined_request_and_one_that_runs_out() {
 async fn open_offers_hold_their_total_against_the_budget_until_signed_or_lapsed() {
     let mut s = scene().await;
     // A budget of $500.00; each deal costs its price plus $7.90.
-    assert_eq!(s.check("150.00").await["ok"], true);
-    assert_eq!(s.check("180.00").await["ok"], true);
+    let (a, b) = (s.signed("a"), s.signed("b"));
+    assert_eq!(s.check_as(&a, "150.00").await["ok"], true);
+    assert_eq!(s.check_as(&b, "180.00").await["ok"], true);
     // $157.90 and $187.90 are held: a third offer of $167.90 does not fit.
     assert_eq!(s.check("160.00").await["error"], "over_budget");
     // Signing takes over from the hold, and a deal is not counted against itself.
-    for (tag, price) in [("a", "150.00"), ("b", "180.00")] {
-        let agreement = s.signed(tag);
-        assert_eq!(s.sign(&agreement, price).await.json()["ok"], true, "{tag}");
+    for (agreement, price) in [(a, "150.00"), (b, "180.00")] {
+        assert_eq!(s.sign(&agreement, price).await.json()["ok"], true, "{price}");
     }
     // $345.80 used: $147.90 fits, and is held; a further $137.90 does not.
-    assert_eq!(s.check("140.00").await["ok"], true);
-    assert_eq!(s.check("140.00").await["ok"], true, "the same offer checked again holds once");
+    let c = fresh_id();
+    assert_eq!(s.check_as(&c, "140.00").await["ok"], true);
+    assert_eq!(s.check_as(&c, "140.00").await["ok"], true, "the same offer checked again holds once");
     assert_eq!(s.check("130.00").await["error"], "over_budget");
     // An offer never signed lets go of its hold.
     let later = s.app().state.now() + dulybound::money::RESERVE_SECS + 1;

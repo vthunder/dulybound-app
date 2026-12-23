@@ -314,7 +314,7 @@ async fn hosted_agent(w: &World, browser: &Browser) -> (browserid_agent::DeviceA
 async fn check(w: &World, sdk: &mut browserid_agent::DeviceAgent, price: &str) -> Value {
     let presentation = sdk.assertion_for(ORIGIN).await.unwrap();
     let deal = json!({
-        "counterparty": "glossa+writer@users.example.com", "paymaster": PAYMASTER_IDENTITY, "title": "Summarize an article in 200 words",
+        "id": common::record::agreement_id(&price.replace('.', "")), "counterparty": "glossa+writer@users.example.com", "paymaster": PAYMASTER_IDENTITY, "title": "Summarize an article in 200 words",
         "price": { "amount": price, "currency": "USD" }, "fees": { "paymaster": "1.00", "adjudicator": "5.00" },
         "payment": "on_completion", "schedule": { "deliver_secs": 3600, "review_secs": 600, "max_revisions": 0 },
     });
@@ -386,6 +386,7 @@ async fn the_mcp_server_asks_for_hosted_agents_only() {
         d["paymaster"] = json!(PAYMASTER_IDENTITY);
         d["title"] = json!("Summarize an article");
         d["role"] = json!(role);
+        d["id"] = json!(common::record::agreement_id("mcp"));
         d
     };
     let ask = |call: &'static str, body: Value| async move { internal(app, MCP_SECRET, call, body).await };

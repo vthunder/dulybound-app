@@ -416,11 +416,14 @@ pub async fn internal_signed(State(st): State<Shared>, headers: HeaderMap, Json(
 
 // POST /internal/mcp/void  { identity, deal }  ->  { ok, known }
 // A deal this agent was to pay for ended before it began: the offer ran out,
-// was taken back, or was not approved. The public record never shows it.
+// was taken back, was not approved, or the record refused it before it was
+// signed at all. The public record never shows it.
 pub async fn internal_void(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
     answered((|| match named_agent(&st, &headers, &req)? {
         Ok((agent, _)) => {
-            let known = st.store.void_commitment(agent.id, req["deal"].as_str().unwrap_or_default(), st.now())?;
+            let deal = req["deal"].as_str().unwrap_or_default();
+            let held = st.store.drop_offer(agent.id, deal)?;
+            let known = st.store.void_commitment(agent.id, deal, st.now())? || held;
             Ok(Json(json!({ "ok": true, "known": known })).into_response())
         }
         Err(answer) => Ok(answer),
