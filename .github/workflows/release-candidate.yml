@@ -21,6 +21,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: 1
+  # No debug info: nobody debugs these builds, and it is most of what is
+  # linked and cached. Failures still name their file and line.
+  CARGO_PROFILE_DEV_DEBUG: "0"
 
 jobs:
   rust:
