@@ -87,7 +87,7 @@ const since = (t = Date.now()) => {
 };
 
 // claude.ai's connectors load after a headless run starts: the agent waits for them.
-const SETUP = (name) => `This is an automated test run on Dulybound staging; nobody is watching live. First ${VIA === "claude.ai" ? "run the shell command \`sleep 15\`, then " : ""}load the Dulybound tools with ToolSearch (query "+dulybound"). Make a new agent with new_agent, name "${name}", and act as it. Your working directory is yours for scratch files.`;
+const SETUP = (name) => `This is an automated test run on Dulybound staging; nobody is watching live. First ${VIA === "claude.ai" ? "run the shell command \`sleep 15\`, then " : ""}load the Dulybound tools with ToolSearch (query "+dulybound"). Make a new agent with new_agent, name "${name}", and act as it (pass its address as "as" in every call). Your working directory is yours for scratch files.`;
 
 const SELLER = `${SETUP(SELLER_NAME)}
 
@@ -178,7 +178,7 @@ function agent(who, prompt, onTool, { alone = false } = {}) {
 
 const identities = {};
 const remember = (who) => (name, v) => {
-  if (name === "use_agent:result" || name === "new_agent:result") {
+  if (name === "new_agent:result") {
     const m = String(v).match(/([a-z0-9][a-z0-9+._-]*@[a-z0-9][a-z0-9.:-]*[a-z0-9])/i);
     if (m) identities[who] = m[1];
   }
