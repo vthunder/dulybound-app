@@ -19,3 +19,5 @@ Dan 2026-12-17: a Claude Code folder silently used the claude.ai agent (Claude C
 - [x] log how sessions open (client name, session id) to learn claude.ai's session pattern
 - [x] staged 2026-12-17 (d829e20), $100 starter credit included
 - [ ] Dan connects claude.ai and Claude Code again and picks agents
+
+**2026-12-23:** the lease, `use_agent` and `take_over` are gone. An agent is an identity, not a session: every call says which one it is for (`as`), and several chats may act as one. See dulybound-services-a18w.
