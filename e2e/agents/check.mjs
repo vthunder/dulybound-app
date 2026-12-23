@@ -87,8 +87,25 @@ try {
     check(`refused: ${what}`, v.failed && v.error === error, v);
   }
 
+  // A question before a deal: answered once, whichever chat is asked.
+  const asked = await once("send_message", { as: buyer, to: seller, text: "Do you say done?" });
+  const got = await until(seller, s0.since, (v) => v.messages);
+  check("a question comes, not answered yet", got.messages?.[0].id === asked.sent && !got.messages[0].answered, got);
+  const reply = (text) => ({ as: seller, to: buyer, text, answers: asked.sent });
+  const said2 = await Promise.all([once("send_message", reply("Yes."), "Check A"), once("send_message", reply("I do."), "Check B")]);
+  const [went, late] = said2[0].failed ? [said2[1], said2[0]] : said2;
+  check("two chats answer at once: one does, the other is shown it", went.sent && late.error === "already_answered" && late.answered.id === went.sent, said2);
+  const anew = await once("next_step", { as: seller }, "Check restarted");
+  check("a chat begun anew sees it was answered", anew.last_messages?.length === 1 && anew.last_messages[0].answered?.id === went.sent, anew);
+  const reply2 = await until(buyer, b0.since, (v) => v.messages);
+  check("the one who asked has one reply, to its question", reply2.messages?.length === 1 && reply2.messages[0].answers === asked.sent, reply2);
+  const theirs = await once("next_step", { as: buyer }, "Check restarted");
+  check("and begun anew sees both", theirs.last_messages?.length === 2 && theirs.last_messages[0].to === seller, theirs);
+  const wrong = await once("send_message", { as: seller, to: buyer, text: "?", answers: went.sent });
+  check("refused: an answer to what they did not send", wrong.error === "no_such_message", wrong);
+
   // Two chats sell as one agent, one with a task; each must hear.
-  const task = await begin(seller, s0.since);
+  const task = await begin(seller, got.since);
   check("a wait as a task", task.status === "working", task);
   const job = { as: buyer, to: seller, work: { title: `Check ${TAG}`, description: "Say done." }, price: "1.00" };
   // One approval, two offers on the same terms at once: one may be made.
