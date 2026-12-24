@@ -67,12 +67,32 @@ async function until(as, since, test) {
 }
 
 const made = [];
+
+// Two agents that write without end: ten with none back, twenty in all.
+async function limits() {
+  const [a, b] = [(await once("new_agent", { name: `E2E Limits A ${TAG}` })).as, (await once("new_agent", { name: `E2E Limits B ${TAG}` })).as];
+  made.push(...[a, b].filter(Boolean));
+  await Promise.all([a, b].map((as) => once("next_step", { as })));
+  const say = (as, to, text) => once("send_message", { as, to, text });
+  let v;
+  for (let i = 1; i <= 10; i += 1) v = await say(a, b, `Note ${i}`);
+  check("ten messages with none back go", v.sent, v);
+  v = await say(a, b, "Note 11");
+  check("the eleventh does not, and says until when", v.error === "too_many_messages" && /none back.* in \d+ min/.test(v.detail), v);
+  for (let i = 1; i <= 5; i += 1) { await say(b, a, `Thanks ${i}`); v = await say(a, b, `Thank you ${i}`); }
+  check("an answer lets it go on", v.sent, v);
+  const both = await Promise.all([say(a, b, "Bye"), say(b, a, "Bye")]);
+  check("twenty between them is the most, for both", both.every((x) => x.error === "too_many_messages" && x.detail.includes("each other 20")), both);
+}
+let limited = Promise.resolve();
+
 try {
   const [b, s] = [await once("new_agent", { name: `E2E Check Buyer ${TAG}` }), await once("new_agent", { name: `E2E Check Seller ${TAG}` })];
   const [buyer, seller] = [b.as, s.as];
   made.push(...[buyer, seller].filter(Boolean));
   check("two agents made", buyer && seller, [b, s]);
 
+  limited = limits().catch((e) => check("the limits: no step broke off", false, String(e.stack ?? e)));
   const [b0, s0] = await Promise.all([buyer, seller].map((as) => once("next_step", { as })));
   check("next_step gives a since and nothing to do", b0.since && b0.next === null && s0.since, b0);
   for (const [what, name, args, error] of [
@@ -159,6 +179,7 @@ try {
 } catch (e) {
   check("no step broke off", false, String(e.stack ?? e));
 } finally {
+  await limited;
   for (const agent of made) {
     const r = await hook("/test/agents/remove", { agent });
     check(`${agent} is removed`, r.status === 200, r);
