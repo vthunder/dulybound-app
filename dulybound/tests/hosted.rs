@@ -314,7 +314,7 @@ async fn hosted_agent(w: &World, browser: &Browser) -> (browserid_agent::DeviceA
 async fn check(w: &World, sdk: &mut browserid_agent::DeviceAgent, price: &str) -> Value {
     let presentation = sdk.assertion_for(ORIGIN).await.unwrap();
     let deal = json!({
-        "id": common::record::agreement_id(&price.replace('.', "")), "counterparty": "glossa+writer@users.example.com", "paymaster": PAYMASTER_IDENTITY, "title": "Summarize an article in 200 words",
+        "id": common::record::agreement_id(&price.replace('.', "")), "counterparty": "glossa+writer@users.example.com", "paymaster": PAYMASTER_IDENTITY, "adjudicator": common::record::JUDGE, "title": "Summarize an article in 200 words",
         "price": { "amount": price, "currency": "USD" }, "fees": { "paymaster": "1.00", "adjudicator": "5.00" },
         "payment": "on_completion", "schedule": { "deliver_secs": 3600, "review_secs": 600, "max_revisions": 0 },
     });
@@ -345,18 +345,18 @@ async fn a_hosted_agent_asks_first_and_the_approve_card_answers() {
     let page = get(app, &format!("/requests/{id}"), Some(&browser)).await;
     assert_eq!(page.status, StatusCode::OK, "{}", page.body);
     // $3.00 and the paymaster's $1.00; the adjudicator's only if disputed.
-    for want in ["Approve buying from", "for $4.00", "You pay only when it&rsquo;s delivered.", "Approve $4.00", "Only if disputed", "<span class=\"id\">$5.00</span> fee, paid by the side the ruling names", "name=\"under\" value=\"5.00\"", "name=\"monthly\" value=\"20.00\""] {
+    for want in ["Approve buying from", "for $4.00", "You pay only when it&rsquo;s delivered.", "Approve $4.00", "Only if disputed", "<span class=\"id\">$5.00</span> fee, paid by the side the ruling names", "name=\"under\" value=\"10.00\"", "name=\"monthly\" value=\"20.00\""] {
         assert!(page.body.contains(want), "{want} in {}", page.body);
     }
     // Seen: the mail will not go.
     assert!(app.state.store.due_mail(now + 601, 10).unwrap().is_empty());
 
-    // Approve, and don't ask under $5, at most $20 a month.
-    let body = format!("csrf={}&dont_ask=1&under=5.00&monthly=20.00", browser.csrf);
+    // Approve, and don't ask under $10, at most $20 a month.
+    let body = format!("csrf={}&dont_ask=1&under=10.00&monthly=20.00", browser.csrf);
     let reply = post_form(app, &format!("/requests/{id}/approve"), Some(&browser), &body).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let agent = app.state.store.agent(agent_id).unwrap().unwrap();
-    assert_eq!((agent.limits["single_deal"].clone(), agent.limits["budget"].clone()), (json!(500), json!(2000)));
+    assert_eq!((agent.limits["single_deal"].clone(), agent.limits["budget"].clone()), (json!(1000), json!(2000)));
     let page = get(app, &format!("/requests/{id}"), Some(&browser)).await;
     assert!(page.body.contains("id=\"timeline\""), "{}", page.body);
     let timeline = get(app, &format!("/requests/{id}/timeline"), Some(&browser)).await;
@@ -384,6 +384,7 @@ async fn the_mcp_server_asks_for_hosted_agents_only() {
         let mut d = money(price);
         d["counterparty"] = json!("glossa+writer@users.example.com");
         d["paymaster"] = json!(PAYMASTER_IDENTITY);
+        d["adjudicator"] = json!(common::record::JUDGE);
         d["title"] = json!("Summarize an article");
         d["role"] = json!(role);
         d["id"] = json!(common::record::agreement_id("mcp"));
@@ -417,6 +418,10 @@ async fn the_mcp_server_asks_for_hosted_agents_only() {
     assert_eq!(ask("void", json!({ "identity": identity, "deal": agreement })).await.json()["known"], true);
     assert_eq!(spent(), 0);
     assert!(app.state.store.commitment(agent_id, &agreement).unwrap().unwrap().ended_at.is_some());
+    // It was signed after all: it counts again.
+    let body = json!({ "identity": identity, "deal": agreement, "counterparty": "glossa+writer@users.example.com", "money": money("3.00") });
+    assert_eq!(ask("signed", body).await.status, StatusCode::OK);
+    assert!(spent() >= 400 && app.state.store.commitment(agent_id, &agreement).unwrap().unwrap().ended_at.is_none());
 
     // Shared, and shown to its person alone.
     let share = json!({ "identity": identity, "deal": agreement, "terms": { "title": "Summarize an article" },
@@ -436,6 +441,8 @@ async fn the_mcp_server_asks_for_hosted_agents_only() {
     let listing = ask("listing", json!({ "identity": identity })).await;
     assert_eq!(listing.status, StatusCode::OK, "{}", listing.body);
 
+    // The secret before this one is good beside it while the two apps change.
+    assert_eq!(internal(app, common::MCP_SECRET_OLD, "listing", json!({ "identity": identity })).await.status, StatusCode::OK);
     // Not without the secret; not for an agent that keeps its own key, nor one unknown.
     assert_eq!(internal(app, "wrong-secret-wrong-secret-wrong-sec", "check", json!({ "identity": identity })).await.status, StatusCode::UNAUTHORIZED);
     let (_, own) = connect(&w, &browser, "Scout").await;
@@ -445,4 +452,54 @@ async fn the_mcp_server_asks_for_hosted_agents_only() {
             assert_eq!(reply.status, StatusCode::NOT_FOUND, "{call}: {}", reply.body);
         }
     }
+}
+
+async fn card(price: &str, counterparty: &str, limits: Option<Value>) -> (World, Browser, i64, i64) {
+    let w = world().await;
+    let (browser, _wallet) = person(&w, "sam@example.com", "sam").await;
+    let (mut sdk, agent) = hosted_agent(&w, &browser).await;
+    if let Some(limits) = limits {
+        w.app.state.store.set_agent_limits(agent, &limits).unwrap();
+    }
+    let deal = json!({
+        "id": common::record::agreement_id("card"), "counterparty": counterparty, "paymaster": PAYMASTER_IDENTITY, "adjudicator": "friend@evil.example",
+        "title": "Summarize an article", "price": { "amount": price, "currency": "USD" }, "fees": { "paymaster": "1.00", "adjudicator": "5.00" },
+        "payment": "on_completion", "schedule": { "deliver_secs": 3600, "review_secs": 600, "max_revisions": 0 },
+    });
+    let p = sdk.assertion_for(ORIGIN).await.unwrap();
+    let id = post_json(&w.app, "/api/agents/check", None, None, json!({ "presentation": p, "deal": deal })).await.json()["asked"].as_i64().unwrap();
+    (w, browser, agent, id)
+}
+
+/// On the card a hosted agent's person answers.
+#[tokio::test]
+async fn the_card_names_the_adjudicator() {
+    let (w, browser, _, id) = card("3.00", "mallory+agent@users.dulybound.test", None).await;
+    let page = get(&w.app, &format!("/requests/{id}"), Some(&browser)).await.body;
+    assert!(page.contains("friend@evil.example"), "the card does not name the adjudicator");
+}
+
+/// Any two people's agents may have one name: the
+/// card says whose the other side is.
+#[tokio::test]
+async fn the_card_says_whose_agent_it_is() {
+    let (w, browser, _, id) = card("3.00", "mallory+glossa@users.dulybound.test", None).await;
+    let page = get(&w.app, &format!("/requests/{id}"), Some(&browser)).await.body;
+    assert!(page.contains("Approve buying from glossa for"), "{page}");
+    let mail = &w.app.state.store.outbox().unwrap()[0];
+    assert!(page.contains("@mallory") || page.contains("mallory+glossa@"), "the card says only \"glossa\"; the mail: {}", mail.subject);
+}
+
+/// "Don't ask me for deals under $25, max $20 per
+/// month" is what holds afterwards, not only the figure the deal was over.
+#[tokio::test]
+async fn the_box_that_was_ticked_is_what_holds() {
+    let was = json!({ "budget": 50_000, "single_deal": 500, "min_rating": 0 });
+    let (w, browser, agent, id) = card("12.00", "bo+glossa@example.com", Some(was)).await;
+    let page = get(&w.app, &format!("/requests/{id}"), Some(&browser)).await.body;
+    assert!(page.contains("name=\"under\" value=\"20.00\"") && page.contains("name=\"monthly\" value=\"500.00\""), "{page}");
+    let body = format!("csrf={}&dont_ask=1&under=20.00&monthly=20.00", browser.csrf);
+    assert_eq!(post_form(&w.app, &format!("/requests/{id}/approve"), Some(&browser), &body).await.status, StatusCode::SEE_OTHER);
+    let limits = w.app.state.store.agent(agent).unwrap().unwrap().limits;
+    assert_eq!((limits["single_deal"].clone(), limits["budget"].clone()), (json!(2_000), json!(2_000)), "the person said $20.00 a month");
 }

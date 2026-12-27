@@ -746,14 +746,24 @@ async fn lowering_a_limit_applies_at_once_and_raising_asks_first() {
         "What you lowered has already taken effect.",
         "name=\"confirmed\" value=\"1\"",
         "name=\"budget\" value=\"750\"",
+        "name=\"was_budget\" value=\"40000\"",
     ] {
         assert!(asked.body.contains(text), "the confirmation lacks {text:?}: {}", asked.body);
     }
     assert!(!asked.body.contains("confirm on this device") && !asked.body.contains("Nothing changes until you confirm."));
     assert_eq!(limits(), json!({ "budget": 40_000, "single_deal": 10_000, "min_rating": 80, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
 
+    // What was lowered since, in another tab, stays so: the question named the
+    // budget alone, and is put again.
+    save("budget=400&single_deal=10&min_rating=80").await;
+    assert_eq!(save("confirmed=1&was_budget=40000&budget=750&single_deal=100&min_rating=80").await.status, StatusCode::OK);
+    assert_eq!((limits()["budget"].clone(), limits()["single_deal"].clone()), (json!(40_000), json!(1_000)));
+    // Nor is a raise confirmed from another figure than it was asked about.
+    assert_eq!(save("confirmed=1&was_budget=50000&budget=750&single_deal=10&min_rating=80").await.status, StatusCode::OK);
+    assert_eq!(limits()["budget"], 40_000);
+
     // Confirmed.
-    assert_eq!(save("confirmed=1&budget=750&single_deal=100&min_rating=80").await.location(), format!("/my/agents/{id}"));
+    assert_eq!(save("confirmed=1&was_budget=40000&was_single_deal=1000&budget=750&single_deal=100&min_rating=80").await.location(), format!("/my/agents/{id}"));
     assert_eq!(limits(), json!({ "budget": 75_000, "single_deal": 10_000, "min_rating": 80, "held": 0, "deliver_hours": 6, "review_hours": 6, "max_revisions": 2 }));
     // Letting it deal with lower-rated agents is a raise too.
     assert_eq!(save("budget=750&single_deal=100&min_rating=60").await.status, StatusCode::OK);
@@ -771,7 +781,9 @@ async fn lowering_a_limit_applies_at_once_and_raising_asks_first() {
     assert_eq!(
         lines,
         [
+            "Largest single deal raised from $10.00 to $100.00",
             "Budget raised from $400.00 to $750.00",
+            "Largest single deal lowered from $100.00 to $10.00",
             "Largest single deal lowered from $200.00 to $100.00",
             "Budget lowered from $500.00 to $400.00",
             "Connected",

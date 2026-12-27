@@ -41,15 +41,22 @@ use crate::manager::Standing;
 use crate::paymaster::{month_of, Money, PaymasterListing, ON_COMPLETION};
 use crate::requests;
 use crate::routes::{AppState, Shared};
-use crate::store::{Account, Agent, NewCommitment, Weigh, Weighed, AGENT_CONNECTED, AGENT_CUT_OFF};
+use crate::store::{Account, Agent, NewCommitment, Weigh, Weighed, AGENT_CONNECTED, AGENT_CUT_OFF, REQUEST_ALLOWED, REQUEST_DECLINED, REQUEST_OPEN};
 
 const CHECKS_PER_MINUTE: u32 = 120;
 
-/// How long after the person allowed a deal the agent may still sign it.
-pub const ALLOWED_FOR_SECS: i64 = 24 * 60 * 60;
-
 pub const OVER_LIMIT: &str = "over_limit";
 pub const OVER_BUDGET: &str = "over_budget";
+/// Inside the limits, and disputes would be ruled by somebody Dulybound does
+/// not know.
+pub const UNKNOWN_ADJUDICATOR: &str = "unknown_adjudicator";
+/// A deal that is signed is to have an adjudicator Dulybound does not know.
+pub const NEW_ADJUDICATOR: &str = "new_adjudicator";
+/// How many questions of one agent may wait for its person at a time.
+pub const MOST_OPEN: i64 = 5;
+/// An offer holds the budget as long as it stands, at most this long before
+/// the record is asked what became of it.
+const LONGEST_HOLD_SECS: i64 = 8 * 24 * 3600;
 
 // --------------------------------------------------------------------------
 // What an agent is told
@@ -87,7 +94,8 @@ pub fn poll_url(st: &AppState) -> String {
 fn asked_message(kind: &str) -> &'static str {
     match kind {
         OVER_BUDGET => "This deal is over what is left of this agent's budget for the month. The owner has been asked. No money moved.",
-        _ => "This deal is over this agent's largest single deal. The owner has been asked. No money moved.",
+        UNKNOWN_ADJUDICATOR | NEW_ADJUDICATOR => "This deal names an adjudicator Dulybound does not know, who would rule if there is a dispute. The owner has been asked. No money moved.",
+        _ => "This deal may cost more, with its fees, than this agent's largest single deal. The owner has been asked. No money moved.",
     }
 }
 
@@ -195,6 +203,21 @@ pub async fn refresh_ledger(st: &AppState, account_id: i64) -> Result<(), IndexE
             Ok(())
         };
         kept.map_err(|e| IndexError::Unavailable(e.to_string()))?;
+    }
+    // Offers whose hold ran out, and nobody said that they were signed: one
+    // the record shows under way goes on holding, one it never saw accepted
+    // is over.
+    let kept = |e: rusqlite::Error| IndexError::Unavailable(e.to_string());
+    let stale = st.store.stale_holds(account_id, st.now()).map_err(kept)?;
+    let rows = futures_util::future::join_all(stale.iter().map(|(_, deal)| r.agreement(deal))).await;
+    for ((agent, deal), row) in stale.iter().zip(rows) {
+        match row {
+            Ok(row) if ended_state(row["state"].as_str().unwrap_or_default()) => st.store.drop_offer(*agent, deal).map(|_| ()),
+            Ok(_) => st.store.extend_hold(*agent, deal, st.now() + 3600),
+            Err(IndexError::NotFound) => st.store.drop_offer(*agent, deal).map(|_| ()),
+            Err(e) => return Err(e),
+        }
+        .map_err(kept)?;
     }
     Ok(())
 }
@@ -344,6 +367,12 @@ fn money_of(v: &Value, what: &str) -> Result<Money, Refusal> {
 // before the agent signs. The answer's `deal` carries the payment and
 // schedule to propose: the deal's own, or the agent's defaults; `defaults`
 // is the agent's defaults alone.
+// More in `deal`: `id`, the id it will have on the record, which is what the
+// person allows (needed to pay); `expires_at`, when the offer runs out;
+// `work`, the job as its terms have it; `look: true`, only say what the answer
+// would be (`{ ok: false, would_ask: true }`): nobody is asked and nothing is
+// held; `replace: true`, the deal is signed and is to have `adjudicator` rule
+// it instead of who does.
 // --------------------------------------------------------------------------
 pub async fn api_check(State(st): State<Shared>, headers: HeaderMap, body: String) -> Response {
     if let Err(e) = crate::connect::limited(&st, &headers, "check", CHECKS_PER_MINUTE) {
@@ -392,7 +421,7 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
         }
         v
     };
-    let title: String = deal["title"].as_str().unwrap_or_default().trim().chars().filter(|c| !c.is_control()).take(200).collect();
+    let title = requests::plain(deal["title"].as_str().unwrap_or_default(), 200);
     let standing = Standing::load(st, account.id)?;
     if !standing.manages() {
         return Ok(Refusal::new(
@@ -402,6 +431,23 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
             "The owner has not allowed Dulybound to manage agents, or has withdrawn it.",
         )
         .json());
+    }
+    let adjudicator = deal["adjudicator"].as_str().unwrap_or_default().trim().to_lowercase();
+    let stranger_rules = adjudicator != st.config.adjudicator;
+    let work = requests::work_words(&deal["work"]);
+    let contribution_to = deal["contribution"]["recipient"].as_str().unwrap_or_default();
+    let asking = |kind, id| requests::Asking { kind, deal: id, title: &title, work: &work, adjudicator: &adjudicator, contribution_to };
+    if deal["replace"] == true {
+        if !stranger_rules {
+            return Ok(ok(None));
+        }
+        let Some(id) = deal["id"].as_str().filter(|id| is_agreement_id(id)) else {
+            return Ok(bad_deal("deal.id is the deal's id on the record (agr_…)"));
+        };
+        return match st.store.request_about(agent.id, id, Some(&adjudicator), st.now())? {
+            Some(r) if r.state == REQUEST_ALLOWED => Ok(ok(Some(("allowed_by", json!(r.id))))),
+            about => ask(st, account, agent, &counterparty, &money, about, asking(NEW_ADJUDICATOR, id)).await,
+        };
     }
     // Only the one paymaster Dulybound works with.
     let named = deal["paymaster"].as_str().unwrap_or_default().trim();
@@ -475,26 +521,49 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
         agreement_id: id,
         counterparty: &counterparty,
         title: &title,
-        price: money.price,
         total: money.total(),
         single_deal: limits::get(&agent.limits, "single_deal"),
         budget: limits::get(&agent.limits, "budget"),
         month: month_of(now),
         now,
-        expires_at: now + RESERVE_SECS,
-        allowed_since: now - ALLOWED_FOR_SECS,
+        expires_at: deal["expires_at"].as_i64().map_or(now + RESERVE_SECS, |t| (t + 3600).clamp(now + 3600, now + LONGEST_HOLD_SECS)),
+        stranger_rules,
+        look: deal["look"] == true,
         test: agent.test,
     };
     let kind = match st.store.weigh(&weigh)? {
         Weighed::Held { allowed_by } => return Ok(ok(allowed_by.map(|a| ("allowed_by", json!(a))))),
         Weighed::Over { limit: true, .. } => OVER_LIMIT,
         Weighed::Over { .. } => OVER_BUDGET,
+        Weighed::StrangerRules => UNKNOWN_ADJUDICATOR,
     };
-    if let Some(open) = st.store.open_request_for(agent.id, None, &counterparty, money.total(), now)? {
-        return Ok(asked_json(st, &open, false));
+    if weigh.look {
+        return Ok(json!({ "ok": false, "would_ask": true, "error": kind }));
     }
-    let asking = requests::Asking { kind, title: &title, adjudicator: deal["adjudicator"].as_str().unwrap_or_default() };
-    let request = requests::open(st, account, agent, &counterparty, &money, asking).await?;
+    let about = st.store.request_about(agent.id, id, None, now)?;
+    ask(st, account, agent, &counterparty, &money, about, asking(kind, id)).await
+}
+
+/// Puts a deal to the person, unless they were asked about it already:
+/// `about`, the last request for this very deal.
+async fn ask(st: &AppState, account: &Account, agent: &Agent, counterparty: &str, money: &Money, about: Option<crate::store::Request>, asking: requests::Asking<'_>) -> Result<Value, AppError> {
+    match about {
+        Some(r) if r.state == REQUEST_OPEN => return Ok(asked_json(st, &r, false)),
+        Some(r) if r.state == REQUEST_DECLINED => {
+            return Ok(Refusal::new(StatusCode::FORBIDDEN, "declined", "owner", "The owner did not allow this deal. No money moved.").json());
+        }
+        _ => {}
+    }
+    if st.store.open_request_count(agent.id, st.now())? >= MOST_OPEN {
+        return Ok(Refusal::new(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too_many_requests",
+            "owner",
+            format!("{MOST_OPEN} deals of this agent already wait for its owner's answer. The owner has to answer those first."),
+        )
+        .json());
+    }
+    let request = requests::open(st, account, agent, counterparty, money, asking).await?;
     Ok(asked_json(st, &request, true))
 }
 
@@ -583,7 +652,7 @@ pub(crate) fn signed(st: &AppState, agent: &Agent, account: &Account, req: &Valu
         hold_expires_at: None,
         test,
     })?;
-    if new {
+    if new || st.store.count_again(agent.id, deal)? {
         st.store.release_reservation(agent.id, deal)?;
         if let Some(request) = allowed {
             st.store.set_request_result(request.id, &json!({ "ok": true, "deal": deal }), Some(now))?;

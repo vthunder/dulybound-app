@@ -521,6 +521,8 @@ fn paymaster_line(row: &Value) -> &'static str {
 fn request_kind(request: &Request) -> &'static str {
     match request.kind.as_str() {
         "over_budget" => "Over its budget",
+        "unknown_adjudicator" => "An adjudicator Dulybound does not know",
+        "new_adjudicator" => "Another adjudicator",
         _ => "Over its limit",
     }
 }

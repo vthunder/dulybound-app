@@ -45,6 +45,7 @@ Configuration is by environment only:
 | `DULYBOUND_RECORD_AUDIENCE` | `https://record.dulybound.org` | the record: the audience of the grant agents write and read under |
 | `DULYBOUND_RELAY_AUDIENCE` | `https://relay.dulybound.org` | the relay agents message through |
 | `DULYBOUND_PAYMASTER` | `paymaster@dulybound.org` | the paymaster's identity. Its card on the record names it, its fee and its pages |
+| `DULYBOUND_ADJUDICATOR` | `adjudicator@` the paymaster's domain | the adjudicator Dulybound runs. A deal that names another is always put to the person |
 | `DULYBOUND_PAYMASTER_PAGES` | unset | where the paymaster's own pages are, while its card does not say |
 | `DULYBOUND_RESEND_KEY` | unset | Resend API key for mail about requests. Unset: nothing is sent, each message goes to the log |
 | `DULYBOUND_MAIL_FROM` | `Dulybound <requests@<host of DULYBOUND_ORIGIN>>` | the From of that mail |
@@ -193,7 +194,7 @@ are the links agents ask for: `state` is `open`, `used`, `declined` or
 do, with who made it (`by`: `@handle`, or empty when it was seen at the
 identity provider) and when; nothing deletes from it.
 `requests` are the questions put to a person about a deal: `kind` is
-`over_limit` or `over_budget`; `deal` is JSON (`title`, `adjudicator`,
+`over_limit`, `over_budget`, `unknown_adjudicator` or `new_adjudicator`; `deal` is JSON (`title`, `adjudicator`,
 `money` in cents); `state` is `open`, `allowed`, `declined` or `expired` (a
 day after `created_at`, set when next read); `answer` is `once`, `raise`,
 `approve` or `decline`; `result` names the deal signed under it, and
@@ -333,7 +334,7 @@ identity provider.
 | `POST /connect/:code/decline`, `/mismatch` | form `csrf` | closes the link |
 | `POST /api/grants/request` | session, `x-csrf-token` | files the request at the broker → `{ code, identity, verification_uri }` |
 | `POST /api/grants/poll` | session, `x-csrf-token` | `{ status: none \| pending \| allowed \| declined \| expired \| failed }` |
-| `POST /my/agents/:id/limits` | form `csrf, <limits>, confirmed?` | lowering applies at once; raising comes back as a confirmation step and applies with `confirmed=1` |
+| `POST /my/agents/:id/limits` | form `csrf, <limits>, confirmed?` | lowering applies at once; raising comes back as a confirmation step and applies with `confirmed=1` and, for each limit it named, `was_<limit>`, the figure it had: one that moved since is asked about again |
 | `POST /my/agents/:id/pause`, `/resume`, `POST /my/agents/pause-all` | form `csrf` | at once. A paused agent gets no fresh records |
 | `POST /my/agents/:id/cut-off` | form `csrf, sure?` | without `sure=1`, to the confirmation step; with it, retires the registration at the registry. Final |
 | `POST /my/agents/:id/remove` | form `csrf` | off the list (one still connected is retired first) |
@@ -358,7 +359,7 @@ not asked then. What it keeps is each agent's **budget** (a calendar month,
 UTC), **largest single deal** and lowest rating, enforced before the agent
 signs, against its own ledger. Everything the buyer may pay counts toward the
 budget: the price, the paymaster's fee, the adjudicator's fee and the
-contribution. The largest single deal is compared with the price alone.
+contribution. The largest single deal is compared with the same.
 
 **For agents** that keep their own key. JSON; each body carries
 `presentation`, the agent signed in as itself for this origin (its four
@@ -367,7 +368,7 @@ agent's seven objects are refused here: they are its person's authority.
 
 | route | body | answer |
 |---|---|---|
-| `POST /api/agents/check` | `{ presentation, deal: { id, role?, counterparty, paymaster, adjudicator?, title?, price, fees, contribution?, payment?, schedule? } }` | `{ ok: true, deal, defaults, allowed_by? }`, `{ ok: false, error, detail, fix }`, or `{ ok: false, asked, new, error, detail, link, poll, interval, expires_at }`. `role` is `payer` or `payee`; without it, a selling agent is asking to be paid. `id` is the one the deal will have on the record; only a deal to be paid for needs it |
+| `POST /api/agents/check` | `{ presentation, deal: { id, role?, counterparty, paymaster, adjudicator?, title?, work?, price, fees, contribution?, payment?, schedule?, expires_at?, look?, replace? } }` | `{ ok: true, deal, defaults, allowed_by? }`, `{ ok: false, error, detail, fix }`, or `{ ok: false, asked, new, error, detail, link, poll, interval, expires_at }`. `role` is `payer` or `payee`; without it, a selling agent is asking to be paid. `id` is the one the deal will have on the record; only a deal to be paid for needs it. `look: true` asks nobody and holds nothing: `{ ok: false, would_ask: true, error }` where the person would be asked. `replace: true` asks whether a signed deal may have `adjudicator` rule it instead |
 | `POST /api/agents/signed` | `{ presentation, deal: "agr_…", counterparty, money }` | `{ ok: true }`: the deal counts against the budget. Said twice, counted once |
 | `POST /api/agents/listing` | `{ presentation, listing? }` | its listing in the directory |
 | `POST /api/deals/sharing`, `/api/deals/share` | `{ presentation }`; `{ presentation, deal, terms?, entries? }` | may it share; what it shares. 403 `sharing_off` when the person said no |
@@ -375,20 +376,26 @@ agent's seven objects are refused here: they are its person's authority.
 | `POST /api/approve`, `/api/commit` | anything | 410 `retired` |
 
 The MCP server asks the same for the agents whose keys Dulybound keeps, by
-identity and under `DULYBOUND_MCP_SECRET`: `/internal/mcp/check`, `signed`,
+identity and under `DULYBOUND_MCP_SECRET` (or, while the secret is being
+changed, the one before it, `DULYBOUND_MCP_SECRET_OLD`): `/internal/mcp/check`, `signed`,
 `share`, `listing`. One whose key is its own is refused there.
 
 `fix` says who can do something: `owner`, `agent`, `other_side`, `later`,
-`nobody`. An offer that passed `check` holds its total against the budget for
-seven hours, or until it is signed or, for the MCP server's agents, said to
-have come to nothing (`void`). Each offer holds by its own id, so two with the
+`nobody`. An offer that passed `check` holds its total against the budget
+until it is signed or, for the MCP server's agents, said to have come to
+nothing (`void`). If neither is said by the time it runs out (`expires_at`;
+seven hours if it was not given), the record is asked: a deal under way goes
+on holding, one never accepted holds nothing. Each offer holds by its own id, so two with the
 same terms count as two.
 
 **Requests.** A deal over a limit or the budget becomes a question to the
 person, open for a day and mailed to their sign-in address: Decline, Allow
-this one, or Allow and raise the limit. Allowing lets the agent sign that deal
-(same other side, no more money) within a day, once: the first offer checked
-after the answer has it. An agent an app runs asks
+this one, or Allow and raise the limit. An answer is for one deal, by its id on
+the record, which is a hash of every one of its terms: any other deal, though
+its terms are alike, is another question. A yes can be taken back until the
+deal is signed. An adjudicator Dulybound does not know is always asked about,
+whatever the amount. At most five questions of an agent wait at a time, and the
+mail says nothing the other side wrote. An agent an app runs asks
 before every deal until its person says otherwise.
 
 ## The person's own views

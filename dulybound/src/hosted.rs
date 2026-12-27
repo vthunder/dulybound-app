@@ -263,9 +263,9 @@ pub fn hosted_agents(st: &AppState, account_id: i64) -> Result<Vec<Agent>, AppEr
 // --------------------------------------------------------------------------
 
 fn secret_ok(st: &AppState, headers: &HeaderMap) -> bool {
-    let Some(secret) = st.config.mcp_secret.as_deref() else { return false };
     let given = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or_default();
-    given.len() == secret.len() && given.bytes().zip(secret.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+    let is = |secret: &String| given.len() == secret.len() && given.bytes().zip(secret.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0;
+    [&st.config.mcp_secret, &st.config.mcp_secret_old].into_iter().flatten().any(is)
 }
 
 #[derive(Deserialize)]

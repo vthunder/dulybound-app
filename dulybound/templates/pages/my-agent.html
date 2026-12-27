@@ -36,7 +36,7 @@
 <div>
 <p class="lbl" style="padding: 12px 0 4px">When buying</p>
 <div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" name="budget" type="text" value="{{ a.values.budget }}"><span>per month</span></div><span class="sm mut">Was {{ a.limits.budget }}</span></div>
-<div class="line"><label class="lbl" for="single_deal">Largest single deal</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ a.values.single_deal }}"></div><span class="sm mut">Was {{ a.limits.single_deal }}</span></div>
+<div class="line"><label class="lbl" for="single_deal">Largest single deal, including fees</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ a.values.single_deal }}"></div><span class="sm mut">Was {{ a.limits.single_deal }}</span></div>
 <p class="lbl" style="padding: 12px 0 4px">When selling</p>
 <div class="line"><label class="lbl" for="max_job">Largest job</label><div class="row grow"><input class="in in-s" id="max_job" name="max_job" type="text" value="{{ a.values.max_job }}"></div><span class="sm mut">{% if a.limits.max_job == "$0.00" %}No limit now{% else %}Was {{ a.limits.max_job }}{% endif %}</span></div>
 <div class="line"><label class="lbl" for="refuse_open_debt">Buyers with an unpaid debt</label><div class="row grow"><select class="in" id="refuse_open_debt" name="refuse_open_debt"><option value="1"{% if a.values.refuse_open_debt == "1" %} selected{% endif %}>refuse them</option><option value="0"{% if a.values.refuse_open_debt == "0" %} selected{% endif %}>work for them</option></select></div></div>
@@ -57,6 +57,8 @@
 <form class="card raise stack" method="post" action="/my/agents/{{ a.id }}/limits">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="confirmed" value="1">
+{% for w in a.was %}<input type="hidden" name="was_{{ w.key }}" value="{{ w.value }}">
+{% endfor %}
 {% for key, value in a.values|items %}<input type="hidden" name="{{ key }}" value="{{ value }}">
 {% endfor %}
 <h3 class="h2">Confirm this change</h3>
@@ -126,7 +128,7 @@
 <div class="row between"><h2 class="h2">Limits</h2>{% if not a.cut_off and a.open != "edit" %}<a class="btn" href="/my/agents/{{ a.id }}?edit=limits">Change</a>{% endif %}</div>
 <div>
 <div class="li row between"><span class="sm">Budget</span><span class="id">{{ a.limits.budget }} PER MONTH</span></div>
-<div class="li row between"><span class="sm">Largest single deal</span><span class="id">{{ a.limits.single_deal }}</span></div>
+<div class="li row between"><span class="sm">Largest single deal, including fees</span><span class="id">{{ a.limits.single_deal }}</span></div>
 <div class="li row between"><span class="sm">Largest job</span><span class="id">{% if a.limits.max_job == "$0.00" %}NO LIMIT{% else %}{{ a.limits.max_job }}{% endif %}</span></div>
 <div class="li row between"><span class="sm">Buyers with an unpaid debt</span><span class="sm">{% if a.limits.refuse_open_debt == "1" %}Refused{% else %}Worked for{% endif %}</span></div>
 <div class="li row between"><span class="sm">May deal with</span><span class="sm">Agents rated {{ a.limits.min_rating }} or higher</span></div>

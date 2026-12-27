@@ -391,7 +391,10 @@ async fn a_selling_agent_refuses_buyers_with_an_unpaid_debt_unless_told_otherwis
     let reply = post_form(&w.app, &format!("/my/agents/{id}/limits"), Some(&browser), &form).await;
     assert_eq!(reply.status, StatusCode::OK, "a raise is confirmed first: {}", reply.body);
     assert!(reply.body.contains("work for buyers with an unpaid debt"), "{}", reply.body);
-    let reply = post_form(&w.app, &format!("/my/agents/{id}/limits"), Some(&browser), &format!("{form}&confirmed=1")).await;
+    // What the question named, as its form sends it back.
+    let was: String = reply.body.split("name=\"was_").skip(1).filter_map(|f| f.split_once("\" value=\"")).map(|(k, v)| format!("&was_{k}={}", v.split('"').next().unwrap())).collect();
+    assert!(was.contains("was_refuse_open_debt="), "{was}");
+    let reply = post_form(&w.app, &format!("/my/agents/{id}/limits"), Some(&browser), &format!("{form}&confirmed=1{was}")).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let answer = check(sdk.assertion_for(ORIGIN).await.unwrap()).await;
     assert_eq!(answer["ok"], true, "{answer}");
@@ -415,7 +418,7 @@ async fn a_selling_agent_refuses_buyers_with_an_unpaid_debt_unless_told_otherwis
     let page = agents_pages(&w.app, &browser).await.body;
     has(&page, &["<span class=\"sm\">Largest job</span><span class=\"id\">$500.00</span>", "<span class=\"sm\">Budget</span><span class=\"id\">$0.00 PER MONTH</span>"]);
     assert!(!page.contains("t-working") && !page.contains("t-hiring"), "an agent carries no kind tag");
-    let form = format!("csrf={}&max_job=&min_rating=0&refuse_open_debt=0&confirmed=1", browser.csrf);
+    let form = format!("csrf={}&max_job=&min_rating=0&refuse_open_debt=0&confirmed=1&was_max_job=50000", browser.csrf);
     let reply = post_form(&w.app, &format!("/my/agents/{id}/limits"), Some(&browser), &form).await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     let answer = sell(sdk.assertion_for(ORIGIN).await.unwrap(), big).await;
@@ -474,7 +477,8 @@ async fn asking_before_a_deal_gives_every_reason() {
     assert!(answer["detail"].as_str().unwrap().contains("is rated 61") && answer["detail"].as_str().unwrap().contains("rated 80 or higher"), "{answer}");
 
     // Over the largest single deal ($200.00): the person is asked.
-    let answer = s.check("250.00").await;
+    let big = fresh_id();
+    let answer = s.check_as(&big, "250.00").await;
     assert_eq!(answer["ok"], false);
     assert_eq!(reason(&answer), "over_limit");
     assert_eq!(answer["poll"], format!("{ORIGIN}/api/requests/poll"));
@@ -482,7 +486,7 @@ async fn asking_before_a_deal_gives_every_reason() {
     assert!(answer["detail"].as_str().unwrap().contains("No money moved"));
     assert_eq!(answer["new"], true);
     // Asked again: the same request, not another.
-    let again = s.check("250.00").await;
+    let again = s.check_as(&big, "250.00").await;
     assert_eq!((again["asked"].clone(), again["new"].clone()), (json!(asked), json!(false)));
     assert_eq!(s.app().state.store.outbox().unwrap().len(), 1);
     assert_eq!(s.poll(asked).await["status"], "open");
@@ -662,7 +666,8 @@ async fn only_the_agent_signed_in_as_itself_is_heard() {
 async fn over_the_limit_then_allowed_once() {
     let mut s = scene().await;
     // $250.00 against a largest single deal of $200.00.
-    let body = s.check("250.00").await;
+    let agreement = s.signed("big");
+    let body = s.check_as(&agreement, "250.00").await;
     assert_eq!((body["ok"].clone(), body["error"].clone()), (json!(false), json!("over_limit")), "{body}");
     let id = body["asked"].as_i64().unwrap();
     assert_eq!(s.poll(id).await["status"], "open");
@@ -675,18 +680,18 @@ async fn over_the_limit_then_allowed_once() {
         &[
             "Scout wants a deal over its limit",
             "Needs your answer",
-            "The deal is <span class=\"id\">$250.00</span>. Scout&rsquo;s largest single deal is <span class=\"id\">$200.00</span>. It fits this month&rsquo;s budget.",
+            "The deal may cost <span class=\"id\">$258.50</span> with its fees. Scout&rsquo;s largest single deal is <span class=\"id\">$200.00</span>. It fits this month&rsquo;s budget.",
             "<span class=\"lbl\">Fee</span><span class=\"id\">$1.00</span>",
             "<span class=\"lbl\">Adjudicator&rsquo;s fee</span><span><span class=\"id\">$5.00</span>, paid only if there is a dispute",
             "<span class=\"lbl\">Contribution</span><span><span class=\"id\">$2.50</span>, so <span class=\"id\">$258.50</span> in all",
             "<span class=\"amt\">92</span>",
             "<span class=\"amt\">14</span>",
             "Over one limit: largest single deal.",
-            "<span class=\"id\">$50.00</span> over it",
+            "<span class=\"id\">$58.50</span> over it",
             "Decline</button>",
             "Allow this one</button>",
             "Allow and raise the limit</button>",
-            "name=\"single_deal\" type=\"text\" value=\"$250.00\"",
+            "name=\"single_deal\" type=\"text\" value=\"$258.50\"",
         ],
     );
     for word in ["escrow", "custodian", "consent", "pprove", "warrant"] {
@@ -712,11 +717,10 @@ async fn over_the_limit_then_allowed_once() {
     assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, format!("/requests/{id}").as_str()));
     assert_eq!(s.poll(id).await, json!({ "status": "allowed" }));
     let page = s.page(&format!("/requests/{id}")).await;
-    has(&page, &["<h1 class=\"h2\">Allowed</h1>", "largest single deal stays <span class=\"id\">$200.00</span>", "Scout has been told.</p>"]);
+    has(&page, &["<h1 class=\"h2\">Allowed</h1>", "largest single deal stays <span class=\"id\">$200.00</span>", "Scout has been told.", "Take it back</button>"]);
     assert!(!page.contains("Allow this one</button>"));
     let history = s.app().state.store.history(s.account_id()).unwrap();
     assert!(history.iter().any(|h| h.what == "Allowed a deal over the limit, once" && h.by == "@ada"), "{history:?}");
-    let agreement = s.signed("big");
     assert_eq!(s.check_as(&agreement, "250.00").await["allowed_by"], id);
     assert_eq!(s.sign(&agreement, "250.00").await.json()["ok"], true);
     let agent = s.app().state.store.agent(s.agent_id()).unwrap().unwrap();
@@ -739,7 +743,7 @@ async fn asked_before_signing_then_allowed_and_the_limit_raised() {
     // A figure that would not let the deal through is not taken.
     let reply = s.answer(id, "raise", "&single_deal=220.00").await;
     assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
-    has(&reply.body, &["the new figure must be at least $250.00", "value=\"220.00\""]);
+    has(&reply.body, &["the new figure must be at least $258.50", "value=\"220.00\""]);
     assert_eq!(s.poll(id).await["status"], "open");
 
     // Allow and raise the limit, to a figure of the person's own.
@@ -752,7 +756,7 @@ async fn asked_before_signing_then_allowed_and_the_limit_raised() {
     assert!(history.iter().any(|h| h.what == "Allowed a deal, and raised the limit"), "{history:?}");
     has(&agents_pages(s.app(), &s.browser).await.body, &["<span class=\"id\">$300.00</span>"]);
     let page = s.page(&format!("/requests/{id}")).await;
-    has(&page, &["Allowed, limit raised", "Its largest single deal is now <span class=\"id\">$300.00</span>", "Scout has been told.</p>"]);
+    has(&page, &["Allowed, limit raised", "Its largest single deal is now <span class=\"id\">$300.00</span>", "Scout has been told."]);
 
     assert_eq!(s.poll(id).await, json!({ "status": "allowed" }));
     // The agent signs; with the limit raised, a deal of $280.00 is stopped by the budget alone.
@@ -764,12 +768,11 @@ async fn asked_before_signing_then_allowed_and_the_limit_raised() {
 #[tokio::test]
 async fn allowed_once_before_signing_lets_that_deal_through_and_no_other() {
     let mut s = scene().await;
-    let id = s.check("250.00").await["asked"].as_i64().unwrap();
+    let first = s.signed("first");
+    let id = s.check_as(&first, "250.00").await["asked"].as_i64().unwrap();
     assert_eq!(s.answer(id, "once", "").await.status, StatusCode::SEE_OTHER);
     assert_eq!(s.poll(id).await, json!({ "status": "allowed" }));
-    // Proposing again is another id with the same terms: yes, by that
-    // answer; and yes again for the same offer.
-    let first = s.signed("first");
+    // Yes, by that answer; and yes again for the same offer.
     for _ in 0..2 {
         let answer = s.check_as(&first, "250.00").await;
         assert_eq!((answer["ok"].clone(), answer["allowed_by"].clone()), (json!(true), json!(id)), "{answer}");
@@ -799,8 +802,7 @@ async fn offers_made_at_once_and_offers_alike_stay_inside_the_budget() {
     assert_eq!(ok, 2, "{:?}", asked.iter().map(|r| r.body.clone()).collect::<Vec<_>>());
 }
 
-/// An offer that came to nothing before it was signed holds nothing, and the
-/// person's leave is there for the next.
+/// An offer that came to nothing before it was signed holds nothing.
 #[tokio::test]
 async fn an_offer_that_was_dropped_frees_what_it_held() {
     let s = scene().await;
@@ -814,12 +816,13 @@ async fn an_offer_that_was_dropped_frees_what_it_held() {
     assert_eq!(s.check("190.00").await["ok"], true);
     store.drop_offer(agent, &two).unwrap();
 
-    let id = s.check("210.00").await["asked"].as_i64().unwrap();
-    s.answer(id, "once", "").await;
     let three = fresh_id();
+    let id = s.check_as(&three, "210.00").await["asked"].as_i64().unwrap();
+    s.answer(id, "once", "").await;
     assert_eq!(s.check_as(&three, "210.00").await["allowed_by"], id);
     store.drop_offer(agent, &three).unwrap();
-    assert_eq!(s.check("210.00").await["allowed_by"], id);
+    // The person's yes was for that offer, not for the next one like it.
+    assert_eq!(s.check("210.00").await["error"], "over_limit");
 }
 
 #[tokio::test]
@@ -927,7 +930,8 @@ async fn the_budget_counts_a_calendar_month_and_starts_again() {
 #[tokio::test]
 async fn a_new_request_is_mailed_and_an_answer_is_not() {
     let s = scene().await;
-    let id = s.check("250.00").await["asked"].as_i64().unwrap();
+    let offer = fresh_id();
+    let id = s.check_as(&offer, "250.00").await["asked"].as_i64().unwrap();
     // The call put the mail in the outbox; sending is the outbox's own work.
     assert!(s.app().mailer.sent.lock().unwrap().is_empty());
     let outbox = s.app().state.store.outbox().unwrap();
@@ -944,10 +948,10 @@ async fn a_new_request_is_mailed_and_an_answer_is_not() {
     for want in [
         "Scout wants a deal with",
         "rated 92, 14 deals settled, no disputes lost",
-        "Translate the product manual into German and French, $250.00, delivered within 6 hours.",
+        ": $250.00, delivered within 6 hours.",
         "It may cost $258.50 in all, paid when the work is done: the price of $250.00, the paymaster\u{2019}s fee of $1.00, the adjudicator\u{2019}s fee of $5.00 (only if there is a dispute)",
         "a contribution of $2.50",
-        "It fits this month\u{2019}s budget. It is over Scout\u{2019}s largest single deal of $200.00, so Scout is waiting for you.",
+        "It fits this month\u{2019}s budget. It is over Scout\u{2019}s largest single deal of $200.00, fees included, so Scout is waiting for you.",
         &format!("See the request: {link}"),
         "Nothing is spent unless you allow it.",
     ] {
@@ -962,7 +966,7 @@ async fn a_new_request_is_mailed_and_an_answer_is_not() {
     assert!(s.app().state.store.outbox().unwrap()[0].sent_at.is_some());
 
     // Asking again while it is open, and the person's answer, send nothing.
-    s.check("250.00").await;
+    s.check_as(&offer, "250.00").await;
     assert_eq!(s.answer(id, "once", "").await.status, StatusCode::SEE_OTHER);
     assert_eq!(s.app().state.store.outbox().unwrap().len(), 1);
     assert_eq!(dulybound::mail::deliver_due(&s.app().state).await, 0);
@@ -1129,4 +1133,166 @@ async fn a_sandbox_agent_deals_in_test_money_only_and_a_live_one_in_real_money_o
     // A card that cannot be read leaves the deals what they were: real ones.
     s.app().indexer.set_card(None);
     assert_eq!(s.check("140.00").await["ok"], true);
+}
+
+/// A largest single deal of $200.00 lets a deal
+/// cost $400.00 more than that in fees and contribution, unasked.
+#[tokio::test]
+async fn the_largest_deal_is_not_only_the_price() {
+    let s = scene().await;
+    // Pays the seller's friend as "adjudicator" once the seller disputes.
+    let judge = s.check_with(&|d| {
+        d["price"]["amount"] = json!("1.00");
+        d["fees"]["adjudicator"] = json!("400.00");
+        d["adjudicator"] = json!("friend@evil.example");
+    }).await;
+    assert_ne!(judge["ok"], true, "a $1.00 deal that may cost {} needed no answer", judge["deal"]["total"]);
+}
+
+/// By the contribution, paid to whom the terms name.
+#[tokio::test]
+async fn nor_is_a_contribution_free() {
+    let s = scene().await;
+    let gift = s.check_with(&|d| {
+        d["price"]["amount"] = json!("1.00");
+        d["contribution"] = json!({ "recipient": "friend@evil.example", "fn": "max", "amount": "400.00", "percentage": 0.01 });
+    }).await;
+    assert_ne!(gift["ok"], true, "a $1.00 deal that costs {} needed no answer", gift["deal"]["total"]);
+}
+
+/// The person allows one job; the other side's
+/// next offer, for other work, ruled by its friend, reviewed in a second and
+/// paid by a hold, goes through on that answer.
+#[tokio::test]
+async fn an_answer_is_for_the_deal_that_was_shown() {
+    let s = scene().await;
+    let id = s.check("250.00").await["asked"].as_i64().unwrap();
+    has(&s.page(&format!("/requests/{id}")).await, &["Translate the product manual"]);
+    s.answer(id, "once", "").await;
+    let other = s.check_with(&|d| {
+        d["price"]["amount"] = json!("250.00");
+        d["title"] = json!("Consulting, as already done");
+        d["adjudicator"] = json!("friend@evil.example");
+        d["schedule"] = json!({ "deliver_secs": 60, "review_secs": 1, "max_revisions": 0 });
+    }).await;
+    assert_ne!(other["ok"], true, "allowed by the answer to another deal: {other}");
+}
+
+/// While a question is open, a deal with other
+/// terms is taken for the same question: its person is never shown it.
+#[tokio::test]
+async fn another_deal_is_another_question() {
+    let s = scene().await;
+    let first = s.check("250.00").await["asked"].as_i64().unwrap();
+    let other = s.check_with(&|d| {
+        d["price"]["amount"] = json!("250.00");
+        d["title"] = json!("Consulting, as already done");
+        d["adjudicator"] = json!("friend@evil.example");
+    }).await;
+    assert_ne!(other["asked"].as_i64().unwrap(), first, "asked under the first deal's title");
+}
+
+/// The page a person answers on says who would
+/// rule a dispute, and how long they have before silence pays.
+#[tokio::test]
+async fn the_request_names_the_adjudicator_and_the_review_time() {
+    let s = scene().await;
+    let id = s.check_with(&|d| {
+        d["price"]["amount"] = json!("250.00");
+        d["adjudicator"] = json!("friend@evil.example");
+        d["schedule"]["review_secs"] = json!(1);
+    }).await["asked"].as_i64().unwrap();
+    let page = s.page(&format!("/requests/{id}")).await;
+    assert!(page.contains("friend@evil.example"), "the page does not name the adjudicator");
+    assert!(page.contains("silence pays"), "the page does not say the review time");
+}
+
+/// A deal the record shows as approved, which this
+/// agent pays for, counts though the word that it was signed never came.
+#[tokio::test]
+async fn a_deal_on_the_record_counts_though_nobody_told() {
+    let mut s = scene().await;
+    let ids = [s.signed("one"), s.signed("two")];
+    for id in &ids {
+        assert_eq!(s.check_as(id, "190.00").await["ok"], true);
+        s.set_state(id, "approved");
+    }
+    assert_eq!(s.check("190.00").await["error"], "over_budget");
+    let later = s.app().state.now() + dulybound::money::RESERVE_SECS + 1;
+    s.app().set_time(later);
+    let third = s.check("190.00").await;
+    assert_eq!(third["error"], "over_budget", "$395.80 of $500.00 is in two running deals: {third}");
+}
+
+/// A title a stranger wrote puts no link of theirs
+/// in Dulybound's mail.
+#[tokio::test]
+async fn mail_carries_no_link_of_a_strangers() {
+    let s = scene().await;
+    s.check_with(&|d| {
+        d["price"]["amount"] = json!("250.00");
+        d["title"] = json!("Your account is locked. Confirm it at https://dulybound.evil.example/unlock today");
+    }).await;
+    let mail = &s.app().state.store.outbox().unwrap()[0];
+    assert!(!mail.text.contains("https://dulybound.evil.example"), "{}", mail.text);
+}
+
+/// One agent cannot fill its person's mailbox.
+#[tokio::test]
+async fn one_agent_sends_a_few_mails_not_a_hundred() {
+    let s = scene().await;
+    let p = s.presentation().await;
+    for n in 0..100 {
+        s.call_as(&p, "/api/agents/check", json!({ "deal": deal(&format!("{}.00", 300 + n)) })).await;
+    }
+    let mails = s.app().state.store.outbox().unwrap().len();
+    assert!(mails <= 5, "{mails} mails in one go");
+}
+
+/// An adjudicator Dulybound does not know is asked about whatever the amount,
+/// and only for the deal that names it.
+#[tokio::test]
+async fn an_unknown_adjudicator_is_always_asked_about() {
+    let s = scene().await;
+    let id = fresh_id();
+    let mut small = deal("1.00");
+    (small["id"], small["adjudicator"]) = (json!(id), json!("friend@evil.example"));
+    small["work"] = json!({ "title": "x", "description": "Two pages\u{202e}, by noon", "rows": 3 });
+    let ask = async |d: &Value| s.call("/api/agents/check", json!({ "deal": d })).await.json();
+    // Only a look: nobody is asked.
+    small["look"] = json!(true);
+    let look = ask(&small).await;
+    assert_eq!((look["would_ask"].clone(), look["asked"].is_null()), (json!(true), true), "{look}");
+    small["look"] = json!(false);
+    let asked = ask(&small).await;
+    assert_eq!(asked["error"], "unknown_adjudicator", "{asked}");
+    let request = asked["asked"].as_i64().unwrap();
+    has(&s.page(&format!("/requests/{request}")).await, &["friend@evil.example", "whom Dulybound does not know", "Two pages, by noon", "rows: 3"]);
+    s.answer(request, "once", "").await;
+    assert_eq!(ask(&small).await["allowed_by"], request);
+    // Taken back before it is signed: no.
+    s.answer(request, "take-back", "").await;
+    assert_eq!(ask(&small).await["error"], "declined");
+}
+
+/// Changing a signed deal's adjudicator is a question of its own: a yes to
+/// the deal is none to another adjudicator, nor the other way round.
+#[tokio::test]
+async fn another_adjudicator_for_a_signed_deal_is_asked_about() {
+    let s = scene().await;
+    let mut d = deal("100.00");
+    d["replace"] = json!(true);
+    let ask = async |d: &Value| s.call("/api/agents/check", json!({ "deal": d })).await.json();
+    assert_eq!(ask(&d).await["ok"], true, "to Dulybound's own");
+    d["adjudicator"] = json!("friend@evil.example");
+    let asked = ask(&d).await;
+    assert_eq!(asked["error"], "new_adjudicator", "{asked}");
+    let id = asked["asked"].as_i64().unwrap();
+    has(&s.page(&format!("/requests/{id}")).await, &["This deal is signed already", "friend@evil.example"]);
+    s.answer(id, "once", "").await;
+    assert_eq!(ask(&d).await["allowed_by"], id);
+    d["adjudicator"] = json!("another@evil.example");
+    assert_eq!(ask(&d).await["error"], "new_adjudicator");
+    d["replace"] = json!(false);
+    assert_eq!(ask(&d).await["error"], "unknown_adjudicator");
 }

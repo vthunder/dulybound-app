@@ -36,6 +36,7 @@ pub const PAYMASTER_IDENTITY: &str = "paymaster@pay.test";
 pub const PAYMASTER_PAGES: &str = "https://pay.test";
 /// What the tests' dulybound-mcp presents on the internal call.
 pub const MCP_SECRET: &str = "test-mcp-secret-0123456789abcdef0123";
+pub const MCP_SECRET_OLD: &str = "the-one-before-it-0123456789abcdef";
 pub const TEST_HOOKS_SECRET: &str = "test-hooks-secret-0123456789abcdef0123";
 pub const MCP_ORIGIN: &str = "https://mcp.dulybound.test";
 pub const PAYMASTER_NAME: &str = "Paymaster";
@@ -156,12 +157,14 @@ pub fn config(dev: bool) -> Config {
         record_audience: RECORD_AUDIENCE.into(),
         relay_audience: RELAY_AUDIENCE.into(),
         paymaster: PAYMASTER_IDENTITY.into(),
+        adjudicator: record::JUDGE.into(),
         paymaster_pages: None,
         resend_key: None,
         mail_from: "Dulybound <requests@dulybound.test>".into(),
         dev,
         agent_keys_key: Some([7u8; 32]),
         mcp_secret: Some(MCP_SECRET.into()),
+        mcp_secret_old: Some(MCP_SECRET_OLD.into()),
         mcp_origin: MCP_ORIGIN.into(),
         test_hooks_secret: Some(TEST_HOOKS_SECRET.into()),
     }

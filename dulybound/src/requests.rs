@@ -10,8 +10,9 @@
 //!   * Allow and raise the limit: the same, and the limit it was over is
 //!     raised to a figure the person can edit.
 //!
-//! Allowing one lets the deal through when the agent asks again (within a
-//! day, the same other side, no more money). An agent the MCP server runs is
+//! Allowing one lets that deal through when the agent asks again: the one with
+//! its id on the record, which stands for every one of its terms. Any other
+//! deal is another question. An agent the MCP server runs is
 //! waiting on that question; one with its own key can poll
 //! `POST /api/requests/poll`.
 
@@ -29,7 +30,7 @@ use crate::indexer::Record;
 use crate::limits;
 use crate::mail::{simple_html, Mail};
 use crate::manager;
-use crate::money::{self, OVER_BUDGET, OVER_LIMIT};
+use crate::money::{self, NEW_ADJUDICATOR, OVER_BUDGET, OVER_LIMIT, UNKNOWN_ADJUDICATOR};
 use crate::paymaster::Money;
 use crate::record::{self, Names, Who};
 use crate::routes::{check_csrf, nav_for, person, redirect, AppState, Shared};
@@ -46,22 +47,50 @@ const POLLS_PER_MINUTE: u32 = 120;
 /// What a request is opened about.
 pub struct Asking<'a> {
     pub kind: &'a str,
+    /// The deal's id on the record: what is allowed.
+    pub deal: &'a str,
     /// The job, in the agent's words, when it gave one.
     pub title: &'a str,
+    /// What else the terms say of the job.
+    pub work: &'a str,
     pub adjudicator: &'a str,
+    /// Who gets the contribution, when the deal names somebody.
+    pub contribution_to: &'a str,
+}
+
+/// Text somebody else wrote, as one line that shows as it reads: without
+/// control characters, and without those that hide or turn what is around them.
+pub fn plain(text: &str, most: usize) -> String {
+    let hidden = |c: char| matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}');
+    let shown: String = text.chars().map(|c| if c.is_whitespace() { ' ' } else { c }).filter(|c| !c.is_control() && !hidden(*c)).collect();
+    let shown = shown.trim();
+    match shown.char_indices().nth(most) {
+        Some((end, _)) => format!("{}\u{2026}", &shown[..end]),
+        None => shown.to_string(),
+    }
+}
+
+/// What a deal's terms say of the job besides its title, in words.
+pub fn work_words(work: &Value) -> String {
+    let said = |v: &Value| v.as_str().map_or_else(|| v.to_string(), str::to_string);
+    let all: Vec<String> = work.as_object().into_iter().flatten().filter(|(k, _)| *k != "title").map(|(k, v)| if k == "description" { said(v) } else { format!("{k}: {}", said(v)) }).collect();
+    plain(&all.join(" \u{b7} "), 3000)
 }
 
 /// Open a request and put its mail in the outbox. The mail is sent later by
 /// the outbox's own task, so nothing about sending can fail this call.
 pub async fn open(st: &AppState, account: &Account, agent: &Agent, counterparty: &str, money: &Money, asking: Asking<'_>) -> Result<Request, AppError> {
     let now = st.now();
-    let deal = json!({ "title": asking.title, "adjudicator": asking.adjudicator, "money": money.json() });
+    let deal = json!({
+        "title": asking.title, "work": asking.work, "adjudicator": asking.adjudicator,
+        "contribution_to": plain(asking.contribution_to, 200), "money": money.json(),
+    });
     let id = st.store.create_request(&NewRequest {
         account_id: account.id,
         agent_id: agent.id,
         kind: asking.kind,
         origin: "check",
-        agreement_id: None,
+        agreement_id: Some(asking.deal),
         terms: None,
         deal: &deal,
         counterparty,
@@ -96,6 +125,10 @@ pub struct Seen {
     /// The other side's rating, deals settled and disputes lost, when the
     /// indexer could be read.
     pub card: Option<(i64, i64, i64)>,
+    /// Whether the indexer could be read.
+    pub read: bool,
+    /// Whether Dulybound knows who would rule a dispute.
+    pub judge_known: bool,
     pub money: Money,
     pub single_deal: u64,
     pub budget: u64,
@@ -110,7 +143,9 @@ impl Seen {
     pub async fn of(st: &AppState, request: &Request, agent: &Agent) -> Result<Self, AppError> {
         let money = Money::from_json(&request.deal["money"]).ok_or_else(|| AppError::Internal("a request without its money".into()))?;
         let names = Names { handle_domain: &st.config.handle_domain, store: &st.store };
-        let card = Record(&*st.indexer, request.test).reputation(&request.counterparty).await.ok();
+        let card = Record(&*st.indexer, request.test).reputation(&request.counterparty).await;
+        let read = !matches!(&card, Err(e) if !matches!(e, crate::indexer::IndexError::NotFound));
+        let card = card.ok();
         let other = names.who(&request.counterparty, card.as_ref().and_then(|c| c["grantor"].as_str()));
         let card = card.and_then(|c| {
             Some((c["score"].as_f64()?.round() as i64, c["counts"]["settled_ok"].as_i64().unwrap_or(0), c["counts"]["rulings_against"].as_i64().unwrap_or(0)))
@@ -122,6 +157,8 @@ impl Seen {
             agent: agent.clone(),
             other,
             card,
+            read,
+            judge_known: request.deal["adjudicator"].as_str().is_some_and(|a| a.eq_ignore_ascii_case(&st.config.adjudicator)),
             single_deal: limits::get(&agent.limits, "single_deal"),
             budget: limits::get(&agent.limits, "budget"),
             used,
@@ -136,7 +173,7 @@ impl Seen {
     }
 
     pub fn over_limit(&self) -> bool {
-        self.money.price > self.single_deal
+        self.total() > self.single_deal
     }
 
     pub fn over_budget(&self) -> bool {
@@ -155,6 +192,16 @@ impl Seen {
         Some(format!("rated {rating}, {deals}, {disputes}"))
     }
 
+    /// The other side by name, and whose it is.
+    fn whose(&self) -> String {
+        let by = self.other.owner.as_ref().map(record::Owner::line).unwrap_or_default();
+        match (by.is_empty(), self.other.name == self.other.identity) {
+            (false, _) => format!("{} (run by {by})", self.other.name),
+            (true, false) if !self.other.name.starts_with('@') => format!("{} ({})", self.other.name, self.other.identity),
+            _ => self.other.name.clone(),
+        }
+    }
+
     fn job(&self) -> &str {
         self.request.deal["title"].as_str().unwrap_or_default()
     }
@@ -164,6 +211,8 @@ impl Seen {
         let name = &self.agent.display;
         match self.request.kind.as_str() {
             OVER_BUDGET => format!("{name} wants a deal over its budget"),
+            UNKNOWN_ADJUDICATOR => format!("{name} wants a deal with an adjudicator Dulybound does not know"),
+            NEW_ADJUDICATOR => format!("{name} wants another adjudicator for a deal"),
             _ => format!("{name} wants a deal over its limit"),
         }
     }
@@ -172,8 +221,9 @@ impl Seen {
     fn money_sentence(&self) -> String {
         let m = &self.money;
         format!(
-            "It may cost {} in all, paid when the work is done: the price of {}, the paymaster\u{2019}s fee of {}, the adjudicator\u{2019}s fee of {} (only if there is a dispute) and a contribution of {}.",
+            "It may cost {} in all, {}: the price of {}, the paymaster\u{2019}s fee of {}, the adjudicator\u{2019}s fee of {} (only if there is a dispute) and a contribution of {}.",
             limits::dollars(m.total()),
+            if m.held() { "held on the card when the deal begins" } else { "paid when the work is done" },
             limits::dollars(m.price),
             limits::dollars(m.paymaster_fee),
             limits::dollars(m.adjudicator_fee),
@@ -187,18 +237,20 @@ impl Seen {
         let price = limits::dollars(self.money.price);
         let tail = match self.request.kind.as_str() {
             OVER_BUDGET => "over its budget",
+            UNKNOWN_ADJUDICATOR => "with an adjudicator Dulybound does not know",
+            NEW_ADJUDICATOR => "with another adjudicator",
             _ => "over its limit",
         };
-        let subject = format!("{name} wants to buy from {} for {price}, {tail}", self.other.name);
-        let mut first = format!("{name} wants a deal with {}", self.other.name);
+        // Whose it is: any two people's agents may have one name.
+        let whose = self.whose();
+        let subject = format!("{name} wants to buy from {whose} for {price}, {tail}");
+        // Nothing the other side wrote goes into a mail of Dulybound's: the
+        // job is on the page.
+        let mut first = format!("{name} wants a deal with {whose}");
         if let Some(line) = self.record_line() {
             first.push_str(&format!(" ({line})"));
         }
-        first.push_str(": ");
-        if !self.job().is_empty() {
-            first.push_str(&format!("{}, ", self.job().trim_end_matches('.')));
-        }
-        first.push_str(&price);
+        first.push_str(&format!(": {price}"));
         if let Some(s) = self.money.schedule {
             first.push_str(&format!(", delivered within {}", record::span(s.deliver_secs)));
         }
@@ -210,9 +262,10 @@ impl Seen {
                 limits::dollars(left),
                 limits::dollars(self.budget)
             ),
+            UNKNOWN_ADJUDICATOR | NEW_ADJUDICATOR => format!("A dispute would be ruled by somebody Dulybound does not know, so {name} is waiting for you. The request says who."),
             _ => {
                 let fits = if self.over_budget() { "It is also over this month\u{2019}s budget." } else { "It fits this month\u{2019}s budget." };
-                format!("{fits} It is over {name}\u{2019}s largest single deal of {}, so {name} is waiting for you.", limits::dollars(self.single_deal))
+                format!("{fits} It is over {name}\u{2019}s largest single deal of {}, fees included, so {name} is waiting for you.", limits::dollars(self.single_deal))
             }
         };
         let link = format!("{}/requests/{}", st.config.origin, self.request.id);
@@ -234,7 +287,12 @@ impl Seen {
         let d = limits::dollars;
         let total = self.total();
         let when = |t: i64| record::day_time(Some(t)).to_uppercase();
-        let mode = if self.over_limit() || self.over_budget() { "limit" } else { "fits" };
+        let mode = match r.kind.as_str() {
+            NEW_ADJUDICATOR => "replace",
+            _ if self.over_limit() || self.over_budget() => "limit",
+            _ if !self.judge_known => "judge",
+            _ => "fits",
+        };
         let signed = r.result.as_ref().is_some_and(|x| x["ok"] == true);
         let left = self.budget.saturating_sub(self.used);
         let mut v = json!({
@@ -250,17 +308,26 @@ impl Seen {
             "record_line": self.record_line().unwrap_or_default(),
             "single_deal": d(self.single_deal), "budget": d(self.budget), "used": d(self.used),
             "left": d(left), "left_after": d(left.saturating_sub(total)),
-            "over_limit": self.over_limit(), "over_limit_by": d(m.price.saturating_sub(self.single_deal)),
+            "over_limit": self.over_limit(), "over_limit_by": d(total.saturating_sub(self.single_deal)),
             "over_budget": self.over_budget(), "over_budget_by": d((self.used + total).saturating_sub(self.budget)),
             "used_pct": pct(self.used, self.budget), "deal_pct": pct(total.min(left), self.budget),
             "month_ends": record::day_long(Some(self.month_ends)),
             "paymaster": self.paymaster,
-            "raise_single_deal": d(m.price), "raise_budget": d(self.used + total),
+            "raise_single_deal": d(total), "raise_budget": d(self.used + total),
             "answer": r.answer.clone().unwrap_or_default(),
             "signed": signed,
         });
+        v["whose"] = json!(self.whose());
+        v["read"] = json!(self.read);
+        v["work"] = r.deal["work"].clone();
+        v["adjudicator"] = r.deal["adjudicator"].clone();
+        v["judge_known"] = json!(self.judge_known);
+        v["contribution_to"] = r.deal["contribution_to"].clone();
+        v["rounds"] = json!(m.schedule.map(|s| s.max_revisions));
+        v["held"] = json!(m.held());
         // The approve card of a hosted agent (the first deal is the setup).
-        let monthly = DONT_ASK_MONTHLY.max(self.used + total);
+        // The box starts from the limits as they are, or a first proposal.
+        let monthly = if self.budget == 0 { DONT_ASK_MONTHLY } else { self.budget }.max(self.used + total);
         v["hosted"] = json!(self.agent.hosted());
         v["review"] = json!(m.schedule.map(|s| record::span(s.review_secs)).unwrap_or_default());
         // What is paid when the work is done: the adjudicator's fee only if a
@@ -269,8 +336,7 @@ impl Seen {
         v["paid"] = json!(d(total.saturating_sub(m.adjudicator_fee)));
         v["dispute_fee"] = json!(if m.adjudicator_fee > 0 { d(m.adjudicator_fee) } else { String::new() });
         v["has_contribution"] = json!(m.contribution > 0);
-        // The largest single deal is a price: "deals under $5" is one.
-        v["under_plain"] = json!(limits::decimal(round_up_5(m.price)));
+        v["under_plain"] = json!(limits::decimal(round_up_5(total).max(self.single_deal)));
         v["monthly_plain"] = json!(limits::decimal(monthly));
         v
     }
@@ -280,7 +346,7 @@ impl Seen {
 /// the checkbox starts at.
 pub const DONT_ASK_MONTHLY: u64 = 20_00;
 
-/// Up to the next whole $5 (a price of $3.50 → $5.00; $5.00 → $10.00, so
+/// Up to the next whole $5 (a deal of $3.50 → $5.00; $5.00 → $10.00, so
 /// the deal itself fits under it).
 pub fn round_up_5(cents: u64) -> u64 {
     (cents / 500 + 1) * 500
@@ -321,18 +387,20 @@ fn load(st: &AppState, request: &Request) -> Result<(Agent, Account), AppError> 
 }
 
 /// The person allowed an open request (`answer`: `once` or `raise`).
-fn go_ahead(st: &AppState, request: &Request, answer: &str, by: &str) -> Result<(), AppError> {
+fn go_ahead(st: &AppState, request: &Request, answer: &str, by: &str) -> Result<bool, AppError> {
     let (agent, account) = load(st, request)?;
     let now = st.now();
-    if st.store.answer_request(request.id, REQUEST_ALLOWED, answer, None, now)? {
+    let taken = st.store.answer_request(request.id, REQUEST_ALLOWED, answer, None, now)?;
+    if taken {
         let what = match answer {
             "raise" => "Allowed a deal, and raised the limit",
+            _ if matches!(request.kind.as_str(), UNKNOWN_ADJUDICATOR | NEW_ADJUDICATOR) => "Allowed a deal's adjudicator, once",
             _ => "Allowed a deal over the limit, once",
         };
         let detail = format!("With {}, {} in all. Request {}.", request.counterparty, limits::dollars(request.total), request.id);
         st.store.add_history_at(account.id, Some(agent.id), what, &detail, by, now)?;
     }
-    Ok(())
+    Ok(taken)
 }
 
 // --------------------------------------------------------------------------
@@ -406,6 +474,17 @@ pub async fn answer(
         return e.into_response();
     }
     let here = format!("/requests/{id}");
+    if answer == "take-back" {
+        let by = format!("@{}", session.account.handle.as_deref().unwrap_or_default());
+        let done = (|| -> Result<(), AppError> {
+            if st.store.take_back(id, st.now())? {
+                let detail = format!("With {}, {} in all. Request {id}.", request.counterparty, limits::dollars(request.total));
+                st.store.add_history_at(session.account.id, Some(request.agent_id), "Took back a deal that was allowed", &detail, &by, st.now())?;
+            }
+            Ok(())
+        })();
+        return done.map_or_else(|e| e.into_response(), |()| redirect(&here));
+    }
     // Answered or closed since the page was drawn: the page says which.
     if request.state != REQUEST_OPEN {
         return redirect(&here);
@@ -414,8 +493,9 @@ pub async fn answer(
     // The approve card: Approve, and with the box ticked, "don't ask me for
     // deals under $N, max $M per month" (the largest single deal and the
     // monthly budget).
+    let ticked = answer == "approve" && form.get("dont_ask").map(String::as_str) == Some("1");
     let (answer, form) = match answer.as_str() {
-        "approve" if form.get("dont_ask").map(String::as_str) == Some("1") => {
+        "approve" if ticked => {
             let mut raised = form.clone();
             raised.insert("single_deal".into(), form.get("under").cloned().unwrap_or_default());
             raised.insert("budget".into(), form.get("monthly").cloned().unwrap_or_default());
@@ -440,10 +520,11 @@ pub async fn answer(
                 let mut sentence = format!("Allow {}\u{2019}s deal with {} for {}", agent.display, request.counterparty, limits::dollars(request.total));
                 let mut raised = None;
                 if answer == "raise" {
-                    // Each limit the deal is over, to a figure that lets it through.
+                    // Each limit the deal is over, to a figure that lets it
+                    // through; with the box ticked, both as they are typed.
                     let mut new = agent.limits.clone();
-                    for (key, over, needs) in [("single_deal", seen.over_limit(), seen.money.price), ("budget", seen.over_budget(), seen.used + seen.money.total())] {
-                        if !over {
+                    for (key, over, needs) in [("single_deal", seen.over_limit(), seen.money.total()), ("budget", seen.over_budget(), seen.used + seen.money.total())] {
+                        if !over && !ticked {
                             continue;
                         }
                         let typed = form.get(key).map(String::as_str).unwrap_or_default();
@@ -462,13 +543,16 @@ pub async fn answer(
                     }
                 }
                 manager::device_confirmation(session.account.id, &sentence)?;
+                // Answered elsewhere a moment ago: then no limit moves either.
+                if !go_ahead(&st, &request, &answer, &by)? {
+                    return Ok(redirect(&here));
+                }
                 if let Some((new, changes)) = raised {
                     st.store.set_agent_limits(agent.id, &new)?;
                     for change in &changes {
                         st.store.add_history_at(session.account.id, Some(agent.id), &change.line, &format!("For request {id}."), &by, now)?;
                     }
                 }
-                go_ahead(&st, &request, &answer, &by)?;
                 Ok(redirect(&here))
             }
             _ => Err(AppError::NotFound),
@@ -535,6 +619,8 @@ pub fn open_cards(st: &AppState, account_id: i64, test: bool) -> Result<Vec<Valu
         let what = match request.kind.as_str() {
             OVER_BUDGET => "over its budget",
             OVER_LIMIT => "over its limit",
+            UNKNOWN_ADJUDICATOR => "with an adjudicator Dulybound does not know",
+            NEW_ADJUDICATOR => "with another adjudicator",
             _ => "that needs you",
         };
         cards.push(json!({

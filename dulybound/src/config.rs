@@ -58,6 +58,10 @@ pub struct Config {
     pub paymaster: String,
     /// Where people see their account at it, while its card does not say.
     pub paymaster_pages: Option<String>,
+    /// The adjudicator Dulybound runs (`DULYBOUND_ADJUDICATOR`; by default
+    /// `adjudicator@` the paymaster's domain). A deal that names another is
+    /// always put to the person.
+    pub adjudicator: String,
     /// Resend API key for outgoing mail. Without one, mail is written to the
     /// log and not sent.
     pub resend_key: Option<String>,
@@ -73,6 +77,9 @@ pub struct Config {
     /// What dulybound-mcp presents to turn a token into its agent
     /// (`DULYBOUND_MCP_SECRET`). Without it the internal call is refused.
     pub mcp_secret: Option<String>,
+    /// The secret before this one (`DULYBOUND_MCP_SECRET_OLD`), good beside it
+    /// while the two apps are changed over.
+    pub mcp_secret_old: Option<String>,
     /// Where dulybound-mcp serves the hosted agents' tools, no trailing slash.
     pub mcp_origin: String,
     /// What the e2e harness presents to the test hooks (`test_hooks.rs`,
@@ -90,6 +97,11 @@ pub fn test_hooks_allowed(origin: &str) -> bool {
     let host = host_of_origin(origin);
     let host = host.split(':').next().unwrap_or_default();
     STAGING_HOSTS.contains(&host) || host.ends_with(".test") || matches!(host, "localhost" | "127.0.0.1")
+}
+
+/// `adjudicator@` the domain of the paymaster.
+fn adjudicator_beside(paymaster: &str) -> String {
+    format!("adjudicator@{}", paymaster.trim().rsplit('@').next().unwrap_or_default())
 }
 
 /// 64 hex characters as 32 bytes.
@@ -125,6 +137,7 @@ impl Config {
             record_audience: env_or("DULYBOUND_RECORD_AUDIENCE", "https://record.dulybound.org").trim_end_matches('/').to_string(),
             relay_audience: env_or("DULYBOUND_RELAY_AUDIENCE", "https://relay.dulybound.org").trim_end_matches('/').to_string(),
             paymaster: env_or("DULYBOUND_PAYMASTER", "paymaster@dulybound.org").trim().to_lowercase(),
+            adjudicator: env_or("DULYBOUND_ADJUDICATOR", adjudicator_beside(&env_or("DULYBOUND_PAYMASTER", "paymaster@dulybound.org"))).trim().to_lowercase(),
             paymaster_pages: std::env::var("DULYBOUND_PAYMASTER_PAGES").ok().map(|p| p.trim().trim_end_matches('/').to_string()).filter(|p| !p.is_empty()),
             resend_key: std::env::var("DULYBOUND_RESEND_KEY").ok().filter(|k| !k.trim().is_empty()),
             mail_from: env_or("DULYBOUND_MAIL_FROM", format!("Dulybound <requests@{}>", host_of_origin(&origin))),
@@ -153,6 +166,7 @@ impl Config {
                 key
             }),
             mcp_secret: std::env::var("DULYBOUND_MCP_SECRET").ok().filter(|s| s.trim().len() >= 32),
+            mcp_secret_old: std::env::var("DULYBOUND_MCP_SECRET_OLD").ok().filter(|s| s.trim().len() >= 32),
             mcp_origin: env_or("DULYBOUND_MCP_ORIGIN", "https://mcp.dulybound.org").trim_end_matches('/').to_string(),
             test_hooks_secret: std::env::var("DULYBOUND_TEST_HOOKS_SECRET").ok().filter(|s| s.trim().len() >= 32).filter(|_| {
                 let ok = test_hooks_allowed(&origin_for_hooks);
@@ -375,12 +389,14 @@ mod tests {
             record_audience: "https://record.test".into(),
             relay_audience: "https://relay.test".into(),
             paymaster: "paymaster@pay.test".into(),
+            adjudicator: "adjudicator@dulybound.org".into(),
             paymaster_pages: None,
             resend_key: None,
             mail_from: "Dulybound <requests@dulybound.test>".into(),
             dev: false,
             agent_keys_key: None,
             mcp_secret: None,
+            mcp_secret_old: None,
             mcp_origin: "https://mcp.dulybound.org".into(),
             test_hooks_secret: None,
         }

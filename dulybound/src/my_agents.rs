@@ -49,6 +49,8 @@ pub(crate) struct Open<'a> {
     /// were already applied on the way here.
     sentence: String,
     lowered: bool,
+    /// The limits the confirming question names.
+    was: Vec<&'static str>,
 }
 
 fn agent_card(st: &AppState, session: &Session, agent: &Agent, history: &[HistoryRow], open: &Open<'_>) -> Result<Value, AppError> {
@@ -83,6 +85,7 @@ fn agent_card(st: &AppState, session: &Session, agent: &Agent, history: &[Histor
         "values": values,
         "open": opened,
         "error": if opened.is_empty() { "" } else { open.error },
+        "was": open.was.iter().map(|k| json!({ "key": k, "value": agent.limits[*k].to_string() })).collect::<Vec<_>>(),
         "sentence": if opened == "confirm" { open.sentence.as_str() } else { "" },
         "lowered": opened == "confirm" && open.lowered,
         "history": mine.iter().map(|h| json!({
@@ -329,8 +332,11 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
         }
     };
     let changes = limits::changes(limits::AGENT, &agent.limits, &new);
-    let confirmed = form.get("confirmed").map(String::as_str) == Some("1");
     let (raises, lowers): (Vec<&limits::Change>, Vec<&limits::Change>) = changes.iter().partition(|c| c.raises);
+    // What is confirmed is each raise the question named, from the figure it
+    // named. If a limit moved since, the question is put again.
+    let named = |c: &limits::Change| form.get(&format!("was_{}", c.key)).is_some_and(|was| agent.limits[c.key] == serde_json::from_str::<Value>(was).unwrap_or_default());
+    let confirmed = form.get("confirmed").map(String::as_str) == Some("1") && raises.iter().all(|c| named(c));
     if confirmed && !raises.is_empty() {
         let sentence = limits::sentence(&agent.display, &raises);
         if let Err(e) = manager::device_confirmation(session.account.id, &sentence) {
@@ -364,6 +370,7 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
         typed: Some(form),
         sentence: limits::sentence(&agent.display, &raises),
         lowered: !lowers.is_empty(),
+        was: raises.iter().map(|c| c.key).collect(),
         ..Open::default()
     };
     // Drawn from the store again, so the lowered limits show as applied.

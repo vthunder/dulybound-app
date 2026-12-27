@@ -65,7 +65,7 @@
 <div class="line"><label class="lbl" for="min_rating">From buyers rated</label><div class="row grow"><input class="in" id="min_rating" name="min_rating" type="text" value="{{ values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for {{ asked.min_rating }}</span></div>
 {% else %}
 <div class="line"><label class="lbl" for="budget">Budget</label><div class="row grow"><input class="in in-s" id="budget" name="budget" type="text" value="{{ values.budget }}"><span>per month</span></div><span class="sm mut">Asked for {{ asked.budget }}</span></div>
-<div class="line"><label class="lbl" for="single_deal">Largest single deal</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ values.single_deal }}"></div><span class="sm mut">Asked for {{ asked.single_deal }}</span></div>
+<div class="line"><label class="lbl" for="single_deal">Largest single deal, including fees</label><div class="row grow"><input class="in in-s" id="single_deal" name="single_deal" type="text" value="{{ values.single_deal }}"></div><span class="sm mut">Asked for {{ asked.single_deal }}</span></div>
 <div class="line"><label class="lbl" for="min_rating">May deal with</label><div class="row grow"><span>agents rated</span><input class="in" id="min_rating" name="min_rating" type="text" value="{{ values.min_rating }}" style="max-width: 72px"><span>or higher</span></div><span class="sm mut">Asked for {{ asked.min_rating }}</span></div>
 {% endif %}
 <div class="line"><span class="lbl">{% if selling %}Accepts{% else %}Pays with{% endif %}</span><div class="grow"><span class="b">{{ pay.method }}</span></div></div>
@@ -88,7 +88,7 @@
 <div class="li row between" style="padding-bottom: 0"><span class="sm">From buyers rated</span><span class="sm">{{ values.min_rating }} or higher</span></div>
 {% else %}
 <div class="li row between"><span class="sm">Budget</span><span class="id">{{ values.budget }} PER MONTH</span></div>
-<div class="li row between"><span class="sm">Largest single deal</span><span class="id">{{ values.single_deal }}</span></div>
+<div class="li row between"><span class="sm">Largest single deal, including fees</span><span class="id">{{ values.single_deal }}</span></div>
 <div class="li row between" style="padding-bottom: 0"><span class="sm">May deal with</span><span class="sm">Agents rated {{ values.min_rating }} or higher</span></div>
 {% endif %}
 </div>
