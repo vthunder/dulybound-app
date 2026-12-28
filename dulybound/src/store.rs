@@ -772,6 +772,16 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE reservations ADD COLUMN agreement_id TEXT NOT NULL DEFAULT ''",
     "CREATE UNIQUE INDEX IF NOT EXISTS idx_reservations_deal ON reservations(agent_id, agreement_id) WHERE agreement_id != ''",
     "ALTER TABLE requests ADD COLUMN held_for TEXT",
+    // The session cookie became this host's alone. Sessions from before went
+    // to every host under dulybound.org: they end, and people sign in again.
+    "ALTER TABLE sessions ADD COLUMN host_only INTEGER NOT NULL DEFAULT 0",
+    "DELETE FROM sessions WHERE host_only = 0",
+    // A code used twice ends the connection it made; a connection has a last
+    // day, counted from its Allow (0: from before this, so from its token).
+    "ALTER TABLE mcp_codes ADD COLUMN grant_id TEXT NOT NULL DEFAULT ''",
+    "ALTER TABLE mcp_tokens ADD COLUMN allowed_at INTEGER NOT NULL DEFAULT 0",
+    "UPDATE mcp_tokens SET allowed_at = created_at WHERE allowed_at = 0",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_tokens_grant ON mcp_tokens(grant_id)",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -2041,7 +2051,7 @@ impl Store {
         let csrf = uuid::Uuid::new_v4().to_string();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO sessions (id, account_id, csrf, issuer, created_at) VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT INTO sessions (id, account_id, csrf, issuer, created_at, host_only) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
             params![id, account_id, csrf, issuer, Self::now()],
         )?;
         Ok((id, csrf))
@@ -2135,6 +2145,23 @@ pub struct OAuthToken {
     pub expires_at: i64,
     /// The connection the token belongs to; empty for an older token.
     pub grant_id: String,
+    /// When the person allowed the connection.
+    pub allowed_at: i64,
+    pub revoked_at: Option<i64>,
+}
+
+/// The pair of tokens a code or a refresh token is traded for.
+#[derive(Debug, Clone)]
+pub struct NewTokens<'a> {
+    pub access: &'a str,
+    pub refresh: &'a str,
+    pub client_id: &'a str,
+    pub account_id: i64,
+    pub grant_id: &'a str,
+    pub now: i64,
+    pub access_until: i64,
+    pub refresh_until: i64,
+    pub allowed_at: i64,
 }
 
 impl Store {
@@ -2197,11 +2224,18 @@ impl Store {
         Ok(())
     }
 
-    /// Use a code: the code, once, if it has not run out at `now`.
-    pub fn use_oauth_code(&self, hash: &str, now: i64) -> rusqlite::Result<Option<OAuthCode>> {
+    /// Use a code for the connection `grant_id`: the code, once, if it has not
+    /// run out at `now`. Used again, somebody else has it too: the connection
+    /// it made ends.
+    pub fn use_oauth_code(&self, hash: &str, now: i64, grant_id: &str) -> rusqlite::Result<Option<OAuthCode>> {
         let conn = self.conn.lock().unwrap();
-        let used = conn.execute("UPDATE mcp_codes SET used = 1 WHERE hash = ?1 AND used = 0 AND expires_at > ?2", params![hash, now])?;
+        let used = conn.execute("UPDATE mcp_codes SET used = 1, grant_id = ?3 WHERE hash = ?1 AND used = 0 AND expires_at > ?2", params![hash, now, grant_id])?;
         if used == 0 {
+            conn.execute(
+                "UPDATE mcp_tokens SET revoked_at = ?2 WHERE revoked_at IS NULL AND grant_id != ''
+                 AND grant_id = (SELECT grant_id FROM mcp_codes WHERE hash = ?1)",
+                params![hash, now],
+            )?;
             return Ok(None);
         }
         conn.query_row(
@@ -2220,41 +2254,70 @@ impl Store {
         .optional()
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_oauth_token(&self, hash: &str, kind: &str, client_id: &str, account_id: i64, now: i64, expires_at: i64, grant_id: &str) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO mcp_tokens (hash, kind, client_id, account_id, created_at, expires_at, grant_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![hash, kind, client_id, account_id, now, expires_at, grant_id],
-        )?;
-        Ok(())
+    /// Keep a new pair of tokens; `renews` is the refresh token it replaces,
+    /// which ends with it. False, and nothing kept, if that one had ended.
+    pub fn add_oauth_tokens(&self, t: &NewTokens<'_>, renews: Option<&str>) -> rusqlite::Result<bool> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        if let Some(old) = renews {
+            if tx.execute("UPDATE mcp_tokens SET revoked_at = ?2 WHERE hash = ?1 AND revoked_at IS NULL", params![old, t.now])? == 0 {
+                return Ok(false);
+            }
+        }
+        for (hash, kind, until) in [(t.access, "access", t.access_until), (t.refresh, "refresh", t.refresh_until)] {
+            tx.execute(
+                "INSERT INTO mcp_tokens (hash, kind, client_id, account_id, created_at, expires_at, grant_id, allowed_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![hash, kind, t.client_id, t.account_id, t.now, until, t.grant_id, t.allowed_at],
+            )?;
+        }
+        tx.commit()?;
+        Ok(true)
     }
 
     /// A token of `kind` that is live at `now`.
     pub fn oauth_token(&self, hash: &str, kind: &str, now: i64) -> rusqlite::Result<Option<OAuthToken>> {
+        Ok(self.any_oauth_token(hash, kind)?.filter(|t| t.revoked_at.is_none() && t.expires_at > now))
+    }
+
+    /// A token of `kind`, live or not.
+    pub fn any_oauth_token(&self, hash: &str, kind: &str) -> rusqlite::Result<Option<OAuthToken>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
-            "SELECT kind, client_id, account_id, expires_at, grant_id FROM mcp_tokens
-             WHERE hash = ?1 AND kind = ?2 AND revoked_at IS NULL AND expires_at > ?3",
-            params![hash, kind, now],
-            |r| Ok(OAuthToken { kind: r.get(0)?, client_id: r.get(1)?, account_id: r.get(2)?, expires_at: r.get(3)?, grant_id: r.get(4)? }),
+            "SELECT kind, client_id, account_id, expires_at, grant_id, allowed_at, revoked_at FROM mcp_tokens WHERE hash = ?1 AND kind = ?2",
+            params![hash, kind],
+            |r| {
+                Ok(OAuthToken {
+                    kind: r.get(0)?,
+                    client_id: r.get(1)?,
+                    account_id: r.get(2)?,
+                    expires_at: r.get(3)?,
+                    grant_id: r.get(4)?,
+                    allowed_at: r.get(5)?,
+                    revoked_at: r.get(6)?,
+                })
+            },
         )
         .optional()
     }
 
-    /// Revoke one token; false when it was not live.
-    pub fn revoke_oauth_token(&self, hash: &str, now: i64) -> rusqlite::Result<bool> {
+    /// End a connection: every token of it.
+    pub fn revoke_connection(&self, grant_id: &str, now: i64) -> rusqlite::Result<usize> {
         let conn = self.conn.lock().unwrap();
-        Ok(conn.execute("UPDATE mcp_tokens SET revoked_at = ?2 WHERE hash = ?1 AND revoked_at IS NULL", params![hash, now])? > 0)
+        conn.execute("UPDATE mcp_tokens SET revoked_at = ?2 WHERE grant_id = ?1 AND grant_id != '' AND revoked_at IS NULL", params![grant_id, now])
     }
 
-    /// Revoke every token of an account; how many were live.
+    /// End every connection of an account, also one whose code was not traded
+    /// yet; how many tokens and codes were live.
     pub fn revoke_account_tokens(&self, account_id: i64, now: i64) -> rusqlite::Result<usize> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        let codes = tx.execute("UPDATE mcp_codes SET used = 1 WHERE account_id = ?1 AND used = 0 AND expires_at > ?2", params![account_id, now])?;
+        let tokens = tx.execute(
             "UPDATE mcp_tokens SET revoked_at = ?2 WHERE account_id = ?1 AND revoked_at IS NULL AND expires_at > ?2",
             params![account_id, now],
-        )
+        )?;
+        tx.commit()?;
+        Ok(codes + tokens)
     }
 
     /// The apps that hold a live token for the account, by the name each gave.
@@ -2414,5 +2477,35 @@ mod tests {
         let (sid, _) = s.create_session(ada.id, "example.com").unwrap();
         s.delete_session(&sid).unwrap();
         assert!(s.session(&sid).unwrap().is_none());
+    }
+
+    /// A database from before the session cookie was the site's alone, and
+    /// before connections had a last day.
+    #[test]
+    fn older_sessions_end_and_older_connections_go_on() {
+        let path = std::env::temp_dir().join(format!("dulybound-{}.sqlite", uuid::Uuid::new_v4()));
+        let account = Store::open(&path).unwrap().find_or_create_account("ada@example.com").unwrap().id;
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(&format!(
+            "DROP INDEX idx_mcp_tokens_grant;
+             ALTER TABLE sessions DROP COLUMN host_only;
+             ALTER TABLE mcp_codes DROP COLUMN grant_id;
+             ALTER TABLE mcp_tokens DROP COLUMN allowed_at;
+             INSERT INTO sessions (id, account_id, csrf, issuer, created_at) VALUES ('old', {account}, 'c', 'i', {now});
+             INSERT INTO mcp_tokens (hash, kind, client_id, account_id, created_at, expires_at, grant_id) VALUES ('h', 'refresh', 'c', {account}, 1000, 9000, 'g');",
+            now = Store::now()
+        ))
+        .unwrap();
+        drop(conn);
+        let store = Store::open(&path).unwrap();
+        let sessions = || store.conn.lock().unwrap().query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(sessions(), 0);
+        assert_eq!(store.oauth_token("h", "refresh", 2000).unwrap().unwrap().allowed_at, 1000);
+        // A session from now is there after the next start.
+        store.create_session(account, "i").unwrap();
+        drop(store);
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.conn.lock().unwrap().query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        std::fs::remove_file(&path).unwrap();
     }
 }

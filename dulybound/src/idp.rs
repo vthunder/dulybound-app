@@ -6,8 +6,8 @@
 //!   * `GET /.well-known/browserid`: the support document. It carries the
 //!     issuer key; the handle domain's `_browserid` DNS record holds only
 //!     that key's hash, and is the root of trust.
-//!   * `POST /device_cert`: session-gated. Issues the two device certs for
-//!     the session's handle identity: the authentication device cert (mints
+//!   * `POST /device_cert`: for a ticket (`tickets.rs`). Issues the two device certs for
+//!     the person's handle identity: the authentication device cert (mints
 //!     access certs) and the authorization config cert (signs what the
 //!     person allows).
 //!   * `POST /access/mint`: headless, no session; the device cert is the
@@ -36,10 +36,9 @@ use browserid_core::discovery::SupportDocument;
 use browserid_core::PublicKey;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tower_cookies::Cookies;
 
 use crate::error::{ApiError, AppError};
-use crate::routes::{check_csrf, csrf_header, current_session, AppState, Shared};
+use crate::routes::{AppState, Shared};
 use crate::store::AGENT_CONNECTED;
 
 /// The value the handle domain's `_browserid` TXT record must hold for this key.
@@ -67,17 +66,20 @@ pub async fn well_known(State(st): State<Shared>) -> Json<Value> {
 // GET /device-authorize
 // --------------------------------------------------------------------------
 pub async fn device_authorize(State(st): State<Shared>) -> Result<Html<String>, AppError> {
+    let mut vars = Map::new();
+    // The only windows the page answers.
+    vars.insert("brokers".into(), serde_json::json!(st.config.wallet_origins().join(" ")));
     Ok(Html(st.views.page(
         "pages/device-authorize.html",
         "Your handle on this browser",
         Value::Null,
         &st.config.origin,
-        Map::new(),
+        vars,
     )?))
 }
 
 // --------------------------------------------------------------------------
-// POST /device_cert  (session, CSRF header)
+// POST /device_cert  (the ticket, in its header)
 //   { device_pubkey, config_pubkey, return_origin, holder?, identity? }
 //   -> { success, device_cert, config_cert, identity }
 // --------------------------------------------------------------------------
@@ -149,14 +151,11 @@ fn parse_pubkey(p: &str) -> Result<PublicKey, AppError> {
 
 pub async fn device_cert(
     State(st): State<Shared>,
-    cookies: Cookies,
     headers: HeaderMap,
     Json(req): Json<DeviceCertReq>,
 ) -> Result<Json<DeviceCertResp>, ApiError> {
-    let session = current_session(&st, &cookies)?.ok_or(AppError::NotAuthenticated)?;
-    check_csrf(&session, csrf_header(&headers))?;
-    let handle = session
-        .account
+    let account = crate::tickets::ticket_account(&st, &headers)?;
+    let handle = account
         .handle
         .ok_or_else(|| AppError::BadRequest("Choose a handle first.".into()))?;
     let domain = &st.config.handle_domain;
@@ -190,7 +189,7 @@ pub async fn device_cert(
     let holder = Holder::new(holder).map_err(|e| AppError::BadRequest(format!("holder: {e}")))?;
 
     if let Some(service) = &asked {
-        if !st.store.set_service_address(service, session.account.id, &device_pub.to_typed())? {
+        if !st.store.set_service_address(service, account.id, &device_pub.to_typed())? {
             return Err(AppError::BadRequest(format!("{service} is an agent's address. A name is not used twice.")).into());
         }
     }

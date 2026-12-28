@@ -29,6 +29,7 @@ browserid-agent = { git = "https://github.com/vthunder/browserid-ng", rev = "ca1
 tokio = { version = "1", features = ["full"] }
 axum = "0.7"
 tower-cookies = "0.10"
+url = "2"
 tower-http = { version = "0.6", features = ["cors", "set-header"] }
 base64 = "0.22"
 chrono = "0.4"

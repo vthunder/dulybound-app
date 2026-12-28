@@ -63,6 +63,8 @@ pub struct AppState {
     handle_checks: Mutex<HashMap<String, (Instant, u32)>>,
     /// The agent-facing API, by caller and call: (start of the minute, calls in it).
     api_calls: Mutex<HashMap<String, (Instant, u32)>>,
+    /// What lets the identity provider's page act for a person (`tickets.rs`).
+    pub tickets: crate::tickets::Tickets,
     /// Which agents are there, as the MCP server tells it.
     pub presence: crate::presence::Presence,
 }
@@ -116,6 +118,7 @@ impl AppState {
             http: http_client()?,
             handle_checks: Mutex::new(HashMap::new()),
             api_calls: Mutex::new(HashMap::new()),
+            tickets: Default::default(),
             presence: Default::default(),
         })
     }
@@ -177,28 +180,26 @@ impl AppState {
 
 /// The request's session, if its cookie names a live one.
 pub(crate) fn current_session(st: &AppState, cookies: &Cookies) -> Result<Option<Session>, AppError> {
-    match cookies.get(&st.config.cookie_name) {
+    match cookies.get(st.config.cookie_name()) {
         Some(c) => Ok(st.store.session(c.value())?),
         None => Ok(None),
     }
 }
 
-/// HttpOnly, 30 days, Secure outside dev. SameSite=Lax: every page that uses
+/// For this host alone (no `Domain`), HttpOnly, 30 days, Secure outside dev. The
+/// identity provider's page on the handle domain has no session: `tickets.rs`. SameSite=Lax: every page that uses
 /// the session is on this site, and Lax keeps the cookie off cross-site POSTs.
 pub(crate) fn session_cookie(config: &Config, value: String, max_age: CookieDuration) -> Cookie<'static> {
-    let mut b = Cookie::build((config.cookie_name.clone(), value))
+    Cookie::build((config.cookie_name(), value))
         .path("/")
         .http_only(true)
         .same_site(SameSite::Lax)
         .secure(!config.dev)
-        .max_age(max_age);
-    if let Some(domain) = config.cookie_domain() {
-        b = b.domain(domain);
-    }
-    b.build()
+        .max_age(max_age)
+        .build()
 }
 
-fn constant_time_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_eq(a: &str, b: &str) -> bool {
     a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }
 
@@ -398,14 +399,11 @@ pub struct SessionReq {
 pub async fn session_from_presentation(
     State(st): State<Shared>,
     cookies: Cookies,
-    headers: HeaderMap,
     Json(req): Json<SessionReq>,
 ) -> Result<Json<Value>, ApiError> {
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-    let audience = st.config.audience_for_host(host);
     let verified = st
         .verifier
-        .verify(&req.presentation, &audience)
+        .verify(&req.presentation, &st.config.origin)
         .await
         .and_then(crate::verify::Verified::sign_in)
         .map_err(AppError::InvalidPresentation)?;
@@ -414,7 +412,7 @@ pub async fn session_from_presentation(
 
     let account = st.store.find_or_create_account(&verified.address)?;
     // A sign-in replaces whatever session this browser had.
-    if let Some(old) = cookies.get(&st.config.cookie_name) {
+    if let Some(old) = cookies.get(st.config.cookie_name()) {
         st.store.delete_session(old.value())?;
     }
     let (sid, csrf) = st.store.create_session(account.id, &verified.issuer)?;
@@ -426,7 +424,7 @@ pub async fn session_from_presentation(
 /// An address at the handle domain is an identity this server *issues*, on
 /// the strength of a sign-in with the person's own address. Accepting it as
 /// that sign-in would let a handle vouch for itself.
-fn reject_handle_domain(address: &str, handle_domain: &str) -> Result<(), AppError> {
+pub(crate) fn reject_handle_domain(address: &str, handle_domain: &str) -> Result<(), AppError> {
     let domain = address.rsplit('@').next().unwrap_or("");
     if domain.eq_ignore_ascii_case(handle_domain) {
         return Err(AppError::BadRequest(format!(
@@ -507,7 +505,7 @@ pub async fn logout(State(st): State<Shared>, cookies: Cookies, headers: HeaderM
 
 // --------------------------------------------------------------------------
 // GET /whoami  ->  { authenticated, handle, identity, csrf }
-// The session probe the identity provider's page uses.
+// Who this browser is signed in as.
 // --------------------------------------------------------------------------
 pub async fn whoami(State(st): State<Shared>, cookies: Cookies) -> Result<Json<Value>, ApiError> {
     Ok(Json(match current_session(&st, &cookies)? {

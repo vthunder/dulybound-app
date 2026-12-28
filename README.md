@@ -34,8 +34,6 @@ Configuration is by environment only:
 | `DULYBOUND_IDP_KEY_FILE` | `~/.dulybound/idp-key.json` | the identity provider's signing key, generated on first start (the image sets `/data/idp-key.json`) |
 | `DULYBOUND_IDP_SECRET` | unset | the same key as a bare base64url seed; wins over the file |
 | `DULYBOUND_IDP_CONTACT` | unset | `contact` in the support document: where notices about the `_browserid` record go |
-| `DULYBOUND_COOKIE_DOMAIN` | unset | a parent of both the site and the handle domain to set the session cookie for, when neither is under the other (`dulybound.org` for `app.dulybound.org` + `users.dulybound.org`) |
-| `DULYBOUND_COOKIE_NAME` | `dulybound_session` | the session cookie's name (staging sets its own: production's cookie, set for `dulybound.org`, reaches it) |
 | `DULYBOUND_DB` | `~/.dulybound/dulybound.sqlite` | the SQLite file (the image sets `/data/dulybound.sqlite`) |
 | `DULYBOUND_INDEXER` | `https://index.dulybound.org` | the index the pages read the record through (`dulybound-index`) |
 | `DULYBOUND_MANAGER` | `manager@<host of DULYBOUND_ORIGIN>` | the manager's identity. Its domain must publish the same `_browserid` record as the handle domain, unless `DULYBOUND_PROVIDER` is set |
@@ -76,9 +74,9 @@ storage mount.
 A person signs in on the site with their own address; the broker's sign-in
 window produces a presentation, and the server verifies it
 (`browserid_rp::Verifier`, DNSSEC-rooted) and opens a session. The session
-cookie (`dulybound_session`: HttpOnly, 30 days, SameSite=Lax, Secure outside
-dev) is set for the site's host when the handle domain is a subdomain of it,
-so the identity provider's page on `users.dulybound.org` sees it too. Every
+cookie (`__Host-dulybound_session`: HttpOnly, 30 days, SameSite=Lax, Secure;
+`dulybound_session` in dev, over plain http) is the site's host's alone: no
+other name under `dulybound.org` gets it, nor can set it. Every
 state-changing POST made with a session carries the session's CSRF value, as
 the form field `csrf` or the header `x-csrf-token`.
 
@@ -271,12 +269,17 @@ own parts (`manager`, `paymaster`, …); the list is in `src/handles.rs`. The
 domain of the sign-in address can be shown next to the handle, as verified,
 unless it is a personal mail provider (also listed there).
 
-The identity provider (any host; meant for the handle domain's):
+The identity provider. The handle domain's host serves these, `/static/*` and
+`/healthz`, and nothing else (`src/guard.rs`); it has no session. Its page
+knows the person by a ticket, good for ten minutes and for `/device_cert`
+only, in the header `x-dulybound-ticket` (`src/tickets.rs`):
 
 | route | | |
 |---|---|---|
 | `GET /.well-known/browserid` | | the support document: the key, and the three paths below |
-| `POST /device_cert` | session, `x-csrf-token`; JSON `{ device_pubkey, config_pubkey, holder? }` | the authentication device cert and the authorization config cert for the session's `handle@<handle domain>` → `{ success, device_cert, config_cert, identity }`. Refused without a handle |
+| `POST /device-authorize/ticket` | JSON `{ presentation }` or `{ code, verifier }` | a ticket, for the proof the sign-in window passes along or for the code from the trip below → `{ ticket, identity }` |
+| `GET /device-authorize/from-app` | `?challenge=`; on the site's host, session | the page's trip to the site: back to it with `#code=` (one minute, once, and only with the verifier behind the challenge) or `#signed_out=1` |
+| `POST /device_cert` | ticket; JSON `{ device_pubkey, config_pubkey, holder? }` | the authentication device cert and the authorization config cert for the ticket's person, `handle@<handle domain>` → `{ success, device_cert, config_cert, identity }`. Refused without a handle |
 | `POST /access/mint` | JSON `{ device_cert, access_request }` | headless (the device cert is the credential), open to other origins: a 24-hour access cert → `{ success, access_cert }` |
 | `GET /device-authorize` | | the page the broker's sign-in window opens to get the two certs (`pages/device-authorize.html`) |
 
@@ -496,9 +499,7 @@ with its own identity provider
 (`users.staging.dulybound.org`), manager and database.
 
 Production answers on `users.dulybound.org` too (the identity provider), and
-its session cookie is set for `dulybound.org` (`DULYBOUND_COOKIE_DOMAIN`) so
-both see it; staging, which that cookie also reaches, names its own
-(`DULYBOUND_COOKIE_NAME`). The `_browserid` TXT records of each handle domain
+its session cookie does not go there. The `_browserid` TXT records of each handle domain
 and each manager domain (`app.`, `staging.`)(the manager's domain) hold the value the server logs at start.
 
 **Do not promote yet.** Production has no record, relay, index or paymaster of

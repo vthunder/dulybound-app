@@ -60,7 +60,7 @@ use crate::routes::{AppState, Shared};
 use crate::store::{Account, Agent, NewAgent, AGENT_CONNECTED};
 
 const SEALED_PREFIX: &str = "xc1";
-/// Calls a minute from dulybound-mcp (it caches each answer for a minute).
+/// Calls a minute from dulybound-mcp for one account (it caches each answer for a minute).
 const AGENT_CALLS_PER_MINUTE: u32 = 600;
 
 // --------------------------------------------------------------------------
@@ -222,14 +222,12 @@ pub async fn make(st: &AppState, account: &Account, standing: &Standing, client:
     st.store.agent(id)?.ok_or_else(|| NotMade::Failed(AppError::Internal("the new agent is gone".into())))
 }
 
-/// The handle Dulybound picks for a person who connects an app without one:
+/// The handle Dulybound suggests to a person who connects an app without one:
 /// the first part of their address, cleaned (`sam.lee+x@…` → `sam.lee`),
 /// then `sam2`, `sam3`… if taken. Their address stays private (the domain
-/// is not shown). Returns the handle the account has afterwards.
-pub fn pick_handle(st: &AppState, account: &Account) -> Result<String, AppError> {
-    if let Some(h) = &account.handle {
-        return Ok(h.clone());
-    }
+/// is not shown). It is public and chosen once, so nothing is kept here: the
+/// connect page shows it, and Allow takes it.
+pub fn suggest_handle(st: &AppState, account: &Account) -> Result<String, AppError> {
     let local = account.address.split('@').next().unwrap_or_default().split('+').next().unwrap_or_default().to_lowercase();
     let cleaned: String = local.chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect();
     let cleaned = cleaned.trim_start_matches(|c: char| !c.is_ascii_alphanumeric()).chars().take(24).collect::<String>();
@@ -242,12 +240,8 @@ pub fn pick_handle(st: &AppState, account: &Account) -> Result<String, AppError>
         if crate::handles::normalize_handle(&candidate).is_err() {
             continue;
         }
-        match st.store.choose_handle(account.id, &candidate, false)? {
-            crate::store::HandleOutcome::Set => return Ok(candidate),
-            crate::store::HandleOutcome::AlreadyChosen => {
-                return st.store.get_account(account.id)?.and_then(|a| a.handle).ok_or_else(|| AppError::Internal("a handle vanished".into()))
-            }
-            crate::store::HandleOutcome::Taken => continue,
+        if !st.store.handle_taken(&candidate, &account.address)? {
+            return Ok(candidate);
         }
     }
     Err(AppError::Internal(format!("no free handle from {base}")))
@@ -283,20 +277,20 @@ fn refused(status: StatusCode, error: &str, detail: &str) -> Response {
     (status, Json(json!({ "error": error, "detail": detail }))).into_response()
 }
 
-/// The account a call's token is for and the name of the app it was issued
-/// to, or the answer to give instead.
 /// The account a token is for, the app it was issued to, and the name of
 /// the connection it belongs to (the same through every renewal).
 fn account_for(st: &AppState, headers: &HeaderMap, token: &str) -> Result<Result<(Account, String, String), Response>, AppError> {
     if !secret_ok(st, headers) {
         return Ok(Err(refused(StatusCode::UNAUTHORIZED, "unauthorized", "This call is for dulybound-mcp.")));
     }
-    if !st.allow_api_call("internal-mcp", AGENT_CALLS_PER_MINUTE) {
-        return Ok(Err(AppError::TooManyRequests.into_response()));
-    }
     let Some(live) = st.store.oauth_token(&crate::oauth::hash(token), "access", st.now())? else {
         return Ok(Err(refused(StatusCode::UNAUTHORIZED, "invalid_token", "The token is not live: it ran out or was withdrawn.")));
     };
+    // Counted once the token is known to be somebody's, and against them
+    // alone: tokens anyone can make up take nothing from anybody.
+    if !st.allow_api_call(&format!("internal-mcp:{}", live.account_id), AGENT_CALLS_PER_MINUTE) {
+        return Ok(Err(AppError::TooManyRequests.into_response()));
+    }
     let account = st.store.get_account(live.account_id)?.ok_or_else(|| AppError::Internal("a token without its account".into()))?;
     let app = st.store.oauth_client(&live.client_id)?.map(|c| c.name).unwrap_or_else(|| "Agent".into());
     Ok(Ok((account, app, live.grant_id)))

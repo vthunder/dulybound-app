@@ -24,7 +24,8 @@ async fn published_key(app: &App) -> PublicKey {
 }
 
 async fn issue(app: &App, browser: &Browser, body: Value) -> common::Reply {
-    post_json(app, "/device_cert", Some(browser), Some(&browser.csrf), body).await
+    let ticket = common::ticket(app, Some(browser)).await.json()["ticket"].as_str().expect("a ticket").to_string();
+    common::device_cert(app, &ticket, body).await
 }
 
 fn keys(device: &KeyPair, config: &KeyPair) -> Value {
@@ -254,6 +255,59 @@ async fn whoami_names_the_handle_identity() {
         who,
         json!({ "authenticated": true, "handle": "ada", "identity": format!("ada@{HANDLE_DOMAIN}"), "csrf": browser.csrf })
     );
+}
+
+/// What the page is told, and by whom: a code is traded once, with the
+/// verifier behind its challenge, and a ticket is one person's.
+#[tokio::test]
+async fn the_page_learns_who_is_signed_in_from_the_site_alone() {
+    let app = app(false);
+    let challenge = common::challenge("mine");
+    let there = |b: Option<Browser>| {
+        let (app, path) = (&app, format!("/device-authorize/from-app?challenge={challenge}"));
+        async move { get(app, &path, b.as_ref()).await.location().to_string() }
+    };
+    let page = format!("https://{HANDLE_DOMAIN}/device-authorize#");
+    assert_eq!(there(None).await, format!("{page}signed_out=1"));
+    let browser = sign_in_with_handle(&app, ADA, "ada").await;
+    let trade = |code: String, verifier: &'static str| {
+        let app = &app;
+        async move { post_json(app, "/device-authorize/ticket", None, None, json!({ "code": code, "verifier": verifier })).await }
+    };
+    let code_of = |to: String| to.strip_prefix(&format!("{page}code=")).unwrap().to_string();
+
+    // A code somebody else asked for is worth nothing here, and is used up by the try.
+    let code = code_of(there(Some(browser.clone())).await);
+    assert_eq!(trade(code.clone(), "another").await.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(trade(code, "mine").await.status, StatusCode::UNAUTHORIZED);
+    // Its own works once, for a minute.
+    let code = code_of(there(Some(browser.clone())).await);
+    let who = trade(code.clone(), "mine").await;
+    assert_eq!((who.status, who.json()["identity"].as_str()), (StatusCode::OK, Some(format!("ada@{HANDLE_DOMAIN}").as_str())));
+    assert!(who.headers.get(header::SET_COOKIE).is_none());
+    assert_eq!(trade(code, "mine").await.status, StatusCode::UNAUTHORIZED);
+    let late = code_of(there(Some(browser)).await);
+    app.set_time(chrono::Utc::now().timestamp() + 61);
+    assert_eq!(trade(late, "mine").await.status, StatusCode::UNAUTHORIZED);
+
+    // The ticket is good for ten minutes, and gone with the account.
+    let ticket = who.json()["ticket"].as_str().unwrap().to_string();
+    let ask = || common::device_cert(&app, &ticket, keys(&KeyPair::generate(), &KeyPair::generate()));
+    assert_eq!(ask().await.status, StatusCode::OK);
+    app.set_time(chrono::Utc::now().timestamp() + 601);
+    assert_eq!(ask().await.status, StatusCode::UNAUTHORIZED);
+
+    for bad in ["", "short", "a%2Fb"] {
+        assert_eq!(get(&app, &format!("/device-authorize/from-app?challenge={bad}"), None).await.status, StatusCode::BAD_REQUEST);
+    }
+}
+
+/// The page's script, in a pretend browser: `device-authorize.mjs`.
+#[test]
+fn the_pages_script_answers_brokers_only_and_signs_nobody_in() {
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let run = std::process::Command::new("node").arg(format!("{dir}/tests/device-authorize.mjs")).arg(format!("{dir}/static/device-authorize.js")).output().expect("node");
+    assert!(run.status.success(), "{}{}", String::from_utf8_lossy(&run.stdout), String::from_utf8_lossy(&run.stderr));
 }
 
 /// Any page can open the sign-in page with keys of its own. The certs let

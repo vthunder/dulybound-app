@@ -28,6 +28,7 @@
 pub mod config;
 pub mod connect;
 pub mod error;
+pub mod guard;
 pub mod handles;
 pub mod hosted;
 pub mod idp;
@@ -52,6 +53,7 @@ pub mod screens;
 pub mod sharing;
 pub mod store;
 pub mod test_hooks;
+pub mod tickets;
 pub mod verify;
 pub mod views;
 
@@ -142,6 +144,8 @@ pub fn build_router(state: Shared) -> Router {
         .route("/.well-known/browserid", get(idp::well_known))
         .route("/device_cert", post(idp::device_cert))
         .route("/device-authorize", get(idp::device_authorize))
+        .route("/device-authorize/from-app", get(tickets::from_app))
+        .route("/device-authorize/ticket", post(tickets::ticket))
         // Any identity on the record that is not one of this server's
         // agents, by its address (one segment, with an `@`).
         .route("/agents/:address", get(public::agent_by_address))
@@ -208,5 +212,6 @@ pub fn build_router(state: Shared) -> Router {
             HeaderValue::from_static("no-cache"),
         ))
         .layer(CookieManagerLayer::new())
+        .layer(axum::middleware::from_fn_with_state(state.clone(), guard::guard))
         .with_state(state)
 }

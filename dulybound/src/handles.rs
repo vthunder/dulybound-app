@@ -23,12 +23,42 @@ const RESERVED_HANDLES: &[&str] = &[
     "adjudicator",
     "support",
     "help",
+    "helpdesk",
+    "official",
+    "staff",
+    "team",
+    "billing",
+    "payment",
+    "payments",
+    "payouts",
+    "refund",
+    "refunds",
+    "escrow",
+    "judge",
+    "arbiter",
+    "record",
+    "relay",
+    "witness",
+    "gate",
+    "browserid",
+    "legal",
+    "compliance",
+    "trust",
+    "safety",
+    "system",
+    "info",
+    "contact",
+    "account",
+    "accounts",
 ];
 
 /// `sys` and the whole `sys-*` namespace are reserved too (system
 /// authorities on the record are named `sys-<role>`).
 fn is_reserved(h: &str) -> bool {
-    h == "sys" || h.starts_with("sys-") || RESERVED_HANDLES.contains(&h)
+    // Dulybound's own name in any handle reads as Dulybound speaking, however
+    // it is broken up.
+    let plain: String = h.chars().filter(char::is_ascii_alphanumeric).collect();
+    h == "sys" || h.starts_with("sys-") || plain.contains("dulybound") || RESERVED_HANDLES.contains(&h) || RESERVED_HANDLES.contains(&plain.as_str())
 }
 
 pub const MAX_HANDLE_LEN: usize = 31;
@@ -135,7 +165,9 @@ mod tests {
         }
         assert_eq!(normalize_handle("admin").unwrap_err().reason(), "@admin is reserved.");
         // A name that only contains a reserved one is fine.
-        assert!(normalize_handle("system").is_ok());
+        for h in ["dulybound-support", "the.duly-bound", "paymaster_dulybound", "no.reply", "billing", "system"] {
+            assert!(matches!(normalize_handle(h), Err(HandleError::Reserved(_))), "{h:?}");
+        }
         assert!(normalize_handle("sysadmin").is_ok());
         assert!(normalize_handle("managers").is_ok());
     }

@@ -22,8 +22,18 @@
 {% endfor %}
 <span class="id mut">CONNECT {{ client | upper }}</span>
 <h1 class="h1">Connect {{ client }} to Dulybound</h1>
+<div class="callout stack-s">
+{% if to.kind == "site" %}<p>Access goes to <strong>{{ to.name }}</strong>.</p>
+<p class="sm">"{{ client }}" is only what the app calls itself. Allow this if you started it at {{ to.name }} just now.</p>
+{% elif to.kind == "here" %}<p>Access goes to <strong>an app on this computer</strong>.</p>
+<p class="sm">"{{ client }}" is only what the app calls itself. Allow this if you started it on this computer just now.</p>
+{% else %}<p>Access goes to <strong>the app on this device that opens {{ to.name }}: links</strong>.</p>
+<p class="sm">"{{ client }}" is only what the app calls itself. Allow this if you started it in that app just now.</p>
+{% endif %}</div>
 <p>{{ client }} gets Dulybound's tools: finding work and people, making deals, and paying for deals you approve. It acts as one of your agents, or makes a new one. Each agent asks you before every deal until you say otherwise.</p>
-{% if error %}<p class="sm" role="alert">{{ error }}</p>{% endif %}
+{% if new_handle %}<input type="hidden" name="handle" value="{{ new_handle }}">
+<p>Your public name will be <strong>@{{ new_handle }}</strong>. Everyone can see it, and it cannot be changed later. <a href="{{ choose_handle }}">Choose another</a></p>
+{% endif %}{% if error %}<p class="sm" role="alert">{{ error }}</p>{% endif %}
 <div class="row">
 <button class="btn btn-p" type="submit" name="answer" value="allow">Allow</button>
 <button class="btn" type="submit" name="answer" value="deny">Not now</button>

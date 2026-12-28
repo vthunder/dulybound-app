@@ -105,12 +105,13 @@ async fn signing_in_creates_an_account_and_a_session() {
     assert!(body["handle"].is_null());
     let csrf = body["csrf"].as_str().unwrap().to_string();
 
-    // The cookie: HttpOnly, 30 days, Secure, SameSite=Lax, shared with the handle domain's host.
+    // The cookie: HttpOnly, 30 days, Secure, SameSite=Lax, and this host's alone.
     let set = reply.header(header::SET_COOKIE).to_string();
-    assert!(set.starts_with("dulybound_session="), "{set}");
-    for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/", "Max-Age=2592000", "Domain=dulybound.test"] {
+    assert!(set.starts_with("__Host-dulybound_session="), "{set}");
+    for attribute in ["HttpOnly", "Secure", "SameSite=Lax", "Path=/", "Max-Age=2592000"] {
         assert!(set.contains(attribute), "{set} lacks {attribute}");
     }
+    assert!(!set.contains("Domain"), "{set}");
 
     // The session is the account's, with that CSRF value and the issuer that confirmed the address.
     let browser = Browser { cookie: session_cookie(&reply).unwrap(), csrf: csrf.clone() };
@@ -166,21 +167,36 @@ async fn an_address_at_the_handle_domain_cannot_sign_in() {
     assert!(reply.headers.get(header::SET_COOKIE).is_none());
 }
 
+/// The handle domain's host is the identity provider's: it opens no session,
+/// and the site's pages are not there.
 #[tokio::test]
-async fn on_the_handle_domains_host_the_audience_is_that_origin() {
+async fn the_handle_domains_host_has_the_identity_provider_and_nothing_else() {
     let app = app(false);
-    let on_handle_host = |presentation: String| {
-        axum::http::Request::post("/session/from-presentation")
-            .header(header::HOST, HANDLE_DOMAIN)
-            .header(header::CONTENT_TYPE, "application/json")
-            .body(axum::body::Body::from(json!({ "presentation": presentation }).to_string()))
-            .unwrap()
+    let browser = sign_in_with_handle(&app, ADA, "ada").await;
+    let on = |method: &str, path: &str| {
+        axum::http::Request::builder().method(method).uri(path).header(header::HOST, HANDLE_DOMAIN).header(header::COOKIE, &browser.cookie)
     };
-    let ok = send(&app, on_handle_host(presentation(ADA, &format!("https://{HANDLE_DOMAIN}")))).await;
-    assert_eq!(ok.status, StatusCode::OK, "{}", ok.body);
-    assert!(session_cookie(&ok).is_some());
-    let refused = send(&app, on_handle_host(presentation(ADA, ORIGIN))).await;
-    assert_eq!(refused.status, StatusCode::BAD_REQUEST);
+    let proof = presentation(ADA, &format!("https://{HANDLE_DOMAIN}"));
+    let body = json!({ "presentation": proof }).to_string();
+    let post = |path: &str| on("POST", path).header(header::CONTENT_TYPE, "application/json").body(axum::body::Body::from(body.clone())).unwrap();
+    let refused = send(&app, post("/session/from-presentation")).await;
+    assert_eq!(refused.status, StatusCode::NOT_FOUND);
+    assert!(refused.headers.get(header::SET_COOKIE).is_none());
+
+    // The proof the sign-in window passes along is worth a ticket there, and no session.
+    let ticket = send(&app, post("/device-authorize/ticket")).await;
+    assert_eq!(ticket.status, StatusCode::OK, "{}", ticket.body);
+    assert_eq!(ticket.json()["identity"], format!("ada@{HANDLE_DOMAIN}"));
+    assert!(ticket.headers.get(header::SET_COOKIE).is_none());
+
+    for path in ["/my/agents?x=1", "/oauth/authorize?a=b", "/whoami", "/"] {
+        let away = send(&app, on("GET", path).body(axum::body::Body::empty()).unwrap()).await;
+        assert_eq!((away.status, away.location()), (StatusCode::SEE_OTHER, format!("{ORIGIN}{path}").as_str()));
+    }
+    for path in ["/device-authorize", "/.well-known/browserid", "/static/device-authorize.js", "/healthz"] {
+        let there = send(&app, on("GET", path).body(axum::body::Body::empty()).unwrap()).await;
+        assert_eq!(there.status, StatusCode::OK, "{path}");
+    }
 }
 
 // --------------------------------------------------------------------------
@@ -202,7 +218,7 @@ async fn signed_in_pages_send_a_visitor_to_sign_in() {
     let reply = get(&app, "/my/deals?page=2", None).await;
     assert_eq!(reply.location(), "/sign-in?next=%2Fmy%2Fdeals%3Fpage%3D2");
     // A cookie that names no session is no session.
-    let stranger = Browser { cookie: "dulybound_session=not-a-session".into(), csrf: String::new() };
+    let stranger = Browser { cookie: "__Host-dulybound_session=not-a-session".into(), csrf: String::new() };
     assert_eq!(get(&app, "/overview", Some(&stranger)).await.location(), "/sign-in?next=%2Foverview");
     // Public pages and the design boards stay open.
     for open in SCREENS.iter().filter(|s| !s.needs_sign_in()) {
@@ -514,12 +530,11 @@ async fn a_post_without_the_sessions_csrf_value_is_refused() {
     }
     assert_eq!(get(&app, "/overview", Some(&bob)).await.status, StatusCode::OK);
 
-    // Issuing certs.
+    // Issuing certs: a session is not enough, whatever it sends. It takes a ticket.
     let keys = json!({ "device_pubkey": "x", "config_pubkey": "y" });
-    for csrf in [None, Some("wrong"), Some(ada.csrf.as_str())] {
+    for csrf in [None, Some("wrong"), Some(bob.csrf.as_str())] {
         let reply = post_json(&app, "/device_cert", Some(&bob), csrf, keys.clone()).await;
-        assert_eq!(reply.status, StatusCode::FORBIDDEN, "{csrf:?}");
-        assert_eq!(reply.json()["error"], "Forbidden");
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED, "{csrf:?}");
     }
 }
 
@@ -533,7 +548,7 @@ async fn signing_out_ends_the_session() {
     let reply = post_form(&app, "/logout", Some(&browser), &format!("csrf={}", browser.csrf)).await;
     assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/"));
     let set = reply.header(header::SET_COOKIE);
-    assert!(set.starts_with("dulybound_session=;") && set.contains("Max-Age=0") && set.contains("Domain=dulybound.test"), "{set}");
+    assert!(set.starts_with("__Host-dulybound_session=;") && set.contains("Max-Age=0"), "{set}");
 
     // The old cookie no longer opens anything.
     assert!(app.state.store.session(session_id(&browser)).unwrap().is_none());

@@ -266,7 +266,8 @@ pub async fn wallet(app: &App, browser: &Browser) -> Wallet {
         // The wallet is the broker's window: the only place the certs go.
         "return_origin": app.state.config.broker_origin(),
     });
-    let reply = post_json(app, "/device_cert", Some(browser), Some(&browser.csrf), body).await;
+    let ticket = ticket(app, Some(browser)).await.json()["ticket"].as_str().expect("a ticket").to_string();
+    let reply = device_cert(app, &ticket, body).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
     Wallet { config, config_cert: reply.json()["config_cert"].as_str().unwrap().to_string(), next_idx: Mutex::new(1) }
 }

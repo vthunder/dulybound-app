@@ -24,7 +24,7 @@ use tower::ServiceExt;
 
 pub const ORIGIN: &str = "https://dulybound.test";
 pub const HANDLE_DOMAIN: &str = "users.dulybound.test";
-pub const COOKIE: &str = "dulybound_session";
+pub const COOKIE: &str = "__Host-dulybound_session";
 /// The connect link every test app starts with (`screens.rs` names it).
 pub const SAMPLE_CODE: &str = "7Q4-M2K";
 pub const MANAGER: &str = "manager@dulybound.test";
@@ -148,8 +148,6 @@ pub fn config(dev: bool) -> Config {
         idp_key_file: PathBuf::from("/nonexistent"),
         idp_contact: Some("hostmaster@example.org".into()),
         db_path: PathBuf::from("/nonexistent"),
-        cookie_parent: None,
-        cookie_name: COOKIE.into(),
         indexer: "http://indexer.invalid".into(),
         manager_identity: MANAGER.into(),
         manager_provider: None,
@@ -329,7 +327,8 @@ pub fn session_cookie(reply: &Reply) -> Option<String> {
         .get_all(header::SET_COOKIE)
         .iter()
         .map(|v| v.to_str().unwrap())
-        .find(|v| v.starts_with(&format!("{COOKIE}=")))
+        // (In dev mode it goes without the prefix.)
+        .find(|v| v.starts_with(&format!("{COOKIE}=")) || v.starts_with("dulybound_session="))
         .map(|v| v.split(';').next().unwrap().to_string())
 }
 
@@ -362,6 +361,28 @@ pub async fn sign_in_with_handle(app: &App, address: &str, handle: &str) -> Brow
     .await;
     assert_eq!(reply.status, StatusCode::SEE_OTHER, "{}", reply.body);
     browser
+}
+
+/// PKCE's S256 of `verifier`.
+pub fn challenge(verifier: &str) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()))
+}
+
+/// The identity provider's page finds out who is signed in, as its script
+/// does: a trip to the site, and the code it comes back with traded.
+pub async fn ticket(app: &App, browser: Option<&Browser>) -> Reply {
+    let back = get(app, &format!("/device-authorize/from-app?challenge={}", challenge("kept in the page")), browser).await;
+    assert_eq!(back.status, StatusCode::SEE_OTHER, "{}", back.body);
+    let code = back.location().strip_prefix(&format!("https://{HANDLE_DOMAIN}/device-authorize#")).expect("back to the page").trim_start_matches("code=").to_string();
+    post_json(app, "/device-authorize/ticket", None, None, json!({ "code": code, "verifier": "kept in the page" })).await
+}
+
+/// Ask for certs with a ticket.
+pub async fn device_cert(app: &App, ticket: &str, body: Value) -> Reply {
+    let req = Request::post("/device_cert").header(header::CONTENT_TYPE, "application/json").header("x-dulybound-ticket", ticket);
+    send(app, req.body(Body::from(body.to_string())).unwrap()).await
 }
 
 /// The session id inside a browser's cookie.

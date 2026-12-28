@@ -147,13 +147,16 @@ async fn an_mcp_client_connects_and_its_agent_presents() {
     // Allow: a code, traded once for tokens. No agent is made yet.
     let code = allow(app, &browser, &client).await;
     assert!(app.state.store.agents(app.state.store.account_by_handle("sam").unwrap().unwrap().id).unwrap().is_empty());
-    let tokens = trade(app, &client, &code).await;
-    assert_eq!(tokens["token_type"], "Bearer");
-    let access = tokens["access_token"].as_str().unwrap().to_string();
-    let refresh = tokens["refresh_token"].as_str().unwrap().to_string();
+    let twice = trade(app, &client, &code).await;
     let again = token(app, &format!("grant_type=authorization_code&code={code}&code_verifier={VERIFIER}&client_id={client}")).await;
     assert_eq!(again.status, StatusCode::BAD_REQUEST);
     assert_eq!(again.json()["error"], "invalid_grant");
+    // It is in two hands: what it gave the first time ends too. The person allows again.
+    assert_eq!(internal(app, MCP_SECRET, "account", json!({ "token": twice["access_token"] })).await.status, StatusCode::UNAUTHORIZED);
+    let tokens = trade(app, &client, &allow(app, &browser, &client).await).await;
+    assert_eq!(tokens["token_type"], "Bearer");
+    let access = tokens["access_token"].as_str().unwrap().to_string();
+    let refresh = tokens["refresh_token"].as_str().unwrap().to_string();
 
     // dulybound-mcp asks for the person's agents (none yet), only with its secret.
     let wrong = internal(app, "wrong-secret-wrong-secret-wrong-sec", "account", json!({ "token": access })).await;
@@ -259,10 +262,11 @@ async fn not_now_and_bad_requests_send_nothing() {
     assert_eq!(page.status, StatusCode::BAD_REQUEST);
     assert!(page.body.contains("its registration here is gone") && page.body.contains("Clear authentication"), "{}", page.body);
 
-    // No PKCE: answered at the redirect, with an error.
+    // No PKCE: said on the page. Nothing goes to an app before the person answers.
     let q = query(&client).replace("code_challenge_method=S256", "code_challenge_method=plain");
     let reply = get(app, &format!("/oauth/authorize?{q}"), Some(&browser)).await;
-    assert!(reply.location().starts_with(&format!("{CALLBACK}?error=invalid_request")), "{}", reply.location());
+    assert_eq!((reply.status, reply.location()), (StatusCode::BAD_REQUEST, ""));
+    assert!(reply.body.contains("PKCE"), "{}", reply.body);
 
     // A plain http redirect to another machine is not registered.
     let reply = api(app, "/oauth/register", json!({ "client_name": "X", "redirect_uris": ["http://example.com/cb"] })).await;
@@ -282,13 +286,23 @@ async fn a_new_person_gets_a_handle_from_their_address() {
     // Someone already has @sam.
     let _other = sign_in_with_handle(app, "other@example.com", "sam").await;
 
-    // Signed in, no handle yet: the connect page picks one, with no screen.
+    // Signed in, no handle yet: the connect page suggests one and chooses nothing.
     let browser = sign_in(app, "sam+news@example.com").await;
     let reply = get(app, &format!("/oauth/authorize?{}", query(&client)), Some(&browser)).await;
     assert_eq!(reply.status, StatusCode::OK, "{}", reply.location());
-    let account = app.state.store.find_or_create_account("sam+news@example.com").unwrap();
-    assert_eq!(account.handle.as_deref(), Some("sam2"));
-    assert!(!account.show_domain, "the address stays private");
+    assert!(reply.body.contains("Your public name will be <strong>@sam2</strong>"), "{}", reply.body);
+    let account = || app.state.store.find_or_create_account("sam+news@example.com").unwrap();
+    assert_eq!(account().handle, None);
+    // Allow takes the handle that was shown, and no other.
+    let form = |handle: &str| format!("csrf={}&{}{handle}&answer=allow", browser.csrf, query(&client));
+    for other in ["", "&handle=sam3", "&handle=admin"] {
+        let again = post_form(app, "/oauth/authorize", Some(&browser), &form(other)).await;
+        assert_eq!((again.status, account().handle), (StatusCode::CONFLICT, None), "{other}");
+    }
+    let allowed = post_form(app, "/oauth/authorize", Some(&browser), &form("&handle=sam2")).await;
+    assert!(allowed.location().starts_with(&format!("{CALLBACK}?code=")), "{}", allowed.location());
+    assert_eq!(account().handle.as_deref(), Some("sam2"));
+    assert!(!account().show_domain, "the address stays private");
 
     let wallet = wallet(app, &browser).await;
     allow_dulybound(&w, &browser, &wallet).await;
