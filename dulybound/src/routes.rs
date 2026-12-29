@@ -447,8 +447,8 @@ pub async fn session_from_presentation(
     let verified = st
         .verifier
         .verify(&req.presentation, &st.config.origin)
-        .await
-        .and_then(crate::verify::Verified::sign_in)
+        .await?
+        .sign_in()
         .map_err(AppError::InvalidPresentation)?;
 
     reject_handle_domain(&verified.address, &st.config.handle_domain)?;

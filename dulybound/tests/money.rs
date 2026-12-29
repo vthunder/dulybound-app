@@ -448,6 +448,8 @@ async fn asking_before_a_deal_gives_every_reason() {
     assert_eq!((none.status, reason(&none.json())), (StatusCode::UNAUTHORIZED, "not_signed_in".into()));
     let elsewhere = s.call_as(&presentation(ADA, "https://elsewhere.example"), "/api/agents/check", body.clone()).await;
     assert_eq!((elsewhere.status, reason(&elsewhere.json())), (StatusCode::UNAUTHORIZED, "not_signed_in".into()));
+    let later = s.call_as("unavailable|", "/api/agents/check", body.clone()).await;
+    assert_eq!((later.status, reason(&later.json())), (StatusCode::SERVICE_UNAVAILABLE, "sign_in_unavailable".into()));
     let unknown = s.call_as(&presentation(ADA, ORIGIN), "/api/agents/check", body).await;
     assert_eq!((unknown.status, reason(&unknown.json())), (StatusCode::NOT_FOUND, "unknown_agent".into()));
 

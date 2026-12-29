@@ -15,6 +15,7 @@ use axum::http::{header, HeaderMap, Request, StatusCode};
 use axum::Router;
 use browserid_core::keys::KeyPair;
 use dulybound::config::{Config, ManagerKeys};
+use dulybound::error::AppError;
 use dulybound::mail::{Mail, MailFuture, Mailer};
 use dulybound::store::Store;
 use dulybound::verify::{PresentationVerifier, Verified, VerifyFuture};
@@ -98,7 +99,8 @@ impl PresentationVerifier for StubVerifier {
                     holder: "br000000.stub".to_string(),
                     status_refs: vec![sign_in_ref(address)],
                 }),
-                (Some("stub"), ..) => Err("stub: not a presentation for this audience".to_string()),
+                (Some("unavailable"), ..) => Err(AppError::Unavailable("Try again in a moment.".into())),
+                (Some("stub"), ..) => Err(AppError::InvalidPresentation("stub: not a presentation for this audience".into())),
                 _ => {
                     let mut verifier = browserid_rp::Verifier::new(audience).without_status_checks();
                     for (domain, key) in self.keys.lock().unwrap().iter() {
@@ -108,7 +110,7 @@ impl PresentationVerifier for StubVerifier {
                             false => verifier.trust_primary(domain.clone(), key.clone()),
                         };
                     }
-                    verifier.verify(presentation).map(Into::into).map_err(|e| format!("presentation invalid: {e:?}"))
+                    verifier.verify(presentation).map(Into::into).map_err(|e| AppError::InvalidPresentation(e.to_string()))
                 }
             }
         })

@@ -19,14 +19,14 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # BrowserID protocol pieces, at the same pinned revision mingo uses: the
 # device-cert types the identity provider issues (core), and verification of
 # the presentation a person signs in with (rp, dnssec).
-browserid-core = { git = "https://github.com/vthunder/browserid-ng", rev = "254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7" }
-browserid-dnssec = { git = "https://github.com/vthunder/browserid-ng", rev = "254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7" }
-browserid-rp = { git = "https://github.com/vthunder/browserid-ng", rev = "254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7" }
+browserid-core = { git = "https://github.com/vthunder/browserid-ng", rev = "25d4768a36cb14b2b261e3159a8d170829a2def7" }
+browserid-dnssec = { git = "https://github.com/vthunder/browserid-ng", rev = "25d4768a36cb14b2b261e3159a8d170829a2def7" }
+browserid-rp = { git = "https://github.com/vthunder/browserid-ng", rev = "25d4768a36cb14b2b261e3159a8d170829a2def7" }
 # Reading an issuer's revocation list again, for the open sessions.
-browserid-verifier = { git = "https://github.com/vthunder/browserid-ng", rev = "254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7" }
+browserid-verifier = { git = "https://github.com/vthunder/browserid-ng", rev = "25d4768a36cb14b2b261e3159a8d170829a2def7" }
 # The manager side of managed agents (`browserid_agent::manager::Manager`):
 # registering agents at a person's registry and signing their agent records.
-browserid-agent = { git = "https://github.com/vthunder/browserid-ng", rev = "254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7" }
+browserid-agent = { git = "https://github.com/vthunder/browserid-ng", rev = "25d4768a36cb14b2b261e3159a8d170829a2def7" }
 
 tokio = { version = "1", features = ["full"] }
 axum = "0.7"
@@ -56,4 +56,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+# Stand-ins for DNS and for issuers' hosts (tests/verify_cost.rs).
+browserid-dnssec = { git = "https://github.com/vthunder/browserid-ng", rev = "25d4768a36cb14b2b261e3159a8d170829a2def7", features = ["test-util"] }
+browserid-verifier = { git = "https://github.com/vthunder/browserid-ng", rev = "25d4768a36cb14b2b261e3159a8d170829a2def7", features = ["test-util"] }
 tower = { version = "0.5", features = ["util"] }

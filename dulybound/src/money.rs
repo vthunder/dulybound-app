@@ -119,7 +119,8 @@ fn asked_json(st: &AppState, request: &crate::store::Request, new: bool) -> Valu
 /// (`verify.rs`). The agent is the one the presentation names, never one a
 /// body names. 401 `not_signed_in` when it does not verify or is not an
 /// agent signed in as itself (a managed agent's seven objects included); 404
-/// `unknown_agent` when no agent of that identity was ever connected here.
+/// `unknown_agent` when no agent of that identity was ever connected here;
+/// 503 `sign_in_unavailable` when whether it verifies could not be told now.
 pub(crate) async fn agent_call(st: &AppState, body: &str) -> Result<(Agent, Account, Value), Response> {
     let req: Value = serde_json::from_str(body)
         .map_err(|_| Refusal::new(StatusCode::BAD_REQUEST, "bad_request", "agent", "The body is JSON.").response())?;
@@ -134,7 +135,11 @@ pub(crate) async fn agent_call(st: &AppState, body: &str) -> Result<(Agent, Acco
         .response()
     };
     let presentation = req["presentation"].as_str().ok_or_else(|| not_signed_in("no presentation".into()))?;
-    let verified = st.verifier.verify(presentation, &st.config.origin).await.map_err(not_signed_in)?;
+    let verified = st.verifier.verify(presentation, &st.config.origin).await.map_err(|e| match e {
+        AppError::InvalidPresentation(detail) => not_signed_in(detail),
+        AppError::Unavailable(message) => Refusal::new(StatusCode::SERVICE_UNAVAILABLE, "sign_in_unavailable", "later", message).response(),
+        e => e.into_response(),
+    })?;
     let identity = verified.as_itself().map_err(not_signed_in)?;
     let agent = match st.store.agent_by_identity(identity) {
         // Its own key's: not one that had the address before.

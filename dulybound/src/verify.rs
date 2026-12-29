@@ -19,14 +19,14 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use browserid_core::identity::identity_eq;
 use browserid_core::StatusRef;
 use browserid_dnssec::DnsFetcher;
-use browserid_rp::Verifier;
-use browserid_verifier::verify::fetch_foreign_status_list;
-use browserid_verifier::FallbackFetcher;
+use browserid_rp::{Verifier, KEEP_ISSUERS_MAX};
+
+use crate::error::AppError;
 
 /// The scope that lets a grantee act as itself (agreement-v1, "Signed in as itself").
 pub const LOGIN_SCOPE: &str = "login";
@@ -104,13 +104,14 @@ impl From<browserid_rp::VerifiedIdentity> for Verified {
     }
 }
 
-pub type VerifyFuture<'a> = Pin<Box<dyn Future<Output = Result<Verified, String>> + Send + 'a>>;
+pub type VerifyFuture<'a> = Pin<Box<dyn Future<Output = Result<Verified, AppError>> + Send + 'a>>;
 
 pub type RevokedFuture<'a> = Pin<Box<dyn Future<Output = Vec<StatusRef>> + Send + 'a>>;
 
 pub trait PresentationVerifier: Send + Sync {
     /// Verify `presentation` (four objects, or a managed agent's seven) as
-    /// addressed to `audience`. The error is a detail for the log.
+    /// addressed to `audience`. [`AppError::InvalidPresentation`] if it does
+    /// not hold, [`AppError::Unavailable`] if that could not be told now.
     fn verify<'a>(&'a self, presentation: &'a str, audience: &'a str) -> VerifyFuture<'a>;
 
     /// Which of these are revoked now. One whose list cannot be read is not
@@ -119,58 +120,70 @@ pub trait PresentationVerifier: Send + Sync {
 }
 
 /// The real thing: DNSSEC-rooted verification, with one accepted fallback
-/// broker. The verifier of each audience is kept, and with it the revocation
-/// lists it has read, for the five minutes at most that each allows.
+/// broker. The verifier of each audience is kept, and with it what it found
+/// about issuers and the revocation lists it has read, for the five minutes
+/// at most that each allows.
 pub struct DnssecVerifier {
     broker_domain: String,
+    dns: OnceLock<DnsFetcher>,
     verifiers: Mutex<HashMap<String, Arc<Verifier>>>,
 }
 
 impl DnssecVerifier {
     pub fn new(broker_domain: &str) -> Self {
-        DnssecVerifier { broker_domain: broker_domain.into(), verifiers: Mutex::default() }
+        DnssecVerifier { broker_domain: broker_domain.into(), dns: OnceLock::new(), verifiers: Mutex::default() }
     }
 
     /// (The audiences are this server's own two.)
     fn verifier(&self, audience: &str) -> Arc<Verifier> {
         let mut verifiers = self.verifiers.lock().unwrap();
-        verifiers.entry(audience.into()).or_insert_with(|| Arc::new(Verifier::new(audience).accept_fallback(self.broker_domain.as_str()))).clone()
+        let new = || Arc::new(Verifier::new(audience).accept_fallback(self.broker_domain.as_str()).keep_issuers(KEEP_ISSUERS_MAX));
+        verifiers.entry(audience.into()).or_insert_with(new).clone()
+    }
+
+    fn dns(&self) -> Result<&DnsFetcher, String> {
+        if let Some(dns) = self.dns.get() {
+            return Ok(dns);
+        }
+        let dns = DnsFetcher::new().map_err(|e| format!("dns resolver: {e}"))?;
+        Ok(self.dns.get_or_init(|| dns))
     }
 }
+
+/// The audience of the verifier that looks after open sessions: nothing is
+/// presented to it.
+const SESSIONS: &str = "";
 
 impl PresentationVerifier for DnssecVerifier {
     fn verify<'a>(&'a self, presentation: &'a str, audience: &'a str) -> VerifyFuture<'a> {
         Box::pin(async move {
-            let fetcher = DnsFetcher::new().map_err(|e| format!("dns resolver: {e}"))?;
             let verified = self
                 .verifier(audience)
-                .verify_dnssec(presentation, &fetcher)
+                .verify_dnssec(presentation, self.dns().map_err(AppError::Internal)?)
                 .await
-                .map_err(|e| format!("presentation invalid: {e:?}"))?;
+                .map_err(|e| {
+                    if !e.may_pass_later() {
+                        return AppError::InvalidPresentation(e.to_string());
+                    }
+                    tracing::warn!("a presentation could not be checked: {e}");
+                    AppError::Unavailable("The sign-in could not be checked just now. Try again in a moment.".into())
+                })?;
             Ok(verified.into())
         })
     }
 
     fn revoked<'a>(&'a self, refs: &'a [StatusRef]) -> RevokedFuture<'a> {
         Box::pin(async move {
-            let discoverer = match DnsFetcher::new() {
-                Ok(fetcher) => FallbackFetcher::with_dns_fetcher(fetcher, self.broker_domain.clone()),
+            let dns = match self.dns() {
+                Ok(dns) => dns,
                 Err(e) => {
-                    tracing::warn!("dns resolver: {e}");
+                    tracing::warn!("{e}");
                     return Vec::new();
                 }
             };
             // Read now, each once: these lists are not kept.
-            let lists = Default::default();
-            let mut revoked = Vec::new();
-            for r in refs {
-                match fetch_foreign_status_list(&r.uri, &discoverer, &lists, false).await {
-                    Ok(list) if list.is_revoked(r.idx) => revoked.push(r.clone()),
-                    Ok(_) => {}
-                    Err(e) => tracing::warn!("a revocation list could not be read: {e}"),
-                }
-            }
-            revoked
+            let told = self.verifier(SESSIONS).revoked_now(refs, dns).await;
+            refs.iter().zip(told).filter(|(_, revoked)| *revoked == Some(true)).map(|(r, _)| r.clone()).collect()
         })
     }
 }

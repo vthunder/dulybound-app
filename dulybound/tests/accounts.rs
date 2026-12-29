@@ -46,6 +46,15 @@ async fn sign_in_opens_the_window_from_any_page() {
     assert!(!page.body.contains("include.js") && !page.body.contains("sign-in.js") && !page.body.contains("data-sign-in"));
 }
 
+/// A sign-in that could not be checked is not a bad one: it may be tried
+/// again.
+#[tokio::test]
+async fn a_sign_in_that_cannot_be_checked_now_says_so() {
+    let app = app(false);
+    let reply = present(&app, "unavailable|").await;
+    assert_eq!((reply.status, reply.json()["error"].clone()), (StatusCode::SERVICE_UNAVAILABLE, json!("Try again in a moment.")));
+}
+
 /// The sign-in page is never the first step. It is what a signed-out visitor
 /// gets at a signed-in page's address: one button, which opens the window,
 /// and no email field of ours.

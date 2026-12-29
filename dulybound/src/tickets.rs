@@ -115,8 +115,8 @@ pub async fn ticket(State(st): State<Shared>, Json(req): Json<TicketReq>) -> Res
             let verified = st
                 .verifier
                 .verify(presentation, &st.config.handle_origin())
-                .await
-                .and_then(crate::verify::Verified::sign_in)
+                .await?
+                .sign_in()
                 .map_err(AppError::InvalidPresentation)?;
             reject_handle_domain(&verified.address, &st.config.handle_domain)?;
             st.store.find_or_create_account(&verified.address)?

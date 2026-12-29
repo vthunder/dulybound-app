@@ -39,7 +39,7 @@ use browserid_core::device::{
     AccessCert, AccessRequest, DeviceCert, Holder, Purpose, ACCESS_CERT_VALIDITY_HOURS, DEVICE_CERT_VALIDITY_DAYS,
 };
 use browserid_core::discovery::SupportDocument;
-use browserid_core::{PublicKey, StatusList, StatusListToken, StatusRef};
+use browserid_core::{PublicKey, StatusList, StatusListToken, StatusRef, STATUS_LIST_HEADROOM};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -99,7 +99,7 @@ pub async fn status_list(State(st): State<Shared>) -> Result<Response, AppError>
     let token = match &*signed {
         Some((same, at, token)) if *same == revoked && (0..LIST_SECS).contains(&(now - at)) => token.clone(),
         _ => {
-            let list = StatusList::from_revoked(revoked.iter().copied(), last.max(LIST_SIZE));
+            let list = StatusList::from_revoked(revoked.iter().copied(), (last + STATUS_LIST_HEADROOM).max(LIST_SIZE));
             let token = StatusListToken::create(&st.config.handle_domain, &status_uri(&st), &list, &st.keypair)
                 .map_err(|e| AppError::Internal(format!("status list: {e}")))?
                 .encoded()
