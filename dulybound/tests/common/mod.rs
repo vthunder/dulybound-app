@@ -192,6 +192,7 @@ pub fn config(dev: bool) -> Config {
         mcp_secret_old: Some(MCP_SECRET_OLD.into()),
         mcp_origin: MCP_ORIGIN.into(),
         test_hooks_secret: Some(TEST_HOOKS_SECRET.into()),
+        caps: Default::default(),
     }
 }
 
@@ -230,6 +231,7 @@ pub fn app_with_config(config: Config, store: Store, canned: record::Canned) -> 
         revoked: Arc::default(),
     };
     let clock_offset = Arc::new(AtomicI64::new(0));
+    indexer.read_on(clock_offset.clone());
     let offset = clock_offset.clone();
     let state: Shared = Arc::new(
         AppState::with_parts(

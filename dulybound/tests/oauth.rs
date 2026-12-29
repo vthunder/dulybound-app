@@ -294,3 +294,64 @@ async fn pages_say_what_may_run_in_them_and_private_ones_are_not_kept() {
         assert!(!body.contains(" onclick=") && !body.contains("javascript:"), "{path}");
     }
 }
+
+// --------------------------------------------------------------------------
+// What is kept
+// --------------------------------------------------------------------------
+
+const DAY: i64 = 86_400;
+
+fn known(app: &App, client: &str) -> bool {
+    app.state.store.oauth_client(client).unwrap().is_some()
+}
+
+#[tokio::test]
+async fn what_ran_out_is_deleted_and_an_app_in_use_stays() {
+    let app = app(false);
+    let browser = sign_in_with_handle(&app, "sam@example.com", "sam").await;
+    let (used, unused) = (client(&app, "Used", CB).await, client(&app, "Unused", CB).await);
+    let first = code(&app, &browser, &used).await;
+    let tokens = trade(&app, &used, &first).await;
+    let (access, refresh) = (field(&tokens, "access_token"), field(&tokens, "refresh_token"));
+    let has = |token: &str, kind: &str| app.state.store.any_oauth_token(&dulybound::oauth::hash(token), kind).unwrap().is_some();
+    let link = common::SAMPLE_CODE;
+
+    // Nothing goes before its time.
+    dulybound::tidy::tidy(&app.state).await;
+    assert!(known(&app, &used) && known(&app, &unused) && has(&access, "access"));
+    assert!(app.state.store.connect_link(link).unwrap().is_some());
+
+    app.advance(2 * DAY + 3600);
+    // A renewed token: the one before it is kept while it could still come again.
+    let renewed = renew(&app, &used, &refresh).await;
+    assert_eq!(renewed.status, StatusCode::OK, "{}", renewed.body);
+    dulybound::tidy::tidy(&app.state).await;
+    assert!(known(&app, &used) && !known(&app, &unused));
+    assert!(!has(&access, "access") && has(&refresh, "refresh"));
+    assert!(app.state.store.connect_link(link).unwrap().is_none());
+    assert_eq!(live(&app, &field(&renewed, "access_token")).await, StatusCode::OK);
+    app.advance(60);
+    assert_eq!(renew(&app, &used, &refresh).await.status, StatusCode::BAD_REQUEST);
+    assert_eq!(live(&app, &field(&renewed, "access_token")).await, StatusCode::UNAUTHORIZED, "used twice, it ends the connection");
+
+    // Long after, no token is left, and the app may still connect.
+    app.advance(500 * DAY);
+    dulybound::tidy::tidy(&app.state).await;
+    assert!(!has(&refresh, "refresh") && known(&app, &used));
+}
+
+#[tokio::test]
+async fn apps_nobody_allowed_make_room_for_new_ones() {
+    let mut config = common::config(false);
+    config.caps.unused_clients = 3;
+    let app = app_with_config(config, dulybound::store::Store::open_in_memory().unwrap(), common::record::Canned::tests_record());
+    let browser = sign_in_with_handle(&app, "sam@example.com", "sam").await;
+    let used = client(&app, "Used", CB).await;
+    code(&app, &browser, &used).await;
+    let mut all = Vec::new();
+    for n in 0..5 {
+        all.push(client(&app, &format!("App {n}"), CB).await);
+    }
+    assert!(known(&app, &used));
+    assert_eq!(all.iter().map(|c| known(&app, c)).collect::<Vec<_>>(), [false, false, true, true, true]);
+}

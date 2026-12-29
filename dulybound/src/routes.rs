@@ -76,6 +76,8 @@ pub struct AppState {
     pub tickets: crate::tickets::Tickets,
     /// Which agents are there, as the MCP server tells it.
     pub presence: crate::presence::Presence,
+    /// Looking deals up at the index, a few at a time.
+    pub lookups: crate::lookups::Lookups,
 }
 
 pub type Shared = Arc<AppState>;
@@ -113,6 +115,7 @@ impl AppState {
     ) -> anyhow::Result<Self> {
         let views = Views::new(config.dev)?;
         Ok(Self {
+            lookups: crate::lookups::Lookups::new(config.caps.lookups_at_once),
             config,
             store,
             views,

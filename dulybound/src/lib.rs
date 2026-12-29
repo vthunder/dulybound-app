@@ -35,6 +35,7 @@ pub mod idp;
 pub mod indexer;
 pub mod limits;
 pub mod listing;
+pub mod lookups;
 pub mod mail;
 pub mod manager;
 pub mod mine;
@@ -54,6 +55,7 @@ pub mod sharing;
 pub mod store;
 pub mod test_hooks;
 pub mod tickets;
+pub mod tidy;
 pub mod verify;
 pub mod views;
 

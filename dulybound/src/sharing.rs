@@ -20,6 +20,12 @@
 //!
 //! Each call carries everything the agent can read of the deal: it replaces
 //! what was sent before.
+//!
+//! How much is kept is limited (`config::Caps`): of one deal, of all of a
+//! person's, and how many deals an agent may share that the public index does
+//! not know. It knows a deal only once its payment is approved, so there are
+//! honest ones; what is shared of a deal it never comes to know goes after a
+//! few days ([`sweep`]).
 
 use std::collections::HashMap;
 
@@ -33,11 +39,12 @@ use tower_cookies::Cookies;
 use crate::error::AppError;
 use crate::money::{agent_call, is_agreement_id, Refusal};
 use crate::routes::{check_csrf, person, redirect, AppState, Shared};
-use crate::store::{Account, Agent, AGENT_CONNECTED};
+use crate::config::days;
+use crate::indexer::IndexError;
+use crate::lookups::{self, Which};
+use crate::store::{Account, Agent, NewShare, ShareCaps, Sharing, AGENT_CONNECTED};
 
 const SHARES_PER_MINUTE: u32 = 120;
-/// The most one call may carry.
-pub const MAX_BYTES: usize = 1024 * 1024;
 const MAX_ENTRIES: usize = 200;
 
 /// What the person's agents shared about one deal.
@@ -79,13 +86,13 @@ pub async fn api_sharing(State(st): State<Shared>, body: String) -> Response {
 
 pub async fn api_share(State(st): State<Shared>, body: String) -> Response {
     match agent_call(&st, &body).await {
-        Ok((agent, account, req)) => keep(&st, &agent, &account, &req),
+        Ok((agent, account, req)) => keep(&st, &agent, &account, &req).await,
         Err(refused) => refused,
     }
 }
 
 /// Keep what an agent shares of a deal.
-pub(crate) fn keep(st: &AppState, agent: &Agent, account: &Account, req: &Value) -> Response {
+pub(crate) async fn keep(st: &AppState, agent: &Agent, account: &Account, req: &Value) -> Response {
     let no = |status, reason, fix, detail: &str| Refusal::new(status, reason, fix, detail).response();
     if agent.state != AGENT_CONNECTED {
         return no(StatusCode::FORBIDDEN, "not_connected", "nobody", "This agent is no longer connected here.");
@@ -112,13 +119,90 @@ pub(crate) fn keep(st: &AppState, agent: &Agent, account: &Account, req: &Value)
     if !entries.as_array().is_some_and(|all| all.len() <= MAX_ENTRIES && all.iter().all(fine)) {
         return no(StatusCode::BAD_REQUEST, "bad_request", "agent", "entries is a list of at most 200, each { n, kind, by, … }.");
     }
-    if terms.map_or(0, |t| t.to_string().len()) + entries.to_string().len() > MAX_BYTES {
-        return no(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "agent", "At most 1 MiB a deal.");
+    let answer = match store(st, agent, account, deal, terms, entries).await {
+        Ok(answer) => answer,
+        Err(e) => return e.into_response(),
+    };
+    let caps = &st.config.caps;
+    match answer {
+        Kept::Sharing(Sharing::Kept) => Json(json!({ "ok": true })).into_response(),
+        Kept::Sharing(Sharing::TooLarge) => {
+            let most = format!("At most {} KiB is kept of a deal, its terms and entries together. Nothing was kept of this call.", caps.share_bytes / 1024);
+            no(StatusCode::PAYLOAD_TOO_LARGE, "too_large", "agent", &most)
+        }
+        Kept::Sharing(Sharing::Full) => {
+            tracing::warn!(account = account.id, agent = agent.id, "an account's shared deals are full");
+            let most = format!("This person's agents have shared {} MB, the most that is kept. Nothing was kept of this call.", caps.account_share_bytes / 1_000_000);
+            no(StatusCode::PAYLOAD_TOO_LARGE, "account_full", "nobody", &most)
+        }
+        Kept::Sharing(Sharing::TooManyUnknown) => {
+            let most = format!("This agent has shared {} deals that are not on the public record yet, the most there may be. Share this one once its payment is approved.", caps.unknown_shares);
+            no(StatusCode::TOO_MANY_REQUESTS, "too_many_unknown", "later", &most)
+        }
+        Kept::NotTold => no(StatusCode::SERVICE_UNAVAILABLE, "record_unavailable", "later", "The record could not be read just now. Nothing was kept. Try again in a moment."),
     }
-    match st.store.add_share(agent.id, account.id, deal, terms, entries, st.now()) {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
-        Err(e) => AppError::from(e).into_response(),
+}
+
+enum Kept {
+    Sharing(Sharing),
+    /// Whether the index knows the deals could not be told.
+    NotTold,
+}
+
+/// The index is asked only when the agent has shared as many deals as it may
+/// that were not known: some may be by now.
+async fn store(st: &AppState, agent: &Agent, account: &Account, deal: &str, terms: Option<&Value>, entries: &Value) -> Result<Kept, AppError> {
+    let caps = &st.config.caps;
+    let most = ShareCaps { deal: caps.share_bytes, account: caps.account_share_bytes, unknown: caps.unknown_shares };
+    let add = |known: bool| st.store.add_share(&NewShare { agent_id: agent.id, account_id: account.id, deal, terms, entries, known, now: st.now() }, &most);
+    let first = add(false)?;
+    if first != Sharing::TooManyUnknown {
+        return Ok(Kept::Sharing(first));
     }
+    let unknown = st.store.unknown_shares_of(agent.id)?;
+    let answers = lookups::deals(st, unknown.iter().map(String::as_str).chain([deal]), Which::Due).await;
+    for (id, _) in answers.iter().filter(|(_, a)| a.is_ok()) {
+        st.store.share_known(id)?;
+    }
+    let again = add(answers.get(deal).is_some_and(Result::is_ok))?;
+    let down = answers.values().any(|a| matches!(a, Err(e) if *e != IndexError::NotFound));
+    Ok(if again == Sharing::TooManyUnknown && down { Kept::NotTold } else { Kept::Sharing(again) })
+}
+
+/// Deletes what was shared of a deal the index still does not know, some days
+/// after it was first shared. An index that does not answer, or has not read
+/// the record of late, says nothing of any deal.
+pub async fn sweep(st: &AppState) {
+    if let Err(e) = sweep_unknown(st).await {
+        tracing::error!("deleting what was shared of deals nobody knows: {e}");
+    }
+}
+
+async fn sweep_unknown(st: &AppState) -> Result<(), AppError> {
+    let until = st.now() - days(st.config.caps.unknown_share_days);
+    let mut dropped = 0;
+    loop {
+        let ids = st.store.unknown_shares(until, lookups::MOST_A_PASS)?;
+        if ids.is_empty() || lookups::read_to(st).await.is_none_or(|at| at < st.now() - 3600) {
+            break;
+        }
+        let answers = lookups::deals(st, ids.iter().map(String::as_str), Which::Now).await;
+        for (id, answer) in &answers {
+            match answer {
+                Ok(_) => st.store.share_known(id)?,
+                Err(IndexError::NotFound) => dropped += st.store.drop_unknown_share(id, until)?,
+                Err(_) => {}
+            }
+        }
+        // It failed to answer for some: the next time, then.
+        if answers.len() < ids.len() || answers.values().any(|a| matches!(a, Err(e) if *e != IndexError::NotFound)) {
+            break;
+        }
+    }
+    if dropped > 0 {
+        tracing::info!("{dropped} shares of deals that never came to be deleted");
+    }
+    Ok(())
 }
 
 // --------------------------------------------------------------------------

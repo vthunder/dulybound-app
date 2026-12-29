@@ -71,6 +71,8 @@ async fn main() -> anyhow::Result<()> {
     // while their sign-in stands.
     tokio::spawn(dulybound::manager::keep_retiring(state.clone()));
     tokio::spawn(dulybound::routes::keep_checking_sessions(state.clone()));
+    // What ran out, and what nobody needs, is deleted.
+    tokio::spawn(dulybound::tidy::keep_tidying(state.clone()));
     if let Some(provider) = &state.config.manager_provider {
         tracing::info!(%provider, "the manager's certs come from the provider that hosts {}", state.config.manager_domain());
         tokio::spawn(dulybound::manager::keep_hosted_certs(state.clone()));

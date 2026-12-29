@@ -554,3 +554,53 @@ async fn the_mcp_server_hears_which_agents_may_act() {
     press(format!("/my/agents/{id}/remove"), &csrf).await;
     assert_eq!(how().await, "gone");
 }
+
+// --------------------------------------------------------------------------
+// How many
+// --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn apps_make_only_so_many_agents_a_day_and_in_all() {
+    let w = world_with(|c| (c.new_agents_a_day, c.app_agents) = (2, 3)).await;
+    let app = &w.app;
+    let (browser, _) = person(&w, "sam@example.com", "sam").await;
+    let access = connected(app, &browser).await.1;
+    let account = app.state.store.account_by_handle("sam").unwrap().unwrap().id;
+    // Asked for at the same moment, they are still counted one by one.
+    let made = futures_util::future::join_all((0..4).map(|_| new_agent(app, &access, None))).await;
+    assert_eq!(made.iter().filter(|r| r.status == StatusCode::OK).count(), 2);
+    let said = new_agent(app, &access, None).await;
+    assert_eq!((said.status, said.json()["error"].clone()), (StatusCode::TOO_MANY_REQUESTS, json!("too_many_new_agents")), "{}", said.body);
+    assert!(said.json()["detail"].as_str().unwrap().contains("2 agents for your person in the last 24 hours"));
+    // Removing one makes no room today.
+    let first = app.state.store.agents(account).unwrap()[0].id;
+    app.state.store.set_agent_state(first, "removed").unwrap();
+    assert_eq!(new_agent(app, &access, None).await.status, StatusCode::TOO_MANY_REQUESTS);
+    // Tomorrow it does, up to three in all.
+    app.state.store.age_history(account, 86_400).unwrap();
+    for _ in 0..2 {
+        let reply = new_agent(app, &access, None).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.body);
+    }
+    app.state.store.age_history(account, 86_400).unwrap();
+    let said = new_agent(app, &access, None).await;
+    assert_eq!((said.status, said.json()["error"].clone()), (StatusCode::FORBIDDEN, json!("too_many_agents")), "{}", said.body);
+    assert!(said.json()["detail"].as_str().unwrap().contains(&format!("{ORIGIN}/my/agents")));
+}
+
+#[tokio::test]
+async fn a_registry_that_takes_no_more_agents_is_not_one_that_is_down() {
+    let w = world().await;
+    let app = &w.app;
+    let (browser, _) = person(&w, "sam@example.com", "sam").await;
+    let access = connected(app, &browser).await.1;
+    w.fake.registry_full.store(true, std::sync::atomic::Ordering::SeqCst);
+    let said = new_agent(app, &access, None).await;
+    assert_eq!((said.status, said.json()["error"].clone()), (StatusCode::FORBIDDEN, json!("registry_full")), "{}", said.body);
+    // And on the connect page.
+    let agent = ask(app, "Scout", "hiring", hiring_wants()).await;
+    let page = allow_link(app, &browser, &agent, "Scout", "budget=500&single_deal=200&min_rating=80").await;
+    assert_eq!(page.status, StatusCode::CONFLICT, "{}", page.body);
+    assert!(page.body.contains("BrowserID has registered as many agents for you as it allows"), "{}", page.body);
+    assert!(!page.body.contains("Try again in a moment"));
+}

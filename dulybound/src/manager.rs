@@ -441,6 +441,9 @@ pub enum Refused {
     /// `409 conflict/agent_revoked`: this agent was cut off, by the person at
     /// their identity provider or by Dulybound. Final.
     CutOff,
+    /// `403 forbidden/registration_refused`: it has as many agents under this
+    /// grant as it takes, retired ones among them.
+    Full,
     /// Anything else, or no answer. The detail is for the log.
     Other(String),
 }
@@ -454,6 +457,7 @@ fn refusal(st: &AppState, e: AgentError) -> Refused {
     match &e {
         AgentError::Registry { status: 422, reason } if reason.contains("grant_not_live") => Refused::GrantNotLive,
         AgentError::Registry { status: 409, reason } if reason.contains("agent_revoked") => Refused::CutOff,
+        AgentError::Registry { status: 403, reason } if reason.contains("registration_refused") && reason.contains("at most") => Refused::Full,
         _ => Refused::Other(e.to_string()),
     }
 }
@@ -462,12 +466,12 @@ fn refusal(st: &AppState, e: AgentError) -> Refused {
 const REGISTRY_WAIT: Duration = Duration::from_secs(15);
 
 /// One at a time for each agent's address: connecting it, and retiring what
-/// it was before.
+/// it was before. (And for each account, making agents: `hosted::make`.)
 #[derive(Default)]
 pub struct Turns(std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
 
 impl Turns {
-    async fn take(&self, identity: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn take(&self, identity: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let turn = {
             let mut turns = self.0.lock().unwrap();
             turns.retain(|_, t| Arc::strong_count(t) > 1);

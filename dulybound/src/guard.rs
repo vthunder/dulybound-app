@@ -7,7 +7,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 
 use crate::config::Config;
-use crate::routes::{path_and_query, redirect, Shared};
+use crate::error::{ApiError, AppError};
+use crate::routes::{path_and_query, redirect, AppState, Shared};
 
 /// What the handle domain's host serves: the identity provider, and what its
 /// one page loads. The site's pages, and anything a session does, are the
@@ -30,6 +31,29 @@ fn policy(config: &Config) -> String {
     )
 }
 
+/// The calls that cost this server a look at the index, or a presentation to
+/// verify, before it knows who calls: how often each address may make them.
+/// Nobody else's calls count against a person who is signed in. (`/internal/`
+/// has its secret; the calls not named here have limits of their own.)
+fn within_limits(st: &AppState, req: &Request, session: Option<&str>) -> bool {
+    let caps = &st.config.caps;
+    let path = req.uri().path();
+    let (call, most) = match path {
+        "/api/directory" => ("directory", caps.directory_per_minute),
+        _ if path.starts_with("/agents/") && path.ends_with("/listing.json") => ("directory", caps.directory_per_minute),
+        "/session/from-presentation" | "/device-authorize/ticket" => ("sign-in", caps.sign_ins_per_minute),
+        "/api/listing/get" | "/api/listing/set" | "/api/deals/share" | "/api/deals/sharing" => ("agent-call", caps.agent_calls_per_minute),
+        "/" | "/directory" | "/feed" | "/adjudicators" => ("page", caps.pages_per_minute),
+        _ if ["/agents/", "/deals/", "/rulings/"].iter().any(|p| path.starts_with(p)) => ("page", caps.pages_per_minute),
+        _ => return true,
+    };
+    // A session there is, not a cookie anybody can make up.
+    if call == "page" && session.is_some_and(|id| matches!(st.store.session(id), Ok(Some(_)))) {
+        return true;
+    }
+    crate::connect::limited(st, req.headers(), call, u32::try_from(most).unwrap_or(u32::MAX)).is_ok()
+}
+
 pub async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Response {
     let host = req.headers().get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or_default().to_lowercase();
     let handles = &st.config.handle_domain;
@@ -40,16 +64,23 @@ pub async fn guard(State(st): State<Shared>, req: Request, next: Next) -> Respon
             _ => StatusCode::NOT_FOUND.into_response(),
         }
     } else {
-        let signed_in = req
+        let session = req
             .headers()
             .get_all(header::COOKIE)
             .iter()
             .filter_map(|v| v.to_str().ok())
-            .any(|v| v.split(';').any(|c| c.trim().split_once('=').is_some_and(|(k, _)| k == st.config.cookie_name())));
+            .find_map(|v| v.split(';').find_map(|c| c.trim().split_once('=').filter(|(k, _)| *k == st.config.cookie_name())))
+            .map(|(_, v)| v.to_string());
         let asset = req.uri().path().starts_with("/static/");
-        let mut res = next.run(req).await;
+        let mut res = if within_limits(&st, &req, session.as_deref()) {
+            next.run(req).await
+        } else if ["/api/", "/session/", "/device-authorize/"].iter().any(|p| req.uri().path().starts_with(p)) {
+            ApiError(AppError::TooManyRequests).into_response()
+        } else {
+            AppError::TooManyRequests.into_response()
+        };
         // A person's own pages are not kept by the browser: gone when they sign out.
-        if signed_in && !asset {
+        if session.is_some() && !asset {
             res.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
         }
         res

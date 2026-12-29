@@ -594,3 +594,50 @@ async fn every_public_page_reads_the_record_not_the_sample() {
         assert!(calls.iter().any(|c| c.starts_with(route)), "no public page called {route}: {calls:?}");
     }
 }
+
+/// A call from this address.
+async fn from(app: &App, method: &str, path: &str, address: &str, cookie: Option<&str>) -> common::Reply {
+    let mut req = axum::http::Request::builder().method(method).uri(path).header("x-forwarded-for", address).header("content-type", "application/json");
+    if let Some(cookie) = cookie {
+        req = req.header("cookie", cookie);
+    }
+    common::send(app, req.body(axum::body::Body::from("{}")).unwrap()).await
+}
+
+#[tokio::test]
+async fn an_address_reads_only_so_many_pages_a_minute_and_a_person_signed_in_any_number() {
+    let mut config = common::config(false);
+    (config.caps.pages_per_minute, config.caps.directory_per_minute) = (5, 7);
+    (config.caps.sign_ins_per_minute, config.caps.agent_calls_per_minute) = (2, 3);
+    let app = common::app_with_config(config, Store::open_in_memory().unwrap(), Canned::tests_record());
+    let ada = sign_in_with_handle(&app, "ada@example.com", "ada").await;
+    for path in ["/", "/directory?q=a", "/feed", "/adjudicators", "/deals/0001"] {
+        assert_eq!(from(&app, "GET", path, "203.0.113.1", None).await.status, StatusCode::OK, "{path}");
+    }
+    // The next is refused before anything is looked up, with a cookie that
+    // was made up or without one.
+    let before = app.indexer.calls().len();
+    let made_up = format!("{}=made-up", ada.cookie.split_once('=').unwrap().0);
+    for path in ["/", "/directory?q=b", "/feed", "/adjudicators", "/deals/0001", "/rulings/0001", "/agents/ada/scribe", "/agents/carol+helper@example.org"] {
+        for cookie in [None, Some(made_up.as_str())] {
+            assert_eq!(from(&app, "GET", path, "203.0.113.1", cookie).await.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        }
+    }
+    assert_eq!(app.indexer.calls().len(), before);
+    // Somebody else, a person signed in, and what costs nothing.
+    assert_eq!(from(&app, "GET", "/feed", "203.0.113.2", None).await.status, StatusCode::OK);
+    for _ in 0..12 {
+        assert_eq!(from(&app, "GET", "/feed", "203.0.113.1", Some(&ada.cookie)).await.status, StatusCode::OK);
+    }
+    assert_eq!(from(&app, "GET", "/healthz", "203.0.113.1", None).await.status, StatusCode::OK);
+
+    // The calls: each with a limit of its own, and a JSON answer.
+    for (method, path, most) in [("GET", "/api/directory", 7), ("POST", "/session/from-presentation", 2), ("POST", "/api/listing/get", 3)] {
+        for _ in 0..most {
+            assert_ne!(from(&app, method, path, "203.0.113.1", None).await.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        }
+        let refused = from(&app, method, path, "203.0.113.1", None).await;
+        assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS, "{path}");
+        assert!(refused.json()["error"].is_string(), "{path}: {}", refused.body);
+    }
+}

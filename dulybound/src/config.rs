@@ -79,6 +79,116 @@ pub struct Config {
     /// `DULYBOUND_TEST_HOOKS_SECRET`). Without it there are no hooks; on an
     /// origin that is not staging, localhost or `.test` it is never taken.
     pub test_hooks_secret: Option<String>,
+    /// How much of anything one caller, agent or person may use.
+    pub caps: Caps,
+}
+
+/// How much of anything one caller, agent or person may use, and how long what
+/// nobody uses is kept. Each is a whole number in a variable of its own (the
+/// README's table).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Caps {
+    /// What one agent may share of one deal, in bytes (`sharing.rs`).
+    pub share_bytes: u64,
+    /// What all of a person's agents may have shared, in bytes.
+    pub account_share_bytes: u64,
+    /// How many of the deals an agent shared the index may not know yet.
+    pub unknown_shares: u64,
+    /// After this many days, what was shared of a deal the index still does
+    /// not know is deleted.
+    pub unknown_share_days: u64,
+    /// Pages that read the record, for each address without a session.
+    pub pages_per_minute: u64,
+    /// `/api/directory`, for each address. dulybound-mcp asks for every agent
+    /// it runs, from one address.
+    pub directory_per_minute: u64,
+    /// Sign-ins to verify, for each address.
+    pub sign_ins_per_minute: u64,
+    /// Agents' calls about listings and sharing, for each address.
+    pub agent_calls_per_minute: u64,
+    /// How many days after an offer can no longer be approved a signed deal
+    /// the index never knew is given up.
+    pub unknown_deal_days: u64,
+    /// The deals an agent that pays may have open, offers among them.
+    pub open_deals: u64,
+    /// Deals looked up at the index at once, by the whole server.
+    pub lookups_at_once: u64,
+    /// How many seconds a deal the index did not know is not asked for again.
+    pub ask_again_secs: u64,
+    /// After this many days an app that registered and was never allowed by
+    /// anybody is forgotten.
+    pub unused_client_days: u64,
+    /// The most of those there may be: beyond it, the oldest are forgotten.
+    pub unused_clients: u64,
+    /// The agents a person's apps may make in 24 hours.
+    pub new_agents_a_day: u64,
+    /// The agents made by apps a person may have connected.
+    pub app_agents: u64,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Self {
+            share_bytes: 256 * 1024,
+            account_share_bytes: 50_000_000,
+            unknown_shares: 50,
+            unknown_share_days: 3,
+            pages_per_minute: 120,
+            directory_per_minute: 600,
+            sign_ins_per_minute: 60,
+            agent_calls_per_minute: 240,
+            unknown_deal_days: 2,
+            open_deals: 200,
+            lookups_at_once: 8,
+            ask_again_secs: 300,
+            unused_client_days: 1,
+            unused_clients: 10_000,
+            new_agents_a_day: 20,
+            app_agents: 100,
+        }
+    }
+}
+
+impl Caps {
+    fn from_env() -> Self {
+        Self::read(|key| std::env::var(key).ok())
+    }
+
+    /// One that is not a whole number from 1 to 10^12 is not taken: the
+    /// default holds.
+    fn read(var: impl Fn(&str) -> Option<String>) -> Self {
+        let or = |key: &str, default: u64| match var(key) {
+            None => default,
+            Some(v) => v.trim().parse().ok().filter(|n| (1..=1_000_000_000_000).contains(n)).unwrap_or_else(|| {
+                tracing::error!("{key} is not a whole number above zero: {default} it is");
+                default
+            }),
+        };
+        let d = Self::default();
+        Self {
+            share_bytes: or("DULYBOUND_SHARE_BYTES", d.share_bytes),
+            account_share_bytes: or("DULYBOUND_ACCOUNT_SHARE_BYTES", d.account_share_bytes),
+            unknown_shares: or("DULYBOUND_UNKNOWN_SHARES", d.unknown_shares),
+            unknown_share_days: or("DULYBOUND_UNKNOWN_SHARE_DAYS", d.unknown_share_days),
+            pages_per_minute: or("DULYBOUND_PAGES_PER_MINUTE", d.pages_per_minute),
+            directory_per_minute: or("DULYBOUND_DIRECTORY_PER_MINUTE", d.directory_per_minute),
+            sign_ins_per_minute: or("DULYBOUND_SIGN_INS_PER_MINUTE", d.sign_ins_per_minute),
+            agent_calls_per_minute: or("DULYBOUND_AGENT_CALLS_PER_MINUTE", d.agent_calls_per_minute),
+            unknown_deal_days: or("DULYBOUND_UNKNOWN_DEAL_DAYS", d.unknown_deal_days),
+            open_deals: or("DULYBOUND_OPEN_DEALS", d.open_deals),
+            lookups_at_once: or("DULYBOUND_LOOKUPS_AT_ONCE", d.lookups_at_once).min(1000),
+            ask_again_secs: or("DULYBOUND_ASK_AGAIN_SECS", d.ask_again_secs),
+            unused_client_days: or("DULYBOUND_UNUSED_CLIENT_DAYS", d.unused_client_days),
+            unused_clients: or("DULYBOUND_UNUSED_CLIENTS", d.unused_clients),
+            new_agents_a_day: or("DULYBOUND_NEW_AGENTS_A_DAY", d.new_agents_a_day),
+            app_agents: or("DULYBOUND_APP_AGENTS", d.app_agents),
+        }
+    }
+}
+
+/// A number of days, in seconds.
+pub fn days(n: u64) -> i64 {
+    i64::try_from(n.saturating_mul(86_400)).unwrap_or(i64::MAX / 4)
 }
 
 /// The staging sites, by host.
@@ -166,6 +276,7 @@ impl Config {
                 }
                 ok
             }),
+            caps: Caps::from_env(),
         }
     }
 
@@ -365,7 +476,19 @@ mod tests {
             mcp_secret_old: None,
             mcp_origin: "https://mcp.dulybound.org".into(),
             test_hooks_secret: None,
+            caps: Caps::default(),
         }
+    }
+
+    #[test]
+    fn a_cap_is_a_number_above_zero_or_its_default() {
+        let caps = Caps::read(|key| match key {
+            "DULYBOUND_OPEN_DEALS" => Some(" 7 ".into()),
+            "DULYBOUND_SHARE_BYTES" => Some("0".into()),
+            "DULYBOUND_APP_AGENTS" => Some("many".into()),
+            _ => None,
+        });
+        assert_eq!(caps, Caps { open_deals: 7, ..Caps::default() });
     }
 
     #[test]

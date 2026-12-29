@@ -901,8 +901,8 @@ pub async fn to_payments() -> Response {
     crate::routes::redirect("/payments")
 }
 
-/// The record's rows for every deal in the ledger: the person's latest in one
-/// call, and any other one by itself.
+/// The record's rows for the deals in the ledger that were paid or are to be:
+/// the person's latest in one call, and any other one by itself.
 async fn ledger_rows(st: &AppState, session: &Session, mine: &Mine) -> Result<HashMap<String, Value>, Fail> {
     let mut rows = HashMap::new();
     if mine.ledger.is_empty() {
@@ -912,13 +912,13 @@ async fn ledger_rows(st: &AppState, session: &Session, mine: &Mine) -> Result<Ha
     for row in r.agreements(&mine.grantor, Some("grantor"), None, INDEXER_MAX, None).await?.rows {
         rows.insert(text(&row, "id").to_string(), row);
     }
-    for c in &mine.ledger {
-        if rows.contains_key(&c.agreement_id) {
-            continue;
-        }
-        match r.agreement(&c.agreement_id).await {
+    // One that ended with nothing to pay is not shown.
+    let shown = mine.ledger.iter().filter(|c| c.paid_at.is_some() || c.ended_at.is_none());
+    let missing: Vec<&str> = shown.map(|c| c.agreement_id.as_str()).filter(|id| !rows.contains_key(*id)).collect();
+    for (id, answer) in crate::lookups::deals(st, missing, crate::lookups::Which::All).await {
+        match answer {
             Ok(row) => {
-                rows.insert(c.agreement_id.clone(), row);
+                rows.insert(id, row);
             }
             Err(crate::indexer::IndexError::NotFound) => {}
             Err(e) => return Err(e.into()),

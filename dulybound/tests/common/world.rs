@@ -53,6 +53,8 @@ pub struct Fake {
     pub grant_withdrawn: AtomicBool,
     /// The registry answers 503 to everything.
     pub registry_down: AtomicBool,
+    /// It takes no agent it has not registered before.
+    pub registry_full: AtomicBool,
     /// The bits set on its list: what each retired registration carried.
     pub bits: Mutex<HashSet<u64>>,
     /// Milliseconds `register` takes before it acts, and `retire` after.
@@ -173,6 +175,10 @@ pub async fn registry_register(State(f): State<Arc<Fake>>, headers: HeaderMap, b
         f.registrations.lock().unwrap().remove(&key);
     }
     let mut regs = f.registrations.lock().unwrap();
+    if f.registry_full.load(Ordering::SeqCst) && !regs.contains_key(&key) {
+        let said = json!({ "error": "forbidden", "reason": "registration_refused", "error_description": "at most 256 agents are registered under one manager" });
+        return (StatusCode::FORBIDDEN, Json(said));
+    }
     let next = 77 + (regs.len() + f.bits.lock().unwrap().len()) as u64;
     let registration = regs
         .entry(key)
@@ -245,6 +251,7 @@ pub async fn start_fake() -> Arc<Fake> {
         retired: Mutex::new(HashSet::new()),
         grant_withdrawn: AtomicBool::new(false),
         registry_down: AtomicBool::new(false),
+        registry_full: AtomicBool::new(false),
         bits: Mutex::default(),
         slow_register: Default::default(),
         slow_retire: Default::default(),
@@ -282,8 +289,14 @@ impl World {
 }
 
 pub async fn world() -> World {
+    world_with(|_| {}).await
+}
+
+/// With these caps changed.
+pub async fn world_with(change: impl FnOnce(&mut dulybound::config::Caps)) -> World {
     let fake = start_fake().await;
     let mut config = config(false);
+    change(&mut config.caps);
     config.broker_domain = fake.domain.clone();
     let app = app_with_config(config, Store::open_in_memory().unwrap(), record::Canned::tests_record());
     // The registry signs registrations under its host name.

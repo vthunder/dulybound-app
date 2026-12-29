@@ -154,6 +154,9 @@ impl Agent {
 }
 
 mod issued;
+mod kept;
+
+pub use kept::{NewShare, ShareCaps, Sharing};
 pub use issued::{Browser, NewIssue, Retirement, ISSUED_AGENT, ISSUED_BROWSER, ISSUED_SERVICE};
 
 pub const AGENT_CONNECTED: &str = "connected";
@@ -299,6 +302,12 @@ pub struct Commitment {
     pub ended_at: Option<i64>,
     /// It ended with no dispute: the adjudicator's fee was never charged.
     pub fee_released: bool,
+    /// The index was seen to have it.
+    pub known: bool,
+    /// Until when the offer stood. `None`: nobody said.
+    pub offer_until: Option<i64>,
+    /// Since when the index was seen not to have it, though the offer had ended.
+    pub missing_since: Option<i64>,
     /// Paid with test money.
     pub test: bool,
 }
@@ -816,6 +825,29 @@ const MIGRATIONS: &[&str] = &[
     // Those from before do not: they end, and people sign in again.
     "ALTER TABLE sessions ADD COLUMN status_refs TEXT",
     "DELETE FROM sessions WHERE status_refs IS NULL",
+    // What was shared of a deal: when first, and whether the index was seen
+    // to have the deal. (Not known for those from before: looked up in time.)
+    "ALTER TABLE deal_shares ADD COLUMN known INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE deal_shares ADD COLUMN first_at INTEGER NOT NULL DEFAULT 0",
+    "UPDATE deal_shares SET first_at = updated_at WHERE first_at = 0",
+    "CREATE INDEX IF NOT EXISTS idx_deal_shares_account ON deal_shares(account_id)",
+    "CREATE INDEX IF NOT EXISTS idx_deal_shares_unknown ON deal_shares(first_at) WHERE known = 0",
+    // The directory in order, without reading the listings.
+    "CREATE INDEX IF NOT EXISTS idx_listings_shown ON listings(listed, updated_at, agent_id, kind)",
+    // A signed deal the index never has is given up some time after its offer
+    // ended (`money::refresh_ledger`). NULL: when that is was not said.
+    "ALTER TABLE reservations ADD COLUMN offer_until INTEGER",
+    "ALTER TABLE commitments ADD COLUMN offer_until INTEGER",
+    "ALTER TABLE commitments ADD COLUMN known INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE commitments ADD COLUMN missing_since INTEGER",
+    // When somebody first allowed an app. Those from before that ever had a
+    // code or a token were allowed; the others never were.
+    "ALTER TABLE oauth_clients ADD COLUMN used_at INTEGER",
+    "UPDATE oauth_clients SET used_at = created_at WHERE used_at IS NULL
+        AND client_id IN (SELECT client_id FROM mcp_codes UNION SELECT client_id FROM mcp_tokens)",
+    "CREATE INDEX IF NOT EXISTS idx_oauth_clients_unused ON oauth_clients(created_at) WHERE used_at IS NULL",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_codes_client ON mcp_codes(client_id)",
+    "CREATE INDEX IF NOT EXISTS idx_mcp_tokens_client ON mcp_tokens(client_id)",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -855,6 +887,10 @@ pub struct Weigh<'a> {
     pub month: (i64, i64),
     pub now: i64,
     pub expires_at: i64,
+    /// Until when the offer stands, as the agent says; a hold may end sooner.
+    pub offer_until: Option<i64>,
+    /// The deals the agent may have open, offers among them.
+    pub most_open: u64,
     /// It names an adjudicator that is not Dulybound's: only the person allows it.
     pub stranger_rules: bool,
     /// Only say how it would be weighed: nothing is held.
@@ -869,6 +905,8 @@ pub enum Weighed {
     Over { limit: bool, budget: bool },
     /// It is inside the limits, and somebody unknown would rule its disputes.
     StrangerRules,
+    /// The agent has as many deals open as it may.
+    TooMany,
 }
 
 const GRANT_COLUMNS: &str = "account_id, audience, pair, cap, allowed_at, expires_at, withdrawn_at, withdrawn_where";
@@ -963,7 +1001,7 @@ fn request_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Request> {
 
 const COMMITMENT_COLUMNS: &str = "id, account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee, \
                                   adjudicator_fee, contribution, total, request_id, at, version, payment, held, \
-                                  hold_expires_at, paid_at, ended_at, fee_released, test";
+                                  hold_expires_at, paid_at, ended_at, fee_released, test, known, offer_until, missing_since";
 
 fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
     Ok(Commitment {
@@ -988,10 +1026,25 @@ fn commitment_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Commitment> {
         ended_at: r.get(18)?,
         fee_released: r.get::<_, i64>(19)? != 0,
         test: r.get::<_, i64>(20)? != 0,
+        known: r.get(21)?,
+        offer_until: r.get(22)?,
+        missing_since: r.get(23)?,
     })
 }
 
 const LISTING_COLUMNS: &str = "agent_id, summary, kind, offers, terms, listed, updated_at, updated_by";
+
+/// The directory's agents in order: `?1` what to look for, `?2` the kind, `?3`
+/// how many, `?4` the world.
+fn directory_sql(q: &str) -> String {
+    let matching = if q.is_empty() { "?1 = ''" } else { "instr(lower(a.display || ' ' || l.summary || ' ' || l.offers), lower(?1)) > 0" };
+    format!(
+        "SELECT a.id, a.identity FROM listings l JOIN agents a ON a.id = l.agent_id
+          WHERE l.listed = 1 AND a.state = 'connected' AND a.paused = 0 AND {matching}
+            AND (?2 = '' OR l.kind = ?2) AND a.world = ?4
+          ORDER BY l.updated_at DESC, a.id DESC LIMIT ?3"
+    )
+}
 
 fn listing_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Listing> {
     listing_from_row_at(r, 0)
@@ -1447,35 +1500,6 @@ impl Store {
         Ok(())
     }
 
-    /// Keep what an agent sent about a deal, in place of what it sent
-    /// before. Terms it can no longer read do not take away those it could.
-    pub fn add_share(&self, agent_id: i64, account_id: i64, deal: &str, terms: Option<&serde_json::Value>, entries: &serde_json::Value, now: i64) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO deal_shares (agent_id, agreement_id, account_id, terms, entries, updated_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT (agent_id, agreement_id) DO UPDATE SET terms = coalesce(?4, terms), entries = ?5, updated_at = ?6",
-            params![agent_id, deal, account_id, terms.map(|t| t.to_string()), entries.to_string(), now],
-        )?;
-        Ok(())
-    }
-
-    /// What an account's agents sent about one deal (one row per agent).
-    pub fn shares(&self, account_id: i64, deal: &str) -> rusqlite::Result<Vec<Share>> {
-        let conn = self.conn.lock().unwrap();
-        let mut stmt = conn.prepare(
-            "SELECT agent_id, terms, entries, updated_at FROM deal_shares WHERE agreement_id = ?1 AND account_id = ?2 ORDER BY agent_id",
-        )?;
-        let rows = stmt.query_map(params![deal, account_id], |r| {
-            Ok(Share {
-                agent_id: r.get(0)?,
-                terms: r.get::<_, Option<String>>(1)?.map(json_column),
-                entries: json_column(r.get(2)?),
-                updated_at: r.get(3)?,
-            })
-        })?;
-        rows.collect()
-    }
-
     // ------------------------------------------------------------------
     // Listings
     // ------------------------------------------------------------------
@@ -1508,28 +1532,15 @@ impl Store {
         Ok(())
     }
 
-    /// The listings shown in the directory: listed, of an agent that is
-    /// connected and not paused, most recently changed first. `q` matches
-    /// the agent's name, the summary and the offers; `kind` is exact.
-    pub fn directory(&self, world: &str, q: &str, kind: &str, limit: u32, offset: u32) -> rusqlite::Result<(Vec<(Agent, Listing)>, bool)> {
+    /// The agents shown in the directory, by row and identity: listed,
+    /// connected and not paused, most recently changed first. `q` matches the
+    /// agent's name, the summary and the offers; `kind` is exact. The listings
+    /// themselves are read only to look for `q` in them.
+    pub fn directory(&self, world: &str, q: &str, kind: &str, limit: u32) -> rusqlite::Result<Vec<(i64, String)>> {
         let conn = self.conn.lock().unwrap();
-        let columns = AGENT_COLUMNS.split(", ").map(|c| format!("a.{}", c.trim())).collect::<Vec<_>>().join(", ");
-        let listing_columns = LISTING_COLUMNS.split(", ").map(|c| format!("l.{}", c.trim())).collect::<Vec<_>>().join(", ");
-        let mut stmt = conn.prepare(&format!(
-            "SELECT {columns}, {listing_columns} FROM listings l JOIN agents a ON a.id = l.agent_id
-              WHERE l.listed = 1 AND a.state = 'connected' AND a.paused = 0
-                AND (?1 = '' OR instr(lower(a.display || ' ' || l.summary || ' ' || l.offers), lower(?1)) > 0)
-                AND (?2 = '' OR l.kind = ?2) AND a.world = ?5
-              ORDER BY l.updated_at DESC, a.id DESC LIMIT ?3 OFFSET ?4"
-        ))?;
-        let n = AGENT_COLUMNS.split(',').count();
-        let rows = stmt.query_map(params![q, kind, limit as i64 + 1, offset as i64, world], |r| {
-            Ok((agent_from_row(r)?, listing_from_row_at(r, n)?))
-        })?;
-        let mut rows: Vec<(Agent, Listing)> = rows.collect::<rusqlite::Result<_>>()?;
-        let more = rows.len() > limit as usize;
-        rows.truncate(limit as usize);
-        Ok((rows, more))
+        let mut stmt = conn.prepare(&directory_sql(q))?;
+        let rows = stmt.query_map(params![q, kind, limit, world], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect()
     }
 
     /// How many listings the directory shows.
@@ -1761,15 +1772,17 @@ impl Store {
     // The ledger of committed deals
     // ------------------------------------------------------------------
 
-    /// Write an approved deal (v2). False when this agent's row for the
+    /// Write a signed deal (v2); how long its offer stands is taken from its
+    /// hold. False when this agent's row for the
     /// agreement was already there (nothing is written twice).
     pub fn add_commitment(&self, new: &NewCommitment<'_>) -> rusqlite::Result<bool> {
         let conn = self.conn.lock().unwrap();
         let n = conn.execute(
             "INSERT OR IGNORE INTO commitments (account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee,
                                                 adjudicator_fee, contribution, total, request_id, at, version, payment, held,
-                                                hold_expires_at, test)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                                                hold_expires_at, test, offer_until)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     (SELECT offer_until FROM reservations WHERE agent_id = ?2 AND agreement_id = ?3))",
             params![
                 new.account_id,
                 new.agent_id,
@@ -1883,6 +1896,9 @@ impl Store {
     pub fn weigh(&self, w: &Weigh) -> rusqlite::Result<Weighed> {
         let mut conn = self.conn.lock().unwrap();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !kept::may_open(&tx, w.agent_id, w.agreement_id, w.most_open)? {
+            return Ok(Weighed::TooMany);
+        }
         let allowed: Option<i64> = tx
             .query_row(
                 "SELECT id FROM requests WHERE agent_id = ?1 AND state = 'allowed' AND used_at IS NULL
@@ -1918,10 +1934,11 @@ impl Store {
         }
         // One that is signed is counted already.
         tx.execute(
-            "INSERT INTO reservations (agent_id, agreement_id, counterparty, total, title, created_at, expires_at, test)
-             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE NOT EXISTS (SELECT 1 FROM commitments WHERE agent_id = ?1 AND agreement_id = ?2)
-             ON CONFLICT (agent_id, agreement_id) WHERE agreement_id != '' DO UPDATE SET total = excluded.total, expires_at = excluded.expires_at",
-            params![w.agent_id, w.agreement_id, w.counterparty, w.total as i64, w.title, w.now, w.expires_at, w.test as i64],
+            "INSERT INTO reservations (agent_id, agreement_id, counterparty, total, title, created_at, expires_at, test, offer_until)
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9 WHERE NOT EXISTS (SELECT 1 FROM commitments WHERE agent_id = ?1 AND agreement_id = ?2)
+             ON CONFLICT (agent_id, agreement_id) WHERE agreement_id != '' DO UPDATE SET total = excluded.total, expires_at = excluded.expires_at,
+                 offer_until = max(offer_until, excluded.offer_until)",
+            params![w.agent_id, w.agreement_id, w.counterparty, w.total as i64, w.title, w.now, w.expires_at, w.test as i64, w.offer_until],
         )?;
         tx.commit()?;
         Ok(Weighed::Held { allowed_by: allowed })
@@ -2232,15 +2249,6 @@ impl Store {
         Ok(Some(id))
     }
 
-    pub fn add_oauth_client(&self, client_id: &str, name: &str, redirect_uris: &[String]) -> rusqlite::Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO oauth_clients (client_id, name, redirect_uris, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![client_id, name, serde_json::to_string(redirect_uris).unwrap_or_default(), Self::now()],
-        )?;
-        Ok(())
-    }
-
     pub fn oauth_client(&self, client_id: &str) -> rusqlite::Result<Option<OAuthClient>> {
         let conn = self.conn.lock().unwrap();
         conn.query_row(
@@ -2260,6 +2268,7 @@ impl Store {
 
     pub fn add_oauth_code(&self, hash: &str, code: &OAuthCode) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE oauth_clients SET used_at = ?2 WHERE client_id = ?1 AND used_at IS NULL", params![code.client_id, Self::now()])?;
         conn.execute(
             "INSERT INTO mcp_codes (hash, client_id, account_id, redirect_uri, challenge, expires_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![hash, code.client_id, code.account_id, code.redirect_uri, code.challenge, code.expires_at],
@@ -2431,6 +2440,63 @@ mod tests {
         assert_eq!(a.address, "ada@example.com");
         assert_eq!(a.domain(), "example.com");
         assert_eq!((a.handle, a.show_domain), (None, false));
+    }
+
+    #[test]
+    fn a_database_from_before_the_caps_opens_with_what_it_had() {
+        let path = std::env::temp_dir().join(format!("dulybound-before-caps-{}.sqlite", std::process::id()));
+        std::fs::remove_file(&path).ok();
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(SCHEMA).unwrap();
+            for migration in MIGRATIONS.iter().take_while(|m| !m.contains("deal_shares ADD COLUMN known")) {
+                let _ = conn.execute(migration, []);
+            }
+            conn.execute_batch(
+                "INSERT INTO accounts (id, address, handle, created_at) VALUES (1, 'ada@example.com', 'ada', 5);
+                 INSERT INTO agents (id, identity, account_id, name, display, label, kind, limits, registration, public_key, holder, created_at, updated_at)
+                     VALUES (1, 'ada+scout@h.test', 1, 'scout', 'Scout', '', 'hiring', '{}', 'r', 'k', 'h', 5, 5);
+                 INSERT INTO deal_shares (agent_id, agreement_id, account_id, terms, entries, updated_at) VALUES (1, 'agr_a', 1, '{\"title\":\"x\"}', '[]', 77);
+                 INSERT INTO commitments (account_id, agent_id, agreement_id, counterparty, currency, price, paymaster_fee, adjudicator_fee, contribution, total, at, version)
+                     VALUES (1, 1, 'agr_a', 'bo@h.test', 'USD', 100, 1, 5, 0, 106, 50, 2);
+                 INSERT INTO reservations (agent_id, agreement_id, counterparty, total, title, created_at, expires_at) VALUES (1, 'agr_b', 'bo@h.test', 7, '', 5, 60);
+                 INSERT INTO oauth_clients VALUES ('by-token', 'A', '[]', 5), ('by-code', 'B', '[]', 5), ('never', 'C', '[]', 5);
+                 INSERT INTO mcp_codes (hash, client_id, account_id, redirect_uri, challenge, expires_at) VALUES ('c', 'by-code', 1, '', '', 10);
+                 INSERT INTO mcp_tokens (hash, kind, client_id, account_id, created_at, expires_at) VALUES ('t', 'refresh', 'by-token', 1, 5, 10);",
+            )
+            .unwrap();
+        }
+        // Every open does the same.
+        for _ in 0..2 {
+            let s = Store::open(&path).unwrap();
+            let c = s.commitment(1, "agr_a").unwrap().unwrap();
+            assert_eq!((c.total, c.known, c.offer_until, c.missing_since, c.ended_at), (106, false, None, None, None));
+            assert_eq!(s.shares(1, "agr_a").unwrap()[0].terms.as_ref().unwrap()["title"], "x");
+            assert!(s.unknown_shares(76, 9).unwrap().is_empty());
+            assert_eq!(s.unknown_shares(77, 9).unwrap(), ["agr_a"]);
+            assert_eq!(s.stale_holds(1, 60).unwrap(), [(1, "agr_b".to_string())]);
+        }
+        let s = Store::open(&path).unwrap();
+        s.delete_expired(10 * 86_400, 86_400).unwrap();
+        // Their code and token went; that they were allowed did not.
+        s.delete_expired(20 * 86_400, 86_400).unwrap();
+        assert_eq!(["by-token", "by-code", "never"].map(|c| s.oauth_client(c).unwrap().is_some()), [true, true, false]);
+        assert!(s.any_oauth_token("t", "refresh").unwrap().is_none());
+        drop(s);
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn the_directory_is_put_in_order_without_reading_the_listings() {
+        let s = Store::open_in_memory().unwrap();
+        let conn = s.conn.lock().unwrap();
+        let plan = |sql: &str| -> String {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let rows = stmt.query_map(params!["", "", 5, "live"], |r| r.get::<_, String>(3)).unwrap();
+            rows.map(Result::unwrap).collect::<Vec<_>>().join("; ")
+        };
+        let found = plan(&directory_sql(""));
+        assert!(found.contains("USING COVERING INDEX idx_listings_shown"), "{found}");
     }
 
     /// Every table that names an account or an agent is emptied of a removed

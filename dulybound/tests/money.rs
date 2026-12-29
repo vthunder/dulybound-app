@@ -56,7 +56,10 @@ async fn scene() -> Scene {
 }
 
 async fn scene_named(name: &str) -> Scene {
-    let w = world().await;
+    scene_in(world().await, name).await
+}
+
+async fn scene_in(w: World, name: &str) -> Scene {
     let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
     let wallet = wallet(&w.app, &browser).await;
     allow_dulybound(&w, &browser, &wallet).await;
@@ -1297,4 +1300,178 @@ async fn another_adjudicator_for_a_signed_deal_is_asked_about() {
     assert_eq!(ask(&d).await["error"], "new_adjudicator");
     d["replace"] = json!(false);
     assert_eq!(ask(&d).await["error"], "unknown_adjudicator");
+}
+
+// --------------------------------------------------------------------------
+// Deals the index does not know
+// --------------------------------------------------------------------------
+
+const HOUR: i64 = 3_600;
+
+impl Scene {
+    /// Ask before signing the deal with this id, whose offer stands until `until`.
+    async fn check_until(&self, id: &str, price: &str, until: i64) -> Value {
+        let mut d = deal(price);
+        d["id"] = json!(id);
+        d["expires_at"] = json!(until);
+        self.call("/api/agents/check", json!({ "deal": d })).await.json()
+    }
+
+    /// Whether the deal still counts, after the person looked at their payments.
+    async fn counts(&self, id: &str) -> bool {
+        self.page("/payments").await;
+        self.app().state.store.commitment(self.agent_id(), id).unwrap().unwrap().ended_at.is_none()
+    }
+}
+
+#[tokio::test]
+async fn a_signed_deal_that_was_never_approved_is_given_up_some_days_after_its_offer_ended() {
+    let s = scene().await;
+    let app = s.app();
+    // The offer stands for ten days, longer than any hold.
+    let (id, end) = (fresh_id(), app.state.now() + 10 * DAY);
+    assert_eq!(s.check_until(&id, "100.00", end).await["ok"], true);
+    assert_eq!(s.sign(&id, "100.00").await.status, StatusCode::OK);
+    app.set_time(end + HOUR / 2);
+    assert!(s.counts(&id).await, "it can still be approved");
+    app.set_time(end + HOUR + 60);
+    assert!(s.counts(&id).await);
+    app.set_time(end + HOUR + 2 * DAY - 60);
+    assert!(s.counts(&id).await);
+
+    // An index that does not answer, or is behind, says nothing of it.
+    app.set_time(end + HOUR + 2 * DAY + HOUR);
+    app.indexer.set_down(true);
+    get(app, "/payments", Some(&s.browser)).await;
+    app.indexer.set_down(false);
+    app.indexer.set_behind(3 * DAY);
+    assert!(s.counts(&id).await);
+    app.advance(HOUR);
+    app.indexer.set_behind(0);
+    assert!(!s.counts(&id).await);
+    let (row, now) = (app.state.store.commitment(s.agent_id(), &id).unwrap().unwrap(), app.state.now());
+    assert_eq!(app.state.store.committed_between(s.agent_id(), row.at - 1, now, true).unwrap(), 0);
+    // Should the agent say again that it signed it, it counts again.
+    assert_eq!(s.sign(&id, "100.00").await.status, StatusCode::OK);
+    assert!(app.state.store.committed_between(s.agent_id(), row.at - 1, now, true).unwrap() > 0);
+}
+
+#[tokio::test]
+async fn a_deal_first_missed_late_is_looked_for_a_day_longer() {
+    let s = scene().await;
+    let (id, end) = (fresh_id(), s.app().state.now() + DAY);
+    assert_eq!(s.check_until(&id, "100.00", end).await["ok"], true);
+    assert_eq!(s.sign(&id, "100.00").await.status, StatusCode::OK);
+    // Nobody looked for a week.
+    s.app().set_time(end + 7 * DAY);
+    assert!(s.counts(&id).await);
+    s.app().advance(DAY / 2);
+    assert!(s.counts(&id).await);
+    s.app().advance(DAY / 2 + 60);
+    assert!(!s.counts(&id).await);
+}
+
+#[tokio::test]
+async fn an_offer_may_give_any_number_as_its_end() {
+    let s = scene().await;
+    for until in [i64::MIN, 0, i64::MAX] {
+        let id = fresh_id();
+        assert_eq!(s.check_until(&id, "10.00", until).await["ok"], true);
+        assert_eq!(s.sign(&id, "10.00").await.status, StatusCode::OK);
+        assert!(s.counts(&id).await);
+    }
+    for _ in 0..3 {
+        s.app().advance(2 * DAY);
+        s.page("/payments").await;
+    }
+}
+
+#[tokio::test]
+async fn a_deal_the_index_once_had_is_never_given_up() {
+    let mut s = scene().await;
+    let id = s.signed("seen");
+    assert_eq!(s.check_until(&id, "100.00", s.app().state.now() + HOUR).await["ok"], true);
+    assert_eq!(s.sign(&id, "100.00").await.status, StatusCode::OK);
+    assert!(s.counts(&id).await);
+    s.canned.agreements.retain(|r| r["id"] != id.as_str());
+    s.app().indexer.set(s.canned.clone());
+    for _ in 0..4 {
+        s.app().advance(20 * DAY);
+        assert!(s.counts(&id).await);
+    }
+}
+
+#[tokio::test]
+async fn a_deal_whose_offer_nobody_dated_counts_until_its_month_is_over() {
+    let s = scene().await;
+    // Signed on the first of a month.
+    let first = dulybound::paymaster::month_of(s.app().state.now()).1;
+    s.app().set_time(first + HOUR);
+    let id = fresh_id();
+    assert_eq!(s.check_as(&id, "100.00").await["ok"], true);
+    assert_eq!(s.sign(&id, "100.00").await.status, StatusCode::OK);
+    let next = dulybound::paymaster::month_of(first + HOUR).1;
+    for at in [first + 12 * DAY, first + 20 * DAY, next - HOUR] {
+        s.app().set_time(at);
+        assert!(s.counts(&id).await);
+    }
+    for at in [next + 2 * HOUR, next + 3 * DAY] {
+        s.app().set_time(at);
+        s.counts(&id).await;
+    }
+    assert!(!s.counts(&id).await);
+}
+
+#[tokio::test]
+async fn an_agent_has_only_so_many_deals_open() {
+    let s = scene_in(world_with(|c| c.open_deals = 3).await, "Scout").await;
+    let ids: Vec<String> = (0..4).map(|_| fresh_id()).collect();
+    for id in &ids[..3] {
+        assert_eq!(s.check_as(id, "10.00").await["ok"], true);
+    }
+    // Two of them signed, one an offer: a fourth is refused, plainly, and
+    // the person is not asked. The three go on.
+    assert_eq!(s.sign(&ids[0], "10.00").await.status, StatusCode::OK);
+    assert_eq!(s.sign(&ids[1], "10.00").await.status, StatusCode::OK);
+    let refused = s.check_as(&ids[3], "300.00").await;
+    assert_eq!((refused["ok"].clone(), refused["error"].clone()), (json!(false), json!("too_many_open_deals")), "{refused}");
+    assert!(refused["detail"].as_str().unwrap().contains("3 deals and offers open"), "{refused}");
+    assert_eq!(s.check_as(&ids[2], "10.00").await["ok"], true);
+    assert_eq!(s.sign(&ids[2], "10.00").await.status, StatusCode::OK, "one that was let through always counts");
+    // Signed without asking: told to say so again later.
+    let later = s.sign(&ids[3], "10.00").await;
+    assert_eq!((later.status, later.json()["error"].clone()), (StatusCode::TOO_MANY_REQUESTS, json!("too_many_open_deals")));
+    // One of them ends: there is room for one.
+    assert!(s.app().state.store.void_commitment(s.agent_id(), &ids[0], s.app().state.now()).unwrap());
+    assert_eq!(s.check_as(&ids[3], "10.00").await["ok"], true);
+    assert_eq!(s.check("10.00").await["error"], "too_many_open_deals");
+}
+
+#[tokio::test]
+async fn deals_are_looked_up_a_few_at_a_time_and_unknown_ones_not_again_at_once() {
+    let s = scene().await;
+    let ids: Vec<String> = (0..30).map(|_| fresh_id()).collect();
+    for id in &ids {
+        assert_eq!(s.sign(id, "10.00").await.status, StatusCode::OK);
+    }
+    let asked = || ids.iter().map(|id| s.app().indexer.asked_for(id)).sum::<usize>();
+    assert_eq!(asked(), 0);
+    s.app().indexer.set_slow(20);
+    s.app().state.store.commitments(s.account_id()).unwrap();
+    dulybound::money::refresh_ledger(&s.app().state, s.account_id()).await.unwrap();
+    assert_eq!(asked(), 30);
+    assert!((2..=8).contains(&s.app().indexer.peak()), "{} at once", s.app().indexer.peak());
+    s.app().indexer.set_slow(0);
+    for page in ["/overview", "/payments", "/payments"] {
+        s.page(page).await;
+    }
+    assert_eq!(asked(), 30);
+    s.app().advance(6 * 60);
+    s.page("/payments").await;
+    assert_eq!(asked(), 60);
+    // An index that is down is not asked thirty times.
+    s.app().advance(6 * 60);
+    s.app().indexer.set_down(true);
+    get(s.app(), "/payments", Some(&s.browser)).await;
+    assert!(asked() <= 60 + 16, "{}", asked());
 }

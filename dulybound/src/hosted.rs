@@ -56,6 +56,7 @@ use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::config::days;
 use crate::error::AppError;
 use crate::idp::agent_holder;
 use crate::limits;
@@ -165,6 +166,12 @@ pub enum NotMade {
     NotAllowed,
     /// The registry could not be reached; nothing was made.
     Unreachable,
+    /// As many as may be were made in the last 24 hours.
+    TooManyToday,
+    /// The person has as many as they may.
+    TooMany,
+    /// The registry takes no more agents for the person.
+    RegistryFull,
     /// The name given cannot be an address: why.
     BadName(String),
     Failed(AppError),
@@ -188,6 +195,15 @@ impl From<rusqlite::Error> for NotMade {
 pub async fn make(st: &AppState, account: &Account, standing: &Standing, client: &str, named: Option<&str>) -> Result<Agent, NotMade> {
     let handle = account.handle.clone().ok_or_else(|| AppError::Internal("an account without a handle".into()))?;
     let owner = format!("{handle}@{}", st.config.handle_domain);
+    // One at a time for each person, so that they are counted one by one.
+    let _turn = st.turns.take(&format!("account {}", account.id)).await;
+    let caps = &st.config.caps;
+    if hosted_agents(st, account.id)?.len() as u64 >= caps.app_agents {
+        return Err(NotMade::TooMany);
+    }
+    if st.store.made_by_apps(account.id, days(1))? >= caps.new_agents_a_day {
+        return Err(NotMade::TooManyToday);
+    }
     let (name, display, identity) = next_name(st, &handle, named)?.map_err(NotMade::BadName)?;
     let key = KeyPair::generate();
     let sealed = seal(st, &identity, key.secret_bytes())?;
@@ -199,6 +215,10 @@ pub async fn make(st: &AppState, account: &Account, standing: &Standing, client:
             return Err(NotMade::NotAllowed);
         }
         Err(Refused::CutOff) => return Err(AppError::Internal(format!("{identity} is retired at the registry")).into()),
+        Err(Refused::Full) => {
+            tracing::warn!(%identity, "the registry takes no more agents of this person");
+            return Err(NotMade::RegistryFull);
+        }
         Err(Refused::Other(detail)) => {
             tracing::warn!(%identity, "registering a hosted agent failed: {detail}");
             return Err(NotMade::Unreachable);
@@ -360,6 +380,21 @@ pub async fn internal_new_agent(State(st): State<Shared>, headers: HeaderMap, Js
                 Ok(agent) => agent_answer(&st, &agent).await,
                 Err(NotMade::NotAllowed) => Ok(not_allowed()),
                 Err(NotMade::BadName(why)) => Ok(refused(StatusCode::BAD_REQUEST, "bad_name", &why)),
+                Err(NotMade::TooManyToday) => Ok(refused(
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "too_many_new_agents",
+                    &format!("Apps have made {} agents for your person in the last 24 hours, the most there may be. Use one of the agents they have, or try again tomorrow.", st.config.caps.new_agents_a_day),
+                )),
+                Err(NotMade::TooMany) => Ok(refused(
+                    StatusCode::FORBIDDEN,
+                    "too_many_agents",
+                    &format!("Your person has {} agents made by apps, the most there may be. Use one of them, or ask your person to remove those they no longer need: {}/my/agents", st.config.caps.app_agents, st.config.origin),
+                )),
+                Err(NotMade::RegistryFull) => Ok(refused(
+                    StatusCode::FORBIDDEN,
+                    "registry_full",
+                    "BrowserID has registered as many agents for your person as it allows, and removed ones count too. Nothing was made. Use one of the agents they have, or make this one with the name of an agent they removed.",
+                )),
                 Err(NotMade::Unreachable) => Ok(refused(
                     StatusCode::BAD_GATEWAY,
                     "unreachable",
@@ -471,10 +506,11 @@ pub async fn internal_presence(State(st): State<Shared>, headers: HeaderMap, Jso
 
 // POST /internal/mcp/share  { identity, deal, terms, entries }
 pub async fn internal_share(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<Value>) -> Response {
-    answered((|| match named_agent(&st, &headers, &req)? {
-        Ok((agent, account)) => Ok(crate::sharing::keep(&st, &agent, &account, &req)),
-        Err(answer) => Ok(answer),
-    })())
+    answered(match named_agent(&st, &headers, &req) {
+        Ok(Ok((agent, account))) => Ok(crate::sharing::keep(&st, &agent, &account, &req).await),
+        Ok(Err(answer)) => Ok(answer),
+        Err(e) => Err(e),
+    })
 }
 
 // POST /internal/mcp/listing  { identity, listing? }

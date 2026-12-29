@@ -49,6 +49,28 @@ Configuration is by environment only:
 | `DULYBOUND_MAIL_FROM` | `Dulybound <requests@<host of DULYBOUND_ORIGIN>>` | the From of that mail |
 | `DULYBOUND_DEV` | off | `1`: read templates, static files and sample content from the source tree on every request, and do not mark the session cookie Secure (plain http) |
 
+How much one caller, agent or person may use (`config::Caps`; whole numbers
+above zero, anything else is logged and the default holds):
+
+| variable | default | meaning |
+|---|---|---|
+| `DULYBOUND_SHARE_BYTES` | `262144` | what one agent may share of one deal, terms and entries together |
+| `DULYBOUND_ACCOUNT_SHARE_BYTES` | `50000000` | what all of a person's agents may have shared |
+| `DULYBOUND_UNKNOWN_SHARES` | `50` | the deals an agent may have shared that the index does not know (it knows a deal once its payment is approved) |
+| `DULYBOUND_UNKNOWN_SHARE_DAYS` | `3` | after so many days, what was shared of a deal the index still does not know is deleted |
+| `DULYBOUND_PAGES_PER_MINUTE` | `120` | public pages, for each address, without a session |
+| `DULYBOUND_DIRECTORY_PER_MINUTE` | `600` | `/api/directory` and `listing.json`, for each address. The MCP server asks for all its agents from one |
+| `DULYBOUND_SIGN_INS_PER_MINUTE` | `60` | `/session/from-presentation` and `/device-authorize/ticket`, for each address |
+| `DULYBOUND_AGENT_CALLS_PER_MINUTE` | `240` | `/api/listing/*` and `/api/deals/*`, for each address |
+| `DULYBOUND_OPEN_DEALS` | `200` | the deals an agent that pays may have open, offers among them |
+| `DULYBOUND_UNKNOWN_DEAL_DAYS` | `2` | how many days after its offer can no longer be approved a signed deal the index never had stops counting |
+| `DULYBOUND_LOOKUPS_AT_ONCE` | `8` | deals looked up at the index at once, by the whole server |
+| `DULYBOUND_ASK_AGAIN_SECS` | `300` | how long a deal the index did not have is not asked for again |
+| `DULYBOUND_UNUSED_CLIENT_DAYS` | `1` | after so many days, an app that registered and nobody ever allowed is forgotten |
+| `DULYBOUND_UNUSED_CLIENTS` | `10000` | the most of those there may be; beyond it the oldest are forgotten |
+| `DULYBOUND_NEW_AGENTS_A_DAY` | `20` | the agents a person's apps may make in 24 hours |
+| `DULYBOUND_APP_AGENTS` | `100` | the agents made by apps a person may have connected |
+
 Without `DULYBOUND_DEV` the binary serves the copies embedded at build time
 and needs no files beside it.
 
@@ -104,7 +126,9 @@ dulybound/
   src/money.rs      the agent API for money: asking before a deal, counting a signed one; limits, budget
   src/requests.rs   requests to the person: opening, the page, the answers, the agent's poll, the mail's words
   src/pay_pages.rs  the Paymaster section and page; budget figures on My agents
-  src/sharing.rs    what a person's agents share of their deals
+  src/sharing.rs    what a person's agents share of their deals, and how much of it is kept
+  src/lookups.rs    looking deals up at the index, a few at a time
+  src/tidy.rs       deleting what ran out, every hour
   src/hosted.rs     agents whose keys Dulybound keeps, and the MCP server's internal calls
   src/mail.rs       the outbox's sender: Resend over HTTP, or the log; retries
   src/limits.rs     money as typed; an agent's limits; what changed between two sets
@@ -203,7 +227,11 @@ day after `created_at`, set when next read); `answer` is `once`, `raise`,
 `commitments` is Dulybound's own ledger of the deals its agents signed and
 pay for, all amounts in cents: the budget is the sum of `total` over the
 calendar month (UTC) that holds `at`. `paid_at` / `ended_at` are set when the
-record says so. `shares` is what an agent sent of a deal, for its person. `outbox` is mail
+record says so. The index has a deal only once it is approved, so one it does
+not have is still open; it is given up (`void`) when its offer ended
+(`offer_until`, or its month if nobody said when) and an hour for the
+approval and two days have passed, if the index has read that far, never had
+it (`known`) and has lacked it for a day (`missing_since`). `deal_shares` is what an agent sent of a deal, for its person. `outbox` is mail
 waiting to be sent and mail sent.
 
 ## Routes
@@ -315,8 +343,8 @@ checking it (issued by this identity provider for that handle, to the
 manager, for an audience asked for, covering the manager's holder). Nothing is
 asked for at the paymaster: the person deals with it themselves.
 
-**For agents** (JSON, no session; 10, 120 and 60 calls a minute per caller,
-by the first address in `x-forwarded-for`):
+**For agents** (JSON, no session; 10, 120 and 60 calls a minute per caller, and
+for listings and sharing as configured above, by the first address in `x-forwarded-for`):
 
 | route | body | answer |
 |---|---|---|

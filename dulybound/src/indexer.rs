@@ -377,6 +377,11 @@ impl<'a> Record<'a> {
         body.get("results").filter(|r| r.is_object()).cloned().ok_or_else(|| malformed("/v1/stats"))
     }
 
+    /// The record's time when the index last read it, in seconds.
+    pub async fn read_to(&self) -> Result<Option<i64>, IndexError> {
+        Ok(self.body("/v1/stats", &[self.which()]).await?.pointer("/state_root/time").and_then(Value::as_i64))
+    }
+
     /// `/v1/agreements/recent`: everyone's agreements by their latest entry, newest first.
     pub async fn recent(&self, limit: u32, before: Option<&str>) -> Result<Page, IndexError> {
         let mut q = paging(limit, before);

@@ -220,11 +220,17 @@ pub fn api_json(listing: &Listing) -> Value {
 /// The directory's agents, `limit` from `offset`: those that are ready for
 /// work first, then the most recently changed. Whether there are more.
 pub fn found(st: &AppState, world: &str, q: &str, kind: &str, limit: u32, offset: u32) -> rusqlite::Result<(Vec<(Agent, Listing)>, bool)> {
-    let (mut rows, _) = st.store.directory(world, q, kind, MOST_RANKED, 0)?;
+    let mut rows = st.store.directory(world, q, kind, MOST_RANKED)?;
     let now = st.now();
-    rows.sort_by_cached_key(|(agent, _)| crate::presence::rank(st.presence.of(&agent.identity, now).as_ref()));
+    rows.sort_by_cached_key(|(_, identity)| crate::presence::rank(st.presence.of(identity, now).as_ref()));
     let more = rows.len() > (offset + limit) as usize;
-    Ok((rows.into_iter().skip(offset as usize).take(limit as usize).collect(), more))
+    let mut page = Vec::new();
+    for (id, _) in rows.into_iter().skip(offset as usize).take(limit as usize) {
+        if let (Some(agent), Some(listing)) = (st.store.agent(id)?, st.store.listing(id)?) {
+            page.push((agent, listing));
+        }
+    }
+    Ok((page, more))
 }
 
 /// The listing as the pages draw it.

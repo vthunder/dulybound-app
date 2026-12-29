@@ -6,7 +6,7 @@
 //! Every identity here is at a reserved test domain.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use dulybound::indexer::{IndexError, IndexFuture, Indexer};
@@ -390,6 +390,15 @@ struct Inner {
     canned: Mutex<Canned>,
     down: AtomicBool,
     calls: Mutex<Vec<String>>,
+    /// The app's clock: the index has read the record up to now by it, less
+    /// `behind` seconds.
+    clock: Mutex<Arc<AtomicI64>>,
+    behind: AtomicI64,
+    /// Milliseconds each answer takes, how many are being given, and the most
+    /// there were at once.
+    slow: AtomicU64,
+    answering: AtomicUsize,
+    peak: AtomicUsize,
 }
 
 /// The indexer the tests' app reads. Clones share one record.
@@ -398,7 +407,33 @@ pub struct FakeIndexer(Arc<Inner>);
 
 impl FakeIndexer {
     pub fn new(canned: Canned) -> Self {
-        Self(Arc::new(Inner { card: Mutex::new(Some(paymaster_card())), canned: Mutex::new(canned), down: AtomicBool::new(false), calls: Mutex::new(Vec::new()) }))
+        Self(Arc::new(Inner { card: Mutex::new(Some(paymaster_card())), canned: Mutex::new(canned), down: AtomicBool::new(false), calls: Mutex::new(Vec::new()), clock: Mutex::default(), behind: AtomicI64::new(0), slow: AtomicU64::new(0), answering: AtomicUsize::new(0), peak: AtomicUsize::new(0) }))
+    }
+
+    /// Go by the app's clock.
+    pub fn read_on(&self, clock: Arc<AtomicI64>) {
+        *self.0.clock.lock().unwrap() = clock;
+    }
+
+    /// The index has not read the last `secs` of the record.
+    pub fn set_behind(&self, secs: i64) {
+        self.0.behind.store(secs, Ordering::SeqCst);
+    }
+
+    /// Take this long over each answer.
+    pub fn set_slow(&self, ms: u64) {
+        self.0.slow.store(ms, Ordering::SeqCst);
+    }
+
+    /// The most calls that were being answered at one time.
+    pub fn peak(&self) -> usize {
+        self.0.peak.load(Ordering::SeqCst)
+    }
+
+    /// How many times this deal was asked for by itself.
+    pub fn asked_for(&self, deal: &str) -> usize {
+        let path = format!("/v1/agreements/{deal}");
+        self.calls().iter().filter(|c| **c == path).count()
     }
 
     /// Stop answering (every call fails as a network error would), or start again.
@@ -585,6 +620,13 @@ impl Indexer for FakeIndexer {
         Box::pin(async move {
             let call = query.iter().fold(format!("{path}?"), |acc, (k, v)| format!("{acc}{k}={v}&"));
             self.0.calls.lock().unwrap().push(call.trim_end_matches(['?', '&']).to_string());
+            let now = self.0.answering.fetch_add(1, Ordering::SeqCst) + 1;
+            self.0.peak.fetch_max(now, Ordering::SeqCst);
+            let slow = self.0.slow.load(Ordering::SeqCst);
+            if slow > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(slow)).await;
+            }
+            self.0.answering.fetch_sub(1, Ordering::SeqCst);
             if self.0.down.load(Ordering::SeqCst) {
                 return Err(IndexError::Unavailable("the fake indexer is down".into()));
             }
@@ -592,7 +634,12 @@ impl Indexer for FakeIndexer {
             if let Some(card) = self.0.card.lock().unwrap().clone() {
                 canned.paymasters.push(json!({ "name": super::PAYMASTER_IDENTITY, "listing": card }));
             }
-            answer(&canned, path, query)
+            let mut said = answer(&canned, path, query)?;
+            if path == "/v1/stats" {
+                let read_to = chrono::Utc::now().timestamp() + self.0.clock.lock().unwrap().load(Ordering::SeqCst) - self.0.behind.load(Ordering::SeqCst);
+                said["state_root"]["time"] = json!(read_to);
+            }
+            Ok(said)
         })
     }
 }

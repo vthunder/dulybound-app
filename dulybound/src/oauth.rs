@@ -154,7 +154,7 @@ pub async fn register(State(st): State<Shared>, headers: axum::http::HeaderMap, 
     let name: String = req["client_name"].as_str().unwrap_or("An app").chars().filter(|c| !c.is_control() && !unseen(*c)).take(60).collect::<String>().trim().to_string();
     let name = if name.is_empty() { "An app".to_string() } else { name };
     let client_id = format!("dbc_{}", uuid::Uuid::new_v4().simple());
-    if let Err(e) = st.store.add_oauth_client(&client_id, &name, &uris) {
+    if let Err(e) = st.store.add_oauth_client(&client_id, &name, &uris, st.config.caps.unused_clients) {
         return AppError::from(e).into_response();
     }
     (

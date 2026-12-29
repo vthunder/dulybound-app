@@ -313,6 +313,7 @@ pub(crate) async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<V
             }
             return Ok(Err(CUT_OFF));
         }
+        Err(Refused::Full) => tracing::warn!(agent = %agent.identity, "the registry takes no more agents of this person"),
         // No answer from the registry is not a refusal: the registration
         // held is still the one verifiers check.
         Err(Refused::Other(detail)) => tracing::warn!(agent = %agent.identity, "the registry could not be asked: {detail}"),
@@ -807,6 +808,10 @@ pub async fn allow(
             return redirect(&here);
         }
         Err(Refused::CutOff) => again!(StatusCode::CONFLICT, "BrowserID retired an agent with that name and will not register it again. Choose another name."),
+        Err(Refused::Full) => again!(
+            StatusCode::CONFLICT,
+            "BrowserID has registered as many agents for you as it allows, and removed ones count too. Nothing was connected. To connect this one, give it the name of an agent you removed."
+        ),
         Err(Refused::Other(detail)) => {
             tracing::warn!(%identity, "registering an agent failed: {detail}");
             again!(StatusCode::BAD_GATEWAY, "BrowserID could not be reached to connect the agent. Nothing was connected. Try again in a moment.")

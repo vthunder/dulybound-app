@@ -128,3 +128,126 @@ async fn a_person_sees_what_their_own_agent_shared() {
     post_form(app, "/settings/sharing", Some(&browser), &format!("csrf={}&share=1", browser.csrf)).await;
     assert_eq!(call("/api/deals/sharing", json!({})).await.json()["share"], json!(true));
 }
+
+// --------------------------------------------------------------------------
+// How much is kept
+// --------------------------------------------------------------------------
+
+/// Ada's agent Scout, which shares by its own calls.
+struct Sharer {
+    w: World,
+    browser: Browser,
+    sdk: tokio::sync::Mutex<browserid_agent::DeviceAgent>,
+}
+
+impl Sharer {
+    async fn new(change: impl FnOnce(&mut dulybound::config::Caps)) -> Self {
+        let w = world_with(change).await;
+        let (browser, _) = person(&w, ADA, "ada").await;
+        let (agent, handed) = connect(&w, &browser, "Scout").await;
+        let sdk = tokio::sync::Mutex::new(sdk_agent(&w, &agent.key, &handed));
+        Self { w, browser, sdk }
+    }
+
+    async fn share(&self, tag: &str, bytes: usize) -> (StatusCode, Value) {
+        let body = json!({
+            "presentation": self.sdk.lock().await.assertion_for(ORIGIN).await.unwrap(),
+            "deal": agreement_id(tag), "terms": { "title": "x".repeat(bytes) },
+        });
+        let reply = post_json(&self.w.app, "/api/deals/share", None, None, body).await;
+        (reply.status, reply.json())
+    }
+
+    /// The length of the title kept of a deal.
+    fn kept(&self, tag: &str) -> Option<usize> {
+        let account = self.w.app.state.store.account_by_handle("ada").unwrap().unwrap().id;
+        let all = self.w.app.state.store.shares(account, &agreement_id(tag)).unwrap();
+        all.first().map(|s| s.terms.as_ref().unwrap()["title"].as_str().unwrap().len())
+    }
+
+    /// The index has these deals from now on.
+    fn on_record(&self, tags: &[&str]) {
+        let mut canned = Canned::tests_record();
+        for (n, tag) in tags.iter().enumerate() {
+            canned.agreements.push(PublicDeal::approved(tag, 900 + n as u64 * 10, DAY, ("ada+scout@users.dulybound.test", ADA_ID), ("bo+glossa@users.dulybound.test", BO_ID)).row());
+        }
+        self.w.app.indexer.set(canned);
+    }
+}
+
+#[tokio::test]
+async fn what_is_too_large_is_refused_and_what_was_kept_stays() {
+    let s = Sharer::new(|c| c.account_share_bytes = 300_000).await;
+    assert_eq!(s.share("one", 200_000).await.0, StatusCode::OK);
+    // More than 256 KiB of one deal, up to what was taken before: a plain answer.
+    for bytes in [270_000, 1_000_000] {
+        let (status, said) = s.share("one", bytes).await;
+        assert_eq!((status, said["error"].clone()), (StatusCode::PAYLOAD_TOO_LARGE, json!("too_large")), "{said}");
+        assert!(said["detail"].as_str().unwrap().starts_with("At most 256 KiB"), "{said}");
+    }
+    assert_eq!(s.kept("one"), Some(200_000));
+    // All of a person's deals together.
+    let (status, said) = s.share("two", 150_000).await;
+    assert_eq!((status, said["error"].clone()), (StatusCode::PAYLOAD_TOO_LARGE, json!("account_full")), "{said}");
+    assert_eq!(s.kept("two"), None);
+    // The one there is may be sent again, and what fits is kept.
+    assert_eq!(s.share("one", 200_000).await.0, StatusCode::OK);
+    assert_eq!(s.share("two", 90_000).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn an_agent_shares_only_so_many_deals_the_index_does_not_know() {
+    let s = Sharer::new(|c| c.unknown_shares = 3).await;
+    for tag in ["one", "two", "three"] {
+        assert_eq!(s.share(tag, 10).await.0, StatusCode::OK, "{tag}");
+    }
+    // Whether they are known cannot be told: that is not a no.
+    s.w.app.indexer.set_down(true);
+    let (status, said) = s.share("four", 10).await;
+    assert_eq!((status, said["error"].clone()), (StatusCode::SERVICE_UNAVAILABLE, json!("record_unavailable")));
+    s.w.app.indexer.set_down(false);
+    let (status, said) = s.share("four", 10).await;
+    assert_eq!((status, said["error"].clone()), (StatusCode::TOO_MANY_REQUESTS, json!("too_many_unknown")), "{said}");
+    // Those there are go on; so does one that is on the record.
+    assert_eq!(s.share("two", 20).await.0, StatusCode::OK);
+    s.on_record(&["five"]);
+    assert_eq!(s.share("five", 10).await.0, StatusCode::OK);
+    // One of the three was approved since.
+    s.on_record(&["five", "one"]);
+    s.w.app.advance(600);
+    assert_eq!(s.share("four", 10).await.0, StatusCode::OK);
+    assert_eq!(s.share("six", 10).await.0, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn what_was_shared_of_a_deal_that_never_came_to_be_goes_after_three_days() {
+    let s = Sharer::new(|_| {}).await;
+    let app = &s.w.app;
+    for tag in ["never", "approved"] {
+        assert_eq!(s.share(tag, 10).await.0, StatusCode::OK);
+    }
+    s.on_record(&["approved"]);
+    app.advance(2 * DAY);
+    assert_eq!(s.share("later", 10).await.0, StatusCode::OK);
+    // Sharing it again does not make it younger.
+    assert_eq!(s.share("never", 11).await.0, StatusCode::OK);
+    dulybound::tidy::tidy(&app.state).await;
+    assert_eq!(s.kept("never"), Some(11));
+    app.advance(DAY + 60);
+    // An index that is down, or far behind, says nothing.
+    app.indexer.set_down(true);
+    dulybound::tidy::tidy(&app.state).await;
+    app.indexer.set_down(false);
+    app.indexer.set_behind(DAY);
+    dulybound::tidy::tidy(&app.state).await;
+    assert_eq!(s.kept("never"), Some(11));
+    app.indexer.set_behind(0);
+    dulybound::tidy::tidy(&app.state).await;
+    assert_eq!((s.kept("never"), s.kept("approved"), s.kept("later")), (None, Some(10), Some(10)));
+    // One that was known stays, whatever the index says later.
+    s.on_record(&[]);
+    app.advance(2 * DAY);
+    dulybound::tidy::tidy(&app.state).await;
+    assert_eq!((s.kept("approved"), s.kept("later")), (Some(10), None));
+    assert_eq!(get(app, "/overview", Some(&s.browser)).await.status, StatusCode::OK);
+}

@@ -34,14 +34,16 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde_json::{json, Value};
 
+use crate::config::days;
 use crate::error::AppError;
 use crate::indexer::{IndexError, Record};
 use crate::limits;
+use crate::lookups::{self, Which};
 use crate::manager::Standing;
 use crate::paymaster::{month_of, Money, PaymasterListing, ON_COMPLETION};
 use crate::requests;
 use crate::routes::{AppState, Shared};
-use crate::store::{Account, Agent, NewCommitment, Weigh, Weighed, AGENT_CONNECTED, AGENT_CUT_OFF, REQUEST_ALLOWED, REQUEST_DECLINED, REQUEST_OPEN};
+use crate::store::{Account, Agent, Commitment, NewCommitment, Weigh, Weighed, AGENT_CONNECTED, AGENT_CUT_OFF, REQUEST_ALLOWED, REQUEST_DECLINED, REQUEST_OPEN};
 
 const CHECKS_PER_MINUTE: u32 = 120;
 
@@ -181,52 +183,99 @@ fn ended_state(state: &str) -> bool {
     matches!(state, "ended" | "refunded" | "expired" | "unpaid")
 }
 
+/// How long after an offer ends the paymaster may still approve it (an hour
+/// from its acceptance).
+const APPROVAL_SECS: i64 = 3600;
+/// The index is seen not to have a deal at least this long before the deal is
+/// given up: one that is read anew from the start lacks many for a while.
+const MISSING_SECS: i64 = 86_400;
+
+/// Until when a signed deal can still become one that is charged, if it is
+/// not approved yet. When nobody said how long the offer stands: until its
+/// month is over, when it no longer matters to the budget.
+fn may_be_approved_until(c: &Commitment) -> i64 {
+    c.offer_until.unwrap_or_else(|| (c.at + LONGEST_HOLD_SECS).max(month_of(c.at).1)).saturating_add(APPROVAL_SECS)
+}
+
 /// Bring the ledger up to date with the record: each signed deal not yet
-/// seen paid or ended is read from the indexer (cached a few seconds). A
-/// deal the indexer does not know yet is still open.
+/// seen paid or ended is looked up (`lookups.rs`). The index has a deal once
+/// it is approved, so one it does not have is still open, and holds the
+/// budget. It is given up only when it cannot be approved any more, some days
+/// have passed, the index has read the record up to then, never had it, and
+/// still does not have it a day after it was first missed.
 pub async fn refresh_ledger(st: &AppState, account_id: i64) -> Result<(), IndexError> {
-    let r = Record::real(&*st.indexer);
-    let open = st.store.open_approvals(account_id).map_err(|e| IndexError::Unavailable(e.to_string()))?;
-    // All at once: one read each, and an account can have many open (a
-    // sequential pass made a check take 20 s on a busy test account).
-    let rows = futures_util::future::join_all(open.iter().map(|c| r.agreement(&c.agreement_id))).await;
-    for (c, row) in open.into_iter().zip(rows) {
-        let row = match row {
-            Ok(row) => row,
-            Err(IndexError::NotFound) => continue,
-            Err(e) => return Err(e),
+    let kept = |e: rusqlite::Error| IndexError::Unavailable(e.to_string());
+    let open = st.store.open_approvals(account_id).map_err(kept)?;
+    let now = st.now();
+    // Asked before the deals: one the index takes in between is then not
+    // taken for one it lacks.
+    let overdue = |c: &Commitment| !c.known && now > may_be_approved_until(c);
+    let read_to = if open.iter().any(overdue) { lookups::read_to(st).await } else { None };
+    let rows = lookups::deals(st, open.iter().map(|c| c.agreement_id.as_str()), Which::Due).await;
+    let mut failed = None;
+    let mut missing = Vec::new();
+    for c in &open {
+        let row = match rows.get(&c.agreement_id) {
+            Some(Ok(row)) => row,
+            Some(Err(IndexError::NotFound)) => {
+                if overdue(c) {
+                    missing.push(c);
+                }
+                continue;
+            }
+            Some(Err(e)) => {
+                failed = Some(e.clone());
+                continue;
+            }
+            // Not asked for just now.
+            None => continue,
         };
+        if !c.known {
+            st.store.commitment_known(c.id).map_err(kept)?;
+        }
         let state = row["state"].as_str().unwrap_or_default();
         // The adjudicator's fee is charged only in a dispute.
-        let undisputed = !crate::record::evidence(&row).any(|e| crate::record::text(e, "kind") == "dispute")
+        let undisputed = !crate::record::evidence(row).any(|e| crate::record::text(e, "kind") == "dispute")
             && ["opened_block", "ruling_block", "ruling"].iter().all(|k| row[*k].is_null());
-        let kept = if paid_state(state) {
+        if paid_state(state) {
             // The record's time of the charge when the indexer gives it.
-            let at = row["paid_time"].as_i64().unwrap_or_else(|| st.now());
-            st.store.mark_paid(c.id, at, undisputed)
+            let at = row["paid_time"].as_i64().unwrap_or(now);
+            st.store.mark_paid(c.id, at, undisputed).map_err(kept)?;
         } else if ended_state(state) {
-            st.store.mark_ended(c.id, st.now(), undisputed)
-        } else {
-            Ok(())
-        };
-        kept.map_err(|e| IndexError::Unavailable(e.to_string()))?;
+            st.store.mark_ended(c.id, now, undisputed).map_err(kept)?;
+        }
     }
     // Offers whose hold ran out, and nobody said that they were signed: one
     // the record shows under way goes on holding, one it never saw accepted
     // is over.
-    let kept = |e: rusqlite::Error| IndexError::Unavailable(e.to_string());
-    let stale = st.store.stale_holds(account_id, st.now()).map_err(kept)?;
-    let rows = futures_util::future::join_all(stale.iter().map(|(_, deal)| r.agreement(deal))).await;
-    for ((agent, deal), row) in stale.iter().zip(rows) {
-        match row {
-            Ok(row) if ended_state(row["state"].as_str().unwrap_or_default()) => st.store.drop_offer(*agent, deal).map(|_| ()),
-            Ok(_) => st.store.extend_hold(*agent, deal, st.now() + 3600),
-            Err(IndexError::NotFound) => st.store.drop_offer(*agent, deal).map(|_| ()),
-            Err(e) => return Err(e),
+    let stale = st.store.stale_holds(account_id, now).map_err(kept)?;
+    let rows = lookups::deals(st, stale.iter().map(|(_, deal)| deal.as_str()), Which::Now).await;
+    for (agent, deal) in &stale {
+        match rows.get(deal) {
+            Some(Ok(row)) if ended_state(row["state"].as_str().unwrap_or_default()) => st.store.drop_offer(*agent, deal).map(|_| ()),
+            Some(Ok(_)) => st.store.extend_hold(*agent, deal, now + 3600),
+            Some(Err(IndexError::NotFound)) => st.store.drop_offer(*agent, deal).map(|_| ()),
+            Some(Err(e)) => {
+                failed = Some(e.clone());
+                Ok(())
+            }
+            None => Ok(()),
         }
         .map_err(kept)?;
     }
-    Ok(())
+    let wait = days(st.config.caps.unknown_deal_days);
+    for c in missing.into_iter().filter(|c| read_to.is_some_and(|at| at > may_be_approved_until(c))) {
+        match c.missing_since {
+            None => st.store.commitment_missing(c.id, now).map_err(kept)?,
+            Some(since) if now - since >= MISSING_SECS && now - may_be_approved_until(c) > wait => {
+                if st.store.give_up_commitment(c.id, now).map_err(kept)? {
+                    tracing::info!(agent = c.agent_id, deal = %c.agreement_id, "a signed deal was never approved: it no longer counts");
+                }
+            }
+            Some(_) => {}
+        }
+    }
+    failed.map_or(Ok(()), Err)
 }
 
 // --------------------------------------------------------------------------
@@ -533,7 +582,9 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
         budget: limits::get(&agent.limits, "budget"),
         month: month_of(now),
         now,
-        expires_at: deal["expires_at"].as_i64().map_or(now + RESERVE_SECS, |t| (t + 3600).clamp(now + 3600, now + LONGEST_HOLD_SECS)),
+        expires_at: deal["expires_at"].as_i64().map_or(now + RESERVE_SECS, |t| t.saturating_add(3600).clamp(now + 3600, now + LONGEST_HOLD_SECS)),
+        offer_until: deal["expires_at"].as_i64().map(|t| t.max(now)),
+        most_open: st.config.caps.open_deals,
         stranger_rules,
         look: deal["look"] == true,
         test: agent.test,
@@ -543,6 +594,7 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
         Weighed::Over { limit: true, .. } => OVER_LIMIT,
         Weighed::Over { .. } => OVER_BUDGET,
         Weighed::StrangerRules => UNKNOWN_ADJUDICATOR,
+        Weighed::TooMany => return Ok(too_many_open(st).json()),
     };
     if weigh.look {
         return Ok(json!({ "ok": false, "would_ask": true, "error": kind }));
@@ -622,6 +674,14 @@ fn wrong_money(agent: &Agent, test: bool) -> Option<Refusal> {
     })
 }
 
+fn too_many_open(st: &AppState) -> Refusal {
+    let message = format!(
+        "This agent has {} deals and offers open, the most it may have. It can make another once one of them is paid or ends. No money moved.",
+        st.config.caps.open_deals
+    );
+    Refusal::new(StatusCode::TOO_MANY_REQUESTS, "too_many_open_deals", "later", message)
+}
+
 /// `test`: the deal is paid with test money (the paymaster's card says so).
 pub(crate) fn signed(st: &AppState, agent: &Agent, account: &Account, req: &Value, test: bool) -> Result<Result<(), Refusal>, AppError> {
     if let Some(refusal) = wrong_money(agent, test) {
@@ -639,6 +699,13 @@ pub(crate) fn signed(st: &AppState, agent: &Agent, account: &Account, req: &Valu
         Err(refusal) => return Ok(Err(refusal)),
     };
     let now = st.now();
+    // One that passed `check` is counted, always. One that did not, beyond the
+    // most there may be, is to be told again later: until then no other offer
+    // passes either, so no budget is given away.
+    if !st.store.may_open(agent.id, deal, st.config.caps.open_deals)? {
+        tracing::warn!(agent = agent.id, "a signed deal is not counted yet: too many are open");
+        return Ok(Err(too_many_open(st)));
+    }
     let allowed = st.store.allowed_request_for(agent.id, deal)?;
     let new = st.store.add_commitment(&NewCommitment {
         account_id: account.id,
