@@ -435,7 +435,7 @@ this one, or Allow and raise the limit. An answer is for one deal, by its id on
 the record, which is a hash of every one of its terms: any other deal, though
 its terms are alike, is another question. A yes can be taken back until the
 deal is signed. An adjudicator Dulybound does not know is always asked about,
-whatever the amount. At most five questions of an agent wait at a time, and the
+whatever the amount, and whether the agent buys or sells. At most five questions of an agent wait at a time, and the
 mail says nothing the other side wrote. An agent an app runs asks
 before every deal until its person says otherwise.
 

@@ -1280,6 +1280,44 @@ async fn an_unknown_adjudicator_is_always_asked_about() {
     assert_eq!(ask(&small).await["error"], "declined");
 }
 
+/// A selling agent's person is asked about it too: the buyer's friend could
+/// rule that good work is not paid.
+#[tokio::test]
+async fn a_seller_is_asked_about_an_unknown_adjudicator() {
+    let s = scene().await;
+    let mut d = deal("900.00");
+    (d["id"], d["role"]) = (json!(fresh_id()), json!("payee"));
+    let ask = async |d: &Value| s.call("/api/agents/check", json!({ "deal": d })).await.json();
+    assert_eq!(ask(&d).await["ok"], true, "Dulybound's own adjudicator");
+    d["adjudicator"] = json!("friend@evil.example");
+    d["look"] = json!(true);
+    let look = ask(&d).await;
+    assert_eq!((look["would_ask"].clone(), look["asked"].is_null()), (json!(true), true), "{look}");
+    d["look"] = json!(false);
+    let asked = ask(&d).await;
+    assert_eq!((asked["error"].clone(), asked["new"].clone()), (json!("unknown_adjudicator"), json!(true)), "{asked}");
+    let id = asked["asked"].as_i64().unwrap();
+    assert_eq!(ask(&d).await["asked"], id, "one question for one deal");
+    let page = s.page(&format!("/requests/{id}")).await;
+    has(&page, &["friend@evil.example", "whom Dulybound does not know", "would sell to", "$900.00"]);
+    assert!(!page.contains("budget") && !page.contains("Approve buying"), "nothing is spent: {page}");
+    let mail = &s.app().state.store.outbox().unwrap()[0];
+    assert!(mail.subject.contains("wants to sell to") && !mail.text.contains("It may cost"), "{} {}", mail.subject, mail.text);
+    s.answer(id, "once", "").await;
+    assert_eq!(ask(&d).await["allowed_by"], id);
+    // A yes is for that deal only.
+    let mut other = d.clone();
+    other["id"] = json!(fresh_id());
+    assert_eq!(ask(&other).await["error"], "unknown_adjudicator");
+    s.answer(id, "take-back", "").await;
+    assert_eq!(ask(&d).await["error"], "declined");
+    // Another adjudicator for a signed deal, asked by the seller.
+    (d["id"], d["replace"]) = (json!(fresh_id()), json!(true));
+    let again = ask(&d).await;
+    assert_eq!(again["error"], "new_adjudicator", "{again}");
+    has(&s.page(&format!("/requests/{}", again["asked"])).await, &["This deal is signed already", "is the seller"]);
+}
+
 /// Changing a signed deal's adjudicator is a question of its own: a yes to
 /// the deal is none to another adjudicator, nor the other way round.
 #[tokio::test]

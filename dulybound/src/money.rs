@@ -490,9 +490,14 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
     }
     let adjudicator = deal["adjudicator"].as_str().unwrap_or_default().trim().to_lowercase();
     let stranger_rules = adjudicator != st.config.adjudicator;
+    let selling = match deal["role"].as_str() {
+        Some("payee") => true,
+        Some("payer") => false,
+        _ => agent.kind == limits::SELLING,
+    };
     let work = requests::work_words(&deal["work"]);
     let contribution_to = deal["contribution"]["recipient"].as_str().unwrap_or_default();
-    let asking = |kind, id| requests::Asking { kind, deal: id, title: &title, work: &work, adjudicator: &adjudicator, contribution_to };
+    let asking = |kind, id| requests::Asking { kind, deal: id, title: &title, work: &work, adjudicator: &adjudicator, contribution_to, selling };
     if deal["replace"] == true {
         if !stranger_rules {
             return Ok(ok(None));
@@ -537,11 +542,6 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
     if let Some(refusal) = hold_refusal(&listing, &money) {
         return Ok(refusal.json());
     }
-    let selling = match deal["role"].as_str() {
-        Some("payee") => true,
-        Some("payer") => false,
-        _ => agent.kind == limits::SELLING,
-    };
     if let Some(refusal) = rating_refusal(st, agent, &counterparty).await {
         return Ok(refusal.json());
     }
@@ -561,7 +561,19 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
             )
             .json());
         }
-        return Ok(ok(None));
+        if !stranger_rules {
+            return Ok(ok(None));
+        }
+        // Whoever would rule may be the buyer's friend, and rule that good
+        // work is not paid: the person is asked, as when their agent buys.
+        let Some(id) = deal["id"].as_str().filter(|id| is_agreement_id(id)) else {
+            return Ok(bad_deal("deal.id is the id the deal has on the record (agr_…)"));
+        };
+        return match st.store.request_about(agent.id, id, None, st.now())? {
+            Some(r) if r.state == REQUEST_ALLOWED => Ok(ok(Some(("allowed_by", json!(r.id))))),
+            _ if deal["look"] == true => Ok(json!({ "ok": false, "would_ask": true, "error": UNKNOWN_ADJUDICATOR })),
+            about => ask(st, account, agent, &counterparty, &money, about, asking(UNKNOWN_ADJUDICATOR, id)).await,
+        };
     }
     // Two offers alike are two offers: each is weighed by its own id.
     let Some(id) = deal["id"].as_str().filter(|id| is_agreement_id(id)) else {

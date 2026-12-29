@@ -56,6 +56,8 @@ pub struct Asking<'a> {
     pub adjudicator: &'a str,
     /// Who gets the contribution, when the deal names somebody.
     pub contribution_to: &'a str,
+    /// Whether the agent would be paid for this deal, not pay.
+    pub selling: bool,
 }
 
 /// Text somebody else wrote, as one line that shows as it reads: without
@@ -83,7 +85,7 @@ pub async fn open(st: &AppState, account: &Account, agent: &Agent, counterparty:
     let now = st.now();
     let deal = json!({
         "title": asking.title, "work": asking.work, "adjudicator": asking.adjudicator,
-        "contribution_to": plain(asking.contribution_to, 200), "money": money.json(),
+        "contribution_to": plain(asking.contribution_to, 200), "money": money.json(), "selling": asking.selling,
     });
     let id = st.store.create_request(&NewRequest {
         account_id: account.id,
@@ -96,7 +98,8 @@ pub async fn open(st: &AppState, account: &Account, agent: &Agent, counterparty:
         counterparty,
         currency: &money.currency,
         price: money.price,
-        total: money.total(),
+        // The fees and the contribution are the buyer's.
+        total: if asking.selling { money.price } else { money.total() },
         now,
         ttl_secs: TTL_SECS,
         test: agent.test,
@@ -202,6 +205,10 @@ impl Seen {
         }
     }
 
+    fn selling(&self) -> bool {
+        self.request.deal["selling"] == true
+    }
+
     fn job(&self) -> &str {
         self.request.deal["title"].as_str().unwrap_or_default()
     }
@@ -220,6 +227,13 @@ impl Seen {
     /// The money lines, in words: the price and the three things beside it.
     fn money_sentence(&self) -> String {
         let m = &self.money;
+        if self.selling() {
+            return format!(
+                "It would be paid {} once the work is accepted. In a dispute, whoever rules says if it is paid, and which side pays the adjudicator\u{2019}s fee of {}.",
+                limits::dollars(m.price),
+                limits::dollars(m.adjudicator_fee)
+            );
+        }
         format!(
             "It may cost {} in all, {}: the price of {}, the paymaster\u{2019}s fee of {}, the adjudicator\u{2019}s fee of {} (only if there is a dispute) and a contribution of {}.",
             limits::dollars(m.total()),
@@ -243,7 +257,7 @@ impl Seen {
         };
         // Whose it is: any two people's agents may have one name.
         let whose = self.whose();
-        let subject = format!("{name} wants to buy from {whose} for {price}, {tail}");
+        let subject = format!("{name} wants to {} {whose} for {price}, {tail}", if self.selling() { "sell to" } else { "buy from" });
         // Nothing the other side wrote goes into a mail of Dulybound's: the
         // job is on the page.
         let mut first = format!("{name} wants a deal with {whose}");
@@ -270,9 +284,10 @@ impl Seen {
         };
         let link = format!("{}/requests/{}", st.config.origin, self.request.id);
         let closes = format!(
-            "The request closes on {} at {} UTC. Nothing is spent unless you allow it.",
+            "The request closes on {} at {} UTC. Nothing is {} unless you allow it.",
             record::day(Some(self.request.expires_at)),
-            record::clock(Some(self.request.expires_at))
+            record::clock(Some(self.request.expires_at)),
+            if self.selling() { "signed" } else { "spent" }
         );
         let paragraphs = vec![first, self.money_sentence(), why];
         let text = format!("{}\n\nSee the request: {link}\n\n{closes}\n", paragraphs.join("\n\n"));
@@ -318,6 +333,7 @@ impl Seen {
             "signed": signed,
         });
         v["whose"] = json!(self.whose());
+        v["selling"] = json!(self.selling());
         v["read"] = json!(self.read);
         v["work"] = r.deal["work"].clone();
         v["adjudicator"] = r.deal["adjudicator"].clone();

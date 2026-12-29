@@ -25,7 +25,28 @@
 {% endmacro %}
 <main class="wrap narrow" style="gap: 24px">
 
-{% if r.view == "open" and r.hosted and r.mode in ["limit", "judge"] %}
+{% if r.view == "open" and r.selling %}
+{# Not on the canvas: the agent would be paid, and only who rules a dispute is in question. #}
+<section class="card raise stack">
+<div class="row between"><span class="id mut">REQUEST · {{ r.when }}</span><span class="stamp">Needs your answer</span></div>
+<h1 class="h1">{{ r.title }}</h1>
+<p>{% if r.mode == "replace" %}This deal is signed already. {{ r.agent }} is the seller, and a dispute would now{% else %}{{ r.agent }} would sell to {{ r.other.name }} for <span class="id">{{ r.price }}</span>. A dispute would{% endif %} be ruled by <span class="b">{{ r.adjudicator or "nobody it names" }}</span>, whom Dulybound does not know.</p>
+<p class="callout sm">It may be a friend of the buyer, and could rule that {{ r.agent }} is not paid for good work. Allow it only if you know them.</p>
+<div>
+<div class="li row between"><span class="lbl">Buyer</span><span><a href="{{ r.other.href }}">{{ r.other.name }}</a>{% if r.whose != r.other.name %} <span class="sm mut">{% if r.other.by %}run by {{ r.other.by }}{% else %}{{ r.other.identity }}{% endif %}</span>{% endif %}{% if r.record_line %} <span class="sm mut">{{ r.record_line }}</span>{% elif not r.read %} <span class="sm mut">its record cannot be read just now</span>{% endif %}</span></div>
+{% if r.job %}<div class="li row between"><span class="lbl">The job</span><span class="grow" style="text-align: right">{{ r.job }}</span></div>{% endif %}
+<div class="li row between"><span class="lbl">Price</span><span class="amt">{{ r.price }}</span></div>
+{% if r.dispute_fee %}<div class="li row between"><span class="lbl">Only if disputed</span><span>The adjudicator&rsquo;s <span class="id">{{ r.dispute_fee }}</span> fee, paid by the side the ruling names</span></div>{% endif %}
+{% if r.due %}<div class="li row between"><span class="lbl">Due</span><span>{{ r.due | capitalize }}</span></div>{% endif %}
+{{ who_rules(r) }}{{ job(r) }}</div>
+<div class="stack-s">
+<form method="post" action="/requests/{{ r.id }}/decline"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-w" type="submit">Decline</button></form>
+<form method="post" action="/requests/{{ r.id }}/once"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn-p btn-w" type="submit">Allow this one</button></form>
+</div>
+<p class="sm mut">{{ r.agent }} waits for your answer until <span class="id">{{ r.until }}</span>.</p>
+</section>
+
+{% elif r.view == "open" and r.hosted and r.mode in ["limit", "judge"] %}
 {# The approve card: a hosted agent asks before every deal until its person ticks the box. #}
 <form class="card raise stack" method="post" action="/requests/{{ r.id }}/approve">
 <input type="hidden" name="csrf" value="{{ csrf }}">
@@ -117,13 +138,13 @@
 <a class="lnk" href="/my/agents">See {{ r.agent }}&rsquo;s limits</a>
 {% else %}
 <div class="row between"><h1 class="h2">Allowed</h1>{% if r.signed %}<span class="stamp s-committed">Under way</span>{% else %}<span class="stamp">Allowed</span>{% endif %}</div>
-<p class="sm">{{ r.agent }} may make this deal with {{ r.other.name }} for <span class="id">{{ r.price }}</span>. Its limits are unchanged: largest single deal stays <span class="id">{{ r.single_deal }}</span>.</p>
+<p class="sm">{{ r.agent }} may make this deal with {{ r.other.name }} for <span class="id">{{ r.price }}</span>.{% if not r.selling %} Its limits are unchanged: largest single deal stays <span class="id">{{ r.single_deal }}</span>.{% endif %}</p>
 {% endif %}
 {% if r.signed %}
 <p class="sm">{{ r.agent }} has been told and carries on. <span class="id">{{ r.left }}</span> of this month&rsquo;s budget is left.</p>
 <a class="lnk" href="/my/deals">See the deal</a>
 {% else %}
-<p class="sm">{{ r.agent }} has been told. Your answer is for this deal only; one with other terms is another question.</p>
+<p class="sm">{{ r.agent }} has been told. Your answer is for this deal only; one with other terms is another question.{% if r.selling %} You can take it back until {{ r.agent }} has signed.{% endif %}</p>
 <form method="post" action="/requests/{{ r.id }}/take-back"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Take it back</button></form>
 {% endif %}
 <p class="id mut">REQUEST · {{ r.when }} · ANSWERED {{ r.answered }}</p>
