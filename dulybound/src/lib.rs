@@ -127,6 +127,8 @@ pub fn build_router(state: Shared) -> Router {
         .route("/api/grants/request", post(connect::api_grants_request))
         .route("/api/grants/poll", post(connect::api_grants_poll))
         .route("/settings/grants/withdraw", post(my_agents::withdraw))
+        .route("/settings/browsers/remove", post(my_agents::remove_browser))
+        .route("/settings/sign-out-others", post(my_agents::sign_out_others))
         // Answering a connect link.
         .route("/connect/:code/allow", post(connect::allow))
         .route("/connect/:code/:answer", post(connect::decline))
@@ -142,6 +144,7 @@ pub fn build_router(state: Shared) -> Router {
         .route("/my/agents/:id/:action", post(my_agents::agent_action))
         // The identity provider for handle@<handle domain>.
         .route("/.well-known/browserid", get(idp::well_known))
+        .route("/.well-known/browserid-status", get(idp::status_list))
         .route("/device_cert", post(idp::device_cert))
         .route("/device-authorize", get(idp::device_authorize))
         .route("/device-authorize/from-app", get(tickets::from_app))
@@ -157,6 +160,7 @@ pub fn build_router(state: Shared) -> Router {
         .route("/internal/mcp/check", post(hosted::internal_check))
         .route("/internal/mcp/signed", post(hosted::internal_signed))
         .route("/internal/mcp/void", post(hosted::internal_void))
+        .route("/internal/mcp/standing", post(hosted::internal_standing))
         .route("/internal/mcp/presence", post(hosted::internal_presence))
         .route("/internal/mcp/share", post(hosted::internal_share))
         .route("/internal/mcp/listing", post(hosted::internal_listing))

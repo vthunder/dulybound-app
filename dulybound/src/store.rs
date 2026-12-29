@@ -153,6 +153,9 @@ impl Agent {
     }
 }
 
+mod issued;
+pub use issued::{Browser, NewIssue, Retirement, ISSUED_AGENT, ISSUED_BROWSER, ISSUED_SERVICE};
+
 pub const AGENT_CONNECTED: &str = "connected";
 pub const WORLD_SANDBOX: &str = "sandbox";
 pub const WORLD_LIVE: &str = "live";
@@ -719,6 +722,33 @@ const SCHEMA: &str = r#"
         updated_at  INTEGER NOT NULL,
         updated_by  TEXT NOT NULL
     );
+    -- Every certificate issued, by identity and key (`store/issued.rs`):
+    -- `idx` is its bit in the published list, never given twice. `account`
+    -- is not `account_id`: these rows outlive the account, revoked.
+    CREATE TABLE IF NOT EXISTS issued (
+        idx         INTEGER PRIMARY KEY AUTOINCREMENT,
+        identity    TEXT NOT NULL,
+        public_key  TEXT NOT NULL,
+        config_key  TEXT,
+        holder      TEXT NOT NULL,
+        kind        TEXT NOT NULL,
+        account     INTEGER NOT NULL,
+        label       TEXT NOT NULL,
+        created_at  INTEGER NOT NULL,
+        last_used   INTEGER NOT NULL,
+        revoked_at  INTEGER,
+        UNIQUE (identity, public_key)
+    );
+    -- Agents stopped here whose registration is still to be retired at the
+    -- owner's registry. They outlive the account too.
+    CREATE TABLE IF NOT EXISTS retirements (
+        id            INTEGER PRIMARY KEY AUTOINCREMENT,
+        owner         TEXT NOT NULL,
+        identity      TEXT NOT NULL,
+        registration  TEXT NOT NULL,
+        tries         INTEGER NOT NULL DEFAULT 0,
+        due           INTEGER NOT NULL
+    );
 "#;
 
 /// Changes to tables that may already exist (SQLite has no ADD COLUMN IF NOT
@@ -782,6 +812,10 @@ const MIGRATIONS: &[&str] = &[
     "ALTER TABLE mcp_tokens ADD COLUMN allowed_at INTEGER NOT NULL DEFAULT 0",
     "UPDATE mcp_tokens SET allowed_at = created_at WHERE allowed_at = 0",
     "CREATE INDEX IF NOT EXISTS idx_mcp_tokens_grant ON mcp_tokens(grant_id)",
+    // A session knows what it was opened with, and ends when that is revoked.
+    // Those from before do not: they end, and people sign in again.
+    "ALTER TABLE sessions ADD COLUMN status_refs TEXT",
+    "DELETE FROM sessions WHERE status_refs IS NULL",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -1067,6 +1101,9 @@ impl Store {
             let names = stmt.query_map(params![column], |r| r.get(0))?.collect();
             names
         };
+        // What it was issued is no longer good (an agent's and a service's go
+        // with their rows).
+        tx.execute("UPDATE issued SET revoked_at = ?2 WHERE account = ?1 AND kind = 'browser' AND revoked_at IS NULL", params![account_id, Self::now()])?;
         for table in owned("agent_id")? {
             tx.execute(&format!("DELETE FROM \"{table}\" WHERE agent_id IN (SELECT id FROM agents WHERE account_id = ?1)"), params![account_id])?;
         }
@@ -1382,11 +1419,11 @@ impl Store {
     }
 
     /// The key a service's address was last approved with.
-    pub fn service_key(&self, identity: &str) -> rusqlite::Result<Option<String>> {
+    pub fn service_address(&self, identity: &str) -> rusqlite::Result<Option<(i64, String)>> {
         self.conn
             .lock()
             .unwrap()
-            .query_row("SELECT public_key FROM service_addresses WHERE identity = ?1", params![identity.to_lowercase()], |r| r.get(0))
+            .query_row("SELECT account_id, public_key FROM service_addresses WHERE identity = ?1", params![identity.to_lowercase()], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()
     }
 
@@ -1563,7 +1600,7 @@ impl Store {
     /// Keep the registration the registry answered with.
     pub fn set_agent_registration(&self, id: i64, registration: &str) -> rusqlite::Result<()> {
         let conn = self.conn.lock().unwrap();
-        conn.execute("UPDATE agents SET registration = ?1 WHERE id = ?2", params![registration, id])?;
+        conn.execute("UPDATE agents SET registration = ?1 WHERE id = ?2 AND state = 'connected'", params![registration, id])?;
         Ok(())
     }
 
@@ -2047,12 +2084,18 @@ impl Store {
 
     /// Open a session; returns `(session id, csrf value)`.
     pub fn create_session(&self, account_id: i64, issuer: &str) -> rusqlite::Result<(String, String)> {
+        self.create_session_with(account_id, issuer, &[])
+    }
+
+    /// As [`Store::create_session`], opened with a sign-in that can be
+    /// revoked at these references.
+    pub fn create_session_with(&self, account_id: i64, issuer: &str, status_refs: &[browserid_core::StatusRef]) -> rusqlite::Result<(String, String)> {
         let id = uuid::Uuid::new_v4().to_string();
         let csrf = uuid::Uuid::new_v4().to_string();
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO sessions (id, account_id, csrf, issuer, created_at, host_only) VALUES (?1, ?2, ?3, ?4, ?5, 1)",
-            params![id, account_id, csrf, issuer, Self::now()],
+            "INSERT INTO sessions (id, account_id, csrf, issuer, created_at, host_only, status_refs) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6)",
+            params![id, account_id, csrf, issuer, Self::now(), serde_json::to_string(status_refs).unwrap_or_else(|_| "[]".into())],
         )?;
         Ok((id, csrf))
     }
@@ -2274,6 +2317,12 @@ impl Store {
         Ok(true)
     }
 
+    /// Whether an app's connection still has a token that is live.
+    pub fn connection_stands(&self, grant_id: &str, now: i64) -> rusqlite::Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        conn.query_row("SELECT EXISTS (SELECT 1 FROM mcp_tokens WHERE grant_id = ?1 AND revoked_at IS NULL AND expires_at > ?2)", params![grant_id, now], |r| r.get(0))
+    }
+
     /// A token of `kind` that is live at `now`.
     pub fn oauth_token(&self, hash: &str, kind: &str, now: i64) -> rusqlite::Result<Option<OAuthToken>> {
         Ok(self.any_oauth_token(hash, kind)?.filter(|t| t.revoked_at.is_none() && t.expires_at > now))
@@ -2489,6 +2538,7 @@ mod tests {
         conn.execute_batch(&format!(
             "DROP INDEX idx_mcp_tokens_grant;
              ALTER TABLE sessions DROP COLUMN host_only;
+             ALTER TABLE sessions DROP COLUMN status_refs;
              ALTER TABLE mcp_codes DROP COLUMN grant_id;
              ALTER TABLE mcp_tokens DROP COLUMN allowed_at;
              INSERT INTO sessions (id, account_id, csrf, issuer, created_at) VALUES ('old', {account}, 'c', 'i', {now});

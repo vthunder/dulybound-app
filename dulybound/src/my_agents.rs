@@ -295,11 +295,11 @@ pub async fn agent_action(
         "pause" => set_paused(&st, &session, &agent, true),
         "resume" => set_paused(&st, &session, &agent, false),
         "cut-off" => match form.get("sure").map(String::as_str) {
-            Some("1") => return cut_off(&st, &session, &agent).await,
+            Some("1") => return cut_off(&st, &session, &agent),
             // Cutting off is final, so it is asked once more, in the page.
             _ => return redirect(&format!("{}?cut=1", agent_href(id))),
         },
-        "remove" => return remove(&st, &session, &agent).await,
+        "remove" => return remove(&st, &session, &agent),
         _ => Err(AppError::NotFound),
     };
     match result {
@@ -377,59 +377,37 @@ async fn change_limits(st: &AppState, session: &Session, agent: &Agent, form: &H
     agent_page(st, session, agent.id, open, Default::default(), StatusCode::OK).await
 }
 
-const REGISTRY_DOWN: &str = "BrowserID could not be reached. Nothing changed. Try again in a moment.";
-
-/// Cut an agent off: its registration is retired at the person's registry,
-/// which stops it at every audience. Final: it cannot be resumed. Its name
-/// is free again once it is removed from the list.
-async fn cut_off(st: &AppState, session: &Session, agent: &Agent) -> Response {
-    if agent.state != AGENT_CONNECTED {
-        return redirect(&agent_href(agent.id));
-    }
-    if let Err(detail) = manager::retire(st, &owner(st, session), agent).await {
-        tracing::warn!(agent = %agent.identity, "retiring failed: {detail}");
-        let open = Open { agent_id: Some(agent.id), what: "cut", error: REGISTRY_DOWN, ..Open::default() };
-        return agent_page(st, session, agent.id, open, Default::default(), StatusCode::BAD_GATEWAY).await;
-    }
-    let done = (|| -> Result<(), AppError> {
-        if st.store.set_agent_state(agent.id, AGENT_CUT_OFF)? {
-            st.store.add_history(session.account.id, Some(agent.id), "Cut off", "", &by(session))?;
-        }
-        Ok(())
-    })();
-    match done {
+/// Cut an agent off. It is stopped here at once: it is handed nothing, its
+/// certificates are on the revocation list, and its registration is retired
+/// at the person's registry as soon as that answers (`manager.rs`). Final: it
+/// cannot be resumed. Its name is free again once it is removed from the list.
+fn cut_off(st: &AppState, session: &Session, agent: &Agent) -> Response {
+    match stop_agent(st, &owner(st, session), agent, AGENT_CUT_OFF, "Cut off", &by(session)) {
         Ok(()) => redirect(&agent_href(agent.id)),
         Err(e) => e.into_response(),
     }
 }
 
-/// Remove an agent from the list. One still connected is retired at the
-/// registry first, so nothing is left there that could act.
-async fn remove(st: &AppState, session: &Session, agent: &Agent) -> Response {
-    match remove_agent(st, &owner(st, session), agent, &by(session)).await {
-        Ok(true) => redirect(MY_AGENTS),
-        Ok(false) => {
-            let open = Open { agent_id: Some(agent.id), what: "error", error: REGISTRY_DOWN, ..Open::default() };
-            agent_page(st, session, agent.id, open, Default::default(), StatusCode::BAD_GATEWAY).await
-        }
+/// Remove an agent from the list. One still connected is stopped as by a
+/// cut-off.
+fn remove(st: &AppState, session: &Session, agent: &Agent) -> Response {
+    match remove_agent(st, &owner(st, session), agent, &by(session)) {
+        Ok(()) => redirect(MY_AGENTS),
         Err(e) => e.into_response(),
     }
 }
 
-/// Retire an agent at the registry if it is still connected, then mark it
-/// removed (`owner`: the person's identity). `false` when the registry could
-/// not be reached: nothing changed. Also the e2e harness's hook (`test_hooks.rs`).
-pub(crate) async fn remove_agent(st: &AppState, owner: &str, agent: &Agent, by: &str) -> Result<bool, AppError> {
-    if agent.state == AGENT_CONNECTED {
-        if let Err(detail) = manager::retire(st, owner, agent).await {
-            tracing::warn!(agent = %agent.identity, "retiring failed: {detail}");
-            return Ok(false);
-        }
+/// Also the e2e harness's hook (`test_hooks.rs`). `owner`: the person's identity.
+pub(crate) fn remove_agent(st: &AppState, owner: &str, agent: &Agent, by: &str) -> Result<(), AppError> {
+    stop_agent(st, owner, agent, AGENT_REMOVED, "Removed", by)
+}
+
+fn stop_agent(st: &AppState, owner: &str, agent: &Agent, state: &str, what: &str, by: &str) -> Result<(), AppError> {
+    if st.store.stop_agent(agent.id, state, owner)? {
+        st.retire_wake.notify_one();
+        st.store.add_history(agent.account_id, Some(agent.id), what, "", by)?;
     }
-    if st.store.set_agent_state(agent.id, AGENT_REMOVED)? {
-        st.store.add_history(agent.account_id, Some(agent.id), "Removed", "", by)?;
-    }
-    Ok(true)
+    Ok(())
 }
 
 fn owner(st: &AppState, session: &Session) -> String {
@@ -479,7 +457,9 @@ pub(crate) fn allowed_vars(st: &AppState, session: &Session) -> Result<Value, Ap
 
 // --------------------------------------------------------------------------
 // POST /settings/grants/withdraw   (form: csrf)
-// Marks it withdrawn here: Dulybound stops using it at once. The grant
+// Marks it withdrawn here: Dulybound stops using it at once, and with it the
+// certificates of every agent are on the revocation list, which the record
+// and the relay follow within five minutes. The grant
 // itself still stands at the person's identity provider until they withdraw
 // it there; the section says so and links to that page.
 // --------------------------------------------------------------------------
@@ -506,8 +486,8 @@ pub async fn withdraw(State(st): State<Shared>, cookies: Cookies, Form(form): Fo
 
 // --------------------------------------------------------------------------
 // POST /settings/remove   (form: csrf, handle)
-// Removes the account: each agent is retired at the registry, then every row
-// goes. The person types their handle, since nothing brings it back. The
+// Removes the account: each agent is stopped, then every row goes, and the
+// certificates issued to its browsers are revoked. The person types their handle, since nothing brings it back. The
 // record is left as it is.
 // --------------------------------------------------------------------------
 pub async fn remove_account(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
@@ -527,13 +507,8 @@ pub async fn remove_account(State(st): State<Shared>, cookies: Cookies, Form(for
         Err(e) => return AppError::from(e).into_response(),
     };
     for agent in agents.iter().filter(|a| a.state != AGENT_REMOVED) {
-        match remove_agent(&st, &owner(&st, &session), agent, &by(&session)).await {
-            Ok(true) => {}
-            Ok(false) => {
-                let error = "BrowserID could not be reached to stop all your agents, so your account was not removed. Some agents may have stopped already. Try again in a moment.";
-                return settings_page(&st, &session, true, error, StatusCode::BAD_GATEWAY);
-            }
-            Err(e) => return e.into_response(),
+        if let Err(e) = remove_agent(&st, &owner(&st, &session), agent, &by(&session)) {
+            return e.into_response();
         }
     }
     if let Err(e) = st.store.remove_account(session.account.id) {
@@ -542,4 +517,85 @@ pub async fn remove_account(State(st): State<Shared>, cookies: Cookies, Form(for
     tracing::info!(account = session.account.id, "an account was removed by its person");
     cookies.add(session_cookie(&st.config, String::new(), tower_cookies::cookie::time::Duration::ZERO));
     redirect("/")
+}
+
+// --------------------------------------------------------------------------
+// Settings: the browsers signed in with the person's handle
+// --------------------------------------------------------------------------
+
+/// The config key a grant was signed with.
+fn signed_with(grant: &Grant) -> Option<String> {
+    let cert = browserid_core::device::DeviceCert::parse(grant.pair.split('~').nth(1)?).ok()?;
+    Some(cert.public_key().to_typed())
+}
+
+/// Each browser that holds certificates for the handle, for the page.
+/// `allowed`: what Dulybound may do was allowed from it.
+pub(crate) fn browser_vars(st: &AppState, account_id: i64) -> Result<Value, AppError> {
+    let now = chrono::Utc::now().timestamp();
+    let standing = Standing::load(st, account_id)?;
+    let signers: Vec<String> = standing.manager_grants().into_iter().flatten().filter_map(signed_with).collect();
+    let since = now - browserid_core::device::DEVICE_CERT_VALIDITY_DAYS * 86_400;
+    let rows = st.store.browsers(account_id, since)?;
+    Ok(rows
+        .iter()
+        .map(|b| {
+            json!({
+                "holder": b.holder,
+                "label": b.label,
+                "since": record::day_year(Some(b.since)),
+                "used": record::day_year(Some(b.last_used)),
+                "allowed": b.config_keys.iter().any(|k| signers.contains(k)),
+            })
+        })
+        .collect())
+}
+
+// --------------------------------------------------------------------------
+// POST /settings/browsers/remove   (form: csrf, holder)
+// None of that browser's certificates is good any more, and every other
+// session ends. If what Dulybound may do was allowed from it, that ends too.
+// --------------------------------------------------------------------------
+pub async fn remove_browser(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
+    let session = match person(&st, &cookies, "/settings") {
+        Ok(s) => s,
+        Err(away) => return away,
+    };
+    if let Err(e) = check_csrf(&session, form.get("csrf").map(String::as_str)) {
+        return e.into_response();
+    }
+    let holder = form.get("holder").map(String::as_str).unwrap_or_default();
+    let done = (|| -> Result<(), AppError> {
+        let id = session.account.id;
+        let Some(keys) = st.store.remove_browser(id, holder, &session.id)? else { return Ok(()) };
+        st.store.add_history(id, None, "A browser removed", "", &by(&session))?;
+        let standing = Standing::load(&st, id)?;
+        if standing.manager_grants().into_iter().flatten().filter_map(signed_with).any(|k| keys.contains(&k)) {
+            let audiences = [st.config.record_audience.as_str(), st.config.relay_audience.as_str()];
+            st.store.withdraw_grants(id, &audiences, "here")?;
+            st.store.add_history(id, None, "Managing agents and deals withdrawn", "It was allowed from the browser removed.", &by(&session))?;
+        }
+        Ok(())
+    })();
+    match done {
+        Ok(()) => redirect("/settings#browsers"),
+        Err(e) => e.into_response(),
+    }
+}
+
+// --------------------------------------------------------------------------
+// POST /settings/sign-out-others   (form: csrf)
+// --------------------------------------------------------------------------
+pub async fn sign_out_others(State(st): State<Shared>, cookies: Cookies, Form(form): Form<HashMap<String, String>>) -> Response {
+    let session = match person(&st, &cookies, "/settings") {
+        Ok(s) => s,
+        Err(away) => return away,
+    };
+    if let Err(e) = check_csrf(&session, form.get("csrf").map(String::as_str)) {
+        return e.into_response();
+    }
+    match st.store.end_other_sessions(session.account.id, &session.id) {
+        Ok(_) => redirect("/settings"),
+        Err(e) => AppError::from(e).into_response(),
+    }
 }

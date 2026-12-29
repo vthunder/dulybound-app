@@ -67,6 +67,10 @@ async fn main() -> anyhow::Result<()> {
     );
     // The outbox: mail is sent from here, never from a request.
     tokio::spawn(dulybound::mail::run(state.clone()));
+    // Agents stopped here, until each is retired at its registry; sessions,
+    // while their sign-in stands.
+    tokio::spawn(dulybound::manager::keep_retiring(state.clone()));
+    tokio::spawn(dulybound::routes::keep_checking_sessions(state.clone()));
     if let Some(provider) = &state.config.manager_provider {
         tracing::info!(%provider, "the manager's certs come from the provider that hosts {}", state.config.manager_domain());
         tokio::spawn(dulybound::manager::keep_hosted_certs(state.clone()));

@@ -19,6 +19,9 @@
 //!
 //! Limits are not here: see `limits.rs`.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use browserid_agent::manager::{Manager, RecordRequest};
 use browserid_agent::AgentError;
 use browserid_core::chain::{AgentRegistration, MANAGE_AGENTS};
@@ -29,7 +32,7 @@ use serde_json::{json, Value};
 
 use crate::error::AppError;
 use crate::routes::AppState;
-use crate::store::{Agent, Grant, GrantRequest};
+use crate::store::{Agent, Grant, GrantRequest, Retirement};
 
 /// The manager's holder: every grant to it binds to exactly this one.
 pub const MANAGER_HOLDER: &str = "svc.dulybound-manager";
@@ -83,10 +86,11 @@ pub async fn fetch_hosted_certs(st: &AppState) -> Result<(), String> {
     Ok(())
 }
 
-/// Keeps the manager's hosted certs: fetched at start, then each day (they
-/// last months; a day bounds how long a revocation at the provider is not
-/// followed). Until the key is registered it says what to register, once,
-/// and asks again every half minute.
+/// Keeps the manager's hosted certs: fetched at start, then each hour, and
+/// when the registry says they are revoked (`manager_certs_wake`): the
+/// provider issues new ones after "sign everyone out", and none once the
+/// service is disabled there. Until the key is registered it says what to
+/// register, once, and asks again every half minute.
 pub async fn keep_hosted_certs(st: std::sync::Arc<AppState>) {
     let mut told = false;
     loop {
@@ -94,7 +98,7 @@ pub async fn keep_hosted_certs(st: std::sync::Arc<AppState>) {
             Ok(()) => {
                 tracing::info!(manager = %st.config.manager_identity, "the manager's certs are from the provider that hosts its domain");
                 told = false;
-                24 * 3600
+                3600
             }
             Err(why) => {
                 // Said once, whatever the reason: the key is what an admin needs.
@@ -109,6 +113,8 @@ pub async fn keep_hosted_certs(st: std::sync::Arc<AppState>) {
                     told = true;
                 }
                 if why == "not_registered" {
+                    // The ones held, if any, are no longer good.
+                    *st.manager_hosted.write().unwrap() = None;
                     30
                 } else {
                     tracing::warn!("fetching the manager's certs: {why}");
@@ -116,7 +122,12 @@ pub async fn keep_hosted_certs(st: std::sync::Arc<AppState>) {
                 }
             }
         };
-        tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
+        // Not more often than each ten seconds, whoever asks.
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        tokio::select! {
+            () = st.manager_certs_wake.notified() => {}
+            () = tokio::time::sleep(Duration::from_secs(wait)) => {}
+        }
     }
 }
 
@@ -379,6 +390,13 @@ pub fn accept_grants(
         if cert.iss() != st.config.handle_domain || cert.is_expired() || !cert.authorizes_grantor(grantor) {
             return Err("config cert: not a live authorization cert for this handle".into());
         }
+        // (One issued before certs had a bit in the list says nothing, and
+        // runs out within its 90 days.)
+        if let Some(status) = &cert.claims().status {
+            if st.store.browser_removed(status.idx).map_err(|e| e.to_string())? {
+                return Err("config cert: its browser was removed".into());
+            }
+        }
         warrant.verify(cert.public_key()).map_err(|_| "warrant: not signed by the config cert's key")?;
         let claims = warrant.claims();
         if claims.typ != TYP_WARRANT_V2 {
@@ -427,7 +445,12 @@ pub enum Refused {
     Other(String),
 }
 
-fn refusal(e: AgentError) -> Refused {
+fn refusal(st: &AppState, e: AgentError) -> Refused {
+    if let AgentError::Registry { reason, .. } = &e {
+        if reason.contains("cert_revoked") {
+            st.manager_certs_wake.notify_one();
+        }
+    }
     match &e {
         AgentError::Registry { status: 422, reason } if reason.contains("grant_not_live") => Refused::GrantNotLive,
         AgentError::Registry { status: 409, reason } if reason.contains("agent_revoked") => Refused::CutOff,
@@ -435,33 +458,133 @@ fn refusal(e: AgentError) -> Refused {
     }
 }
 
-/// Register `agent_identity` at the person's registry, under their manager
-/// grants. Registering an agent that is registered already answers with the
-/// same registration, so this is also how Dulybound learns, when it next
-/// has reason to ask, that a grant or an agent was cut off there.
+/// The longest one answer of a registry is waited for.
+const REGISTRY_WAIT: Duration = Duration::from_secs(15);
+
+/// One at a time for each agent's address: connecting it, and retiring what
+/// it was before.
+#[derive(Default)]
+pub struct Turns(std::sync::Mutex<std::collections::HashMap<String, Arc<tokio::sync::Mutex<()>>>>);
+
+impl Turns {
+    async fn take(&self, identity: &str) -> tokio::sync::OwnedMutexGuard<()> {
+        let turn = {
+            let mut turns = self.0.lock().unwrap();
+            turns.retain(|_, t| Arc::strong_count(t) > 1);
+            turns.entry(identity.to_lowercase()).or_default().clone()
+        };
+        turn.lock_owned().await
+    }
+}
+
+/// Ask the person's registry again for the registration of an agent that is
+/// connected. This is how Dulybound learns, when it next has reason to ask,
+/// that a grant was withdrawn or an agent cut off there: it never undoes
+/// either. The same registration comes back while it stands.
 pub async fn register(st: &AppState, standing: &Standing, owner: &str, agent_identity: &str) -> Result<AgentRegistration, Refused> {
+    register_with(st, standing, owner, agent_identity, false).await
+}
+
+/// Register an agent the person is connecting now. If one of that address
+/// was cut off or removed before, it gets a new registration; the old one is
+/// retired first, or its retirement would later end the new one.
+pub async fn connect(st: &AppState, standing: &Standing, owner: &str, agent_identity: &str) -> Result<AgentRegistration, Refused> {
+    let _turn = st.turns.take(agent_identity).await;
+    for old in st.store.retirements_of(agent_identity).map_err(|e| Refused::Other(e.to_string()))? {
+        retire(st, &old).await.map_err(|e| Refused::Other(format!("retiring what it was before: {e}")))?;
+        st.store.retirement_done(old.id).map_err(|e| Refused::Other(e.to_string()))?;
+    }
+    register_with(st, standing, owner, agent_identity, true).await
+}
+
+async fn register_with(st: &AppState, standing: &Standing, owner: &str, agent: &str, again: bool) -> Result<AgentRegistration, Refused> {
     let grants = standing.manager_grants().ok_or(Refused::GrantNotLive)?;
     let registry = registry_of(grants[0]).ok_or_else(|| Refused::Other("the record grant has no status.uri".into()))?;
     let manager = manager_with(st, &grants).map_err(|e| Refused::Other(e.to_string()))?;
-    manager.register_under(&registry, owner, &st.config.record_audience, agent_identity).await.map_err(refusal)
+    let audience = &st.config.record_audience;
+    let answer = tokio::time::timeout(REGISTRY_WAIT, async {
+        match again {
+            true => manager.register_again_under(&registry, owner, audience, agent).await,
+            false => manager.register_under(&registry, owner, audience, agent).await,
+        }
+    });
+    match answer.await {
+        Ok(answer) => answer.map_err(|e| refusal(st, e)),
+        Err(_) => Err(Refused::Other("the registry took too long".into())),
+    }
 }
 
-/// Retire an agent's registration: final, at every audience. The registry
-/// is the one that signed the registration, so no grant is needed.
+/// Retire a registration: final, at every audience. The registry is the one
+/// that signed it, so no grant is needed.
 ///
-/// A registry that holds no registration of this agent under this manager
-/// (404) has nothing that could act: that is done too. It is so for an agent
-/// registered when the manager went by another address.
-pub async fn retire(st: &AppState, owner: &str, agent: &Agent) -> Result<(), String> {
-    let registration = AgentRegistration::parse(&agent.registration).map_err(|e| e.to_string())?;
+/// A registry that says it holds no registration of this agent under this
+/// manager has nothing that could act: that is done too. It is so for an
+/// agent registered when the manager went by another address. A 404 that is
+/// not the registry's own word (a proxy's, while it restarts) is no answer.
+async fn retire(st: &AppState, old: &Retirement) -> Result<(), String> {
+    let registration = AgentRegistration::parse(&old.registration).map_err(|e| e.to_string())?;
     let registry = origin_of(&registration.claims().status.uri).ok_or("the registration has no registry")?;
     let manager = manager_with(st, &[]).map_err(|e| e.to_string())?;
-    match manager.retire(&registry, owner, &agent.identity).await {
-        Err(AgentError::Registry { status: 404, .. }) => {
-            tracing::info!(agent = %agent.identity, "the registry holds no registration of it under this manager");
+    match tokio::time::timeout(REGISTRY_WAIT, manager.retire(&registry, &old.owner, &old.identity)).await {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(AgentError::Registry { status: 404, reason })) if reason.starts_with("not_found") => {
+            tracing::info!(agent = %old.identity, "the registry holds no registration of it under this manager");
             Ok(())
         }
-        other => other.map_err(|e| e.to_string()),
+        Ok(Err(e)) => {
+            let detail = e.to_string();
+            refusal(st, e);
+            Err(detail)
+        }
+        Err(_) => Err("the registry took too long".into()),
+    }
+}
+
+/// How long until a retirement that failed is tried again: a minute, then
+/// twice as long each time, to an hour.
+fn retry_secs(tries: i64) -> i64 {
+    (60 << tries.clamp(0, 6)).min(3600)
+}
+
+/// Retire what is due. An agent stopped here is stopped already (its certs
+/// are on the revocation list, it is handed nothing): this ends its
+/// registration as well, so nothing it still holds is good anywhere.
+pub async fn retire_due(st: &AppState) {
+    use futures_util::StreamExt;
+    let due = match st.store.due_retirements(st.now()) {
+        Ok(due) => due,
+        Err(e) => return tracing::error!("retirements: {e}"),
+    };
+    futures_util::stream::iter(due)
+        .for_each_concurrent(8, |old| async move {
+            let _turn = st.turns.take(&old.identity).await;
+            // Done meanwhile, by connecting the same address again?
+            if !st.store.retirements_of(&old.identity).is_ok_and(|left| left.iter().any(|r| r.id == old.id)) {
+                return;
+            }
+            let noted = match retire(st, &old).await {
+                Ok(()) => st.store.retirement_done(old.id),
+                Err(why) => {
+                    tracing::warn!(agent = %old.identity, tries = old.tries + 1, "not yet retired at the registry: {why}");
+                    st.store.retirement_failed(old.id, st.now() + retry_secs(old.tries))
+                }
+            };
+            if let Err(e) = noted {
+                tracing::error!("retirements: {e}");
+            }
+        })
+        .await;
+}
+
+/// Retires agents that were stopped, as soon as they are, and until the
+/// registry says it is done.
+pub async fn keep_retiring(st: Arc<AppState>) {
+    loop {
+        retire_due(&st).await;
+        tokio::select! {
+            () = st.retire_wake.notified() => {}
+            () = tokio::time::sleep(Duration::from_secs(30)) => {}
+        }
     }
 }
 
@@ -554,6 +677,11 @@ mod tests {
         assert_eq!(origin_of("ftp://browserid.me/x"), None);
         assert_eq!(origin_of("browserid.me"), None);
         assert_eq!(account_page("https://browserid.me"), "https://browserid.me/account");
+    }
+
+    #[test]
+    fn a_retirement_is_tried_until_it_is_done() {
+        assert_eq!([0, 1, 5, 6, 400].map(retry_secs), [60, 120, 1920, 3600, 3600]);
     }
 
     #[test]

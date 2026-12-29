@@ -517,3 +517,40 @@ async fn the_box_that_was_ticked_is_what_holds() {
     let limits = w.app.state.store.agent(agent).unwrap().unwrap().limits;
     assert_eq!((limits["single_deal"].clone(), limits["budget"].clone()), (json!(2_000), json!(2_000)), "the person said $20.00 a month");
 }
+
+/// The MCP server asks about the agents that wait, and which are no more.
+#[tokio::test]
+async fn the_mcp_server_hears_which_agents_may_act() {
+    let w = world().await;
+    let app = &w.app;
+    let (browser, wallet) = person(&w, "ada@example.com", "ada").await;
+    let (_, access) = connected(app, &browser).await;
+    let agent = new_agent(app, &access, None).await.json();
+    let (who, id) = (agent["identity"].as_str().unwrap().to_string(), agent["agent_id"].as_i64().unwrap());
+    // One that keeps its own key is not the MCP server's.
+    let (_, own) = connect(&w, &browser, "Scout").await;
+    let connection = internal(app, MCP_SECRET, "account", json!({ "token": access })).await.json()["connection"].as_str().unwrap().to_string();
+    let ask = async || internal(app, MCP_SECRET, "standing", json!({ "identities": [who, own["identity"], "nobody@users.dulybound.test"], "connections": [connection, "made-up"] })).await.json();
+    let how = async || ask().await["agents"][&who].as_str().unwrap().to_string();
+    assert_eq!(internal(app, "wrong", "standing", json!({ "identities": [], "connections": [] })).await.status, StatusCode::UNAUTHORIZED);
+
+    let said = ask().await;
+    assert_eq!((said["agents"][&who].as_str(), &said["agents"][own["identity"].as_str().unwrap()], &said["agents"]["nobody@users.dulybound.test"]), (Some("on"), &json!("gone"), &json!("gone")));
+    assert_eq!((&said["connections"][&connection], &said["connections"]["made-up"]), (&json!(true), &json!(false)));
+
+    let csrf = format!("csrf={}", browser.csrf);
+    let press = async |path: String, body: &str| post_form(app, &path, Some(&browser), body).await;
+    press(format!("/my/agents/{id}/pause"), &csrf).await;
+    assert_eq!(how().await, "paused");
+    press(format!("/my/agents/{id}/resume"), &csrf).await;
+    press("/settings/grants/withdraw".into(), &csrf).await;
+    assert_eq!(how().await, "not_allowed");
+    allow_dulybound(&w, &browser, &wallet).await;
+    assert_eq!(how().await, "on");
+    press("/my/agents/disconnect-apps".into(), &csrf).await;
+    assert_eq!(ask().await["connections"][&connection], false);
+    press(format!("/my/agents/{id}/cut-off"), &format!("{csrf}&sure=1")).await;
+    assert_eq!(how().await, "cut_off");
+    press(format!("/my/agents/{id}/remove"), &csrf).await;
+    assert_eq!(how().await, "gone");
+}

@@ -78,7 +78,10 @@ cookie (`__Host-dulybound_session`: HttpOnly, 30 days, SameSite=Lax, Secure;
 `dulybound_session` in dev, over plain http) is the site's host's alone: no
 other name under `dulybound.org` gets it, nor can set it. Every
 state-changing POST made with a session carries the session's CSRF value, as
-the form field `csrf` or the header `x-csrf-token`.
+the form field `csrf` or the header `x-csrf-token`. A session keeps where the
+certificates it was opened with may be revoked; that is looked up every five
+minutes, and the session ends if one was. "Sign out everywhere else" and the
+list of browsers are in Settings.
 
 ## Layout
 
@@ -281,11 +284,16 @@ only, in the header `x-dulybound-ticket` (`src/tickets.rs`):
 | `GET /device-authorize/from-app` | `?challenge=`; on the site's host, session | the page's trip to the site: back to it with `#code=` (one minute, once, and only with the verifier behind the challenge) or `#signed_out=1` |
 | `POST /device_cert` | ticket; JSON `{ device_pubkey, config_pubkey, holder? }` | the authentication device cert and the authorization config cert for the ticket's person, `handle@<handle domain>` → `{ success, device_cert, config_cert, identity }`. Refused without a handle |
 | `POST /access/mint` | JSON `{ device_cert, access_request }` | headless (the device cert is the credential), open to other origins: a 24-hour access cert → `{ success, access_cert }` |
+| `GET /.well-known/browserid-status` | | the revocation list (JWT) every cert issued here names a bit on. Set while an agent is paused or its person's grant is withdrawn; for good once it is cut off or removed, its key replaced, a browser removed, or the account |
 | `GET /device-authorize` | | the page the broker's sign-in window opens to get the two certs (`pages/device-authorize.html`) |
 
 An agent identity (`handle+name@…`) gets its device cert when it is connected
 (below), over the key the agent generated, and `/access/mint` serves it only
-while the agent stays connected: never once cut off or removed.
+while the agent stays connected, with the key it has now: never once cut off
+or removed, and not while it is paused. For a person it is served while the
+browser that holds the key is on their list (`src/store/issued.rs`). Verifiers
+read the list at least every five minutes and take nothing they cannot check,
+so this server being away for longer than that stops everybody it certifies.
 
 ## The manager
 
@@ -338,10 +346,12 @@ identity provider.
 | `POST /api/grants/request` | session, `x-csrf-token` | files the request at the broker → `{ code, identity, verification_uri }` |
 | `POST /api/grants/poll` | session, `x-csrf-token` | `{ status: none \| pending \| allowed \| declined \| expired \| failed }` |
 | `POST /my/agents/:id/limits` | form `csrf, <limits>, confirmed?` | lowering applies at once; raising comes back as a confirmation step and applies with `confirmed=1` and, for each limit it named, `was_<limit>`, the figure it had: one that moved since is asked about again |
-| `POST /my/agents/:id/pause`, `/resume`, `POST /my/agents/pause-all` | form `csrf` | at once. A paused agent gets no fresh records |
-| `POST /my/agents/:id/cut-off` | form `csrf, sure?` | without `sure=1`, to the confirmation step; with it, retires the registration at the registry. Final |
-| `POST /my/agents/:id/remove` | form `csrf` | off the list (one still connected is retired first) |
-| `POST /settings/grants/withdraw` | form `csrf` | Dulybound stops using it at once. The grant still stands at the person's identity provider; the section links to its account page (`<registry>/account`) |
+| `POST /my/agents/:id/pause`, `/resume`, `POST /my/agents/pause-all` | form `csrf` | here at once, at the record and the relay within five minutes, both ways |
+| `POST /my/agents/:id/cut-off` | form `csrf, sure?` | without `sure=1`, to the confirmation step; with it, stops the agent here at once and at the record and the relay within five minutes, and then retires the registration at the registry (`manager::retire_due`, until that answers). Final |
+| `POST /my/agents/:id/remove` | form `csrf` | off the list (one still connected is stopped and retired as well) |
+| `POST /settings/browsers/remove` | form `csrf, holder` | ends the handle's certificates in that browser, every other session, and what Dulybound was allowed from it |
+| `POST /settings/sign-out-others` | form `csrf` | ends every session but this one |
+| `POST /settings/grants/withdraw` | form `csrf` | Dulybound stops using it at once, and its agents' certificates are revoked meanwhile. The grant still stands at the person's identity provider; the section links to its account page (`<registry>/account`) |
 
 Limits live in `agents.limits` and nowhere else: they are in no signed
 record, and Dulybound enforces them when an agent asks before signing

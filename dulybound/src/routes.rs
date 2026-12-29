@@ -10,6 +10,7 @@ use axum::http::{header, HeaderMap, StatusCode, Uri};
 use axum::response::{Html, IntoResponse, Redirect, Response};
 use axum::{Form, Json};
 use browserid_core::keys::KeyPair;
+use browserid_core::StatusRef;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 use tower_cookies::cookie::{time::Duration as CookieDuration, SameSite};
@@ -50,6 +51,14 @@ pub struct AppState {
     /// The manager's certs from the provider that hosts its domain
     /// (`config.manager_provider`), once fetched: authentication, config.
     pub manager_hosted: std::sync::RwLock<Option<(String, String)>>,
+    /// Wakes the task that fetches them, when the registry says they are revoked.
+    pub manager_certs_wake: tokio::sync::Notify,
+    /// Wakes the task that retires agents (`manager::keep_retiring`).
+    pub retire_wake: tokio::sync::Notify,
+    /// Connecting an agent's address, or retiring it: one at a time.
+    pub turns: crate::manager::Turns,
+    /// The revocation list as last signed (`idp.rs`).
+    pub signed_list: crate::idp::SignedList,
     /// Sends what is in the outbox (`mail.rs`).
     pub mailer: Box<dyn Mailer>,
     /// Wakes the outbox's background task when there is new mail.
@@ -83,7 +92,7 @@ fn http_client() -> anyhow::Result<reqwest::Client> {
 
 impl AppState {
     pub fn new(store: Store, config: Config, keypair: KeyPair, manager_keys: ManagerKeys) -> anyhow::Result<Self> {
-        let verifier = Box::new(DnssecVerifier { broker_domain: config.broker_domain.clone() });
+        let verifier = Box::new(DnssecVerifier::new(&config.broker_domain));
         let indexer = Box::new(HttpIndexer::new(&config.indexer)?);
         let mailer: Box<dyn Mailer> = match &config.resend_key {
             Some(key) => Box::new(ResendMailer::new(key, &config.mail_from, http_client()?)),
@@ -112,6 +121,10 @@ impl AppState {
             indexer,
             manager_keys,
             manager_hosted: std::sync::RwLock::new(None),
+            manager_certs_wake: tokio::sync::Notify::new(),
+            retire_wake: tokio::sync::Notify::new(),
+            turns: Default::default(),
+            signed_list: Default::default(),
             mailer: Box::new(LogMailer),
             mail_wake: tokio::sync::Notify::new(),
             clock: Arc::new(|| chrono::Utc::now().timestamp()),
@@ -183,6 +196,36 @@ pub(crate) fn current_session(st: &AppState, cookies: &Cookies) -> Result<Option
     match cookies.get(st.config.cookie_name()) {
         Some(c) => Ok(st.store.session(c.value())?),
         None => Ok(None),
+    }
+}
+
+/// End each session whose sign-in was revoked since: the browser was removed
+/// at the person's identity provider, or they signed it out there.
+pub async fn end_revoked_sessions(st: &AppState) {
+    let sessions: Vec<(String, Vec<StatusRef>)> = match st.store.sessions_opened_with() {
+        Ok(rows) => rows.into_iter().map(|(id, refs)| (id, serde_json::from_str(&refs).unwrap_or_default())).collect(),
+        Err(e) => return tracing::error!("sessions: {e}"),
+    };
+    let mut refs: Vec<StatusRef> = Vec::new();
+    for r in sessions.iter().flat_map(|(_, refs)| refs) {
+        if !refs.contains(r) {
+            refs.push(r.clone());
+        }
+    }
+    let revoked = st.verifier.revoked(&refs).await;
+    for (id, _) in sessions.iter().filter(|(_, refs)| refs.iter().any(|r| revoked.contains(r))) {
+        match st.store.delete_session(id) {
+            Ok(()) => tracing::info!("a session ended: its sign-in was revoked"),
+            Err(e) => tracing::error!("sessions: {e}"),
+        }
+    }
+}
+
+/// [`end_revoked_sessions`], every five minutes.
+pub async fn keep_checking_sessions(st: Shared) {
+    loop {
+        tokio::time::sleep(Duration::from_secs(300)).await;
+        end_revoked_sessions(&st).await;
     }
 }
 
@@ -415,7 +458,7 @@ pub async fn session_from_presentation(
     if let Some(old) = cookies.get(st.config.cookie_name()) {
         st.store.delete_session(old.value())?;
     }
-    let (sid, csrf) = st.store.create_session(account.id, &verified.issuer)?;
+    let (sid, csrf) = st.store.create_session_with(account.id, &verified.issuer, &verified.status_refs)?;
     cookies.add(session_cookie(&st.config, sid, CookieDuration::days(30)));
 
     Ok(Json(json!({ "email": account.address, "handle": account.handle, "csrf": csrf })))
@@ -675,6 +718,10 @@ pub(crate) fn settings_page(st: &AppState, session: &Session, removing: bool, er
     vars.insert("remove_error".into(), json!(error));
     match crate::my_agents::allowed_vars(st, session) {
         Ok(allowed) => vars.insert("allowed".into(), allowed),
+        Err(e) => return e.into_response(),
+    };
+    match crate::my_agents::browser_vars(st, account.id) {
+        Ok(browsers) => vars.insert("browsers".into(), browsers),
         Err(e) => return e.into_response(),
     };
     let mut page = render_screen(st, screens::by_route("/settings"), Some(session), vars);

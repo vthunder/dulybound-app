@@ -477,6 +477,8 @@ async fn with_a_personal_mail_address_the_handle_is_shown_alone() {
             }),
         ),
         ("pay", json!({ "name": "Paymaster", "identity": "paymaster@pay.test", "fee": "$1.00", "pages": "https://pay.test", "test": true, "hold": null })),
+        ("browsers", json!([])),
+        ("other_sessions", json!(false)),
         ("updated", json!(false)),
         ("share_deals", json!(true)),
         ("removing", json!(false)),

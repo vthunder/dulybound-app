@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use axum::extract::State;
 use axum::http::{header, HeaderMap, Request, StatusCode};
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
@@ -52,6 +53,13 @@ pub struct Fake {
     pub grant_withdrawn: AtomicBool,
     /// The registry answers 503 to everything.
     pub registry_down: AtomicBool,
+    /// The bits set on its list: what each retired registration carried.
+    pub bits: Mutex<HashSet<u64>>,
+    /// Milliseconds `register` takes before it acts, and `retire` after.
+    pub slow_register: std::sync::atomic::AtomicU64,
+    pub slow_retire: std::sync::atomic::AtomicU64,
+    /// Something in front of it answers 404 to everything.
+    pub proxy_404: AtomicBool,
     /// (path, body) of every registry call that passed the lane checks.
     pub calls: Mutex<Vec<(String, Value)>>,
 }
@@ -141,9 +149,11 @@ pub async fn registry_register(State(f): State<Arc<Fake>>, headers: HeaderMap, b
         return refusal(StatusCode::SERVICE_UNAVAILABLE, "unavailable", "down");
     }
     let (v, cert) = check_lane(&f, &headers, "/api/v1/agents/register", &body);
+    tokio::time::sleep(std::time::Duration::from_millis(f.slow_register.load(Ordering::SeqCst))).await;
     let mut fields: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
     fields.sort_unstable();
-    assert_eq!(fields, ["agent", "device_cert", "warrant"]);
+    let renew = v["renew"].as_bool() == Some(true);
+    assert!(fields == ["agent", "device_cert", "warrant"] || renew && fields == ["agent", "device_cert", "renew", "warrant"], "{fields:?}");
     let grant = Warrant::parse(v["warrant"].as_str().unwrap()).unwrap();
     let g = grant.claims();
     assert!(cert.authorizes_identity(&g.grantee), "the cert names the grant's grantee");
@@ -153,11 +163,17 @@ pub async fn registry_register(State(f): State<Arc<Fake>>, headers: HeaderMap, b
     }
     let agent = v["agent"].as_str().unwrap();
     let key = format!("{}|{}|{agent}", g.grantor, g.grantee);
+    // As the registry does: one that was cut off or retired is registered
+    // again, on a new bit, only when that is asked for.
     if f.retired.lock().unwrap().contains(&key) {
-        return refusal(StatusCode::CONFLICT, "conflict", "agent_revoked");
+        if !renew {
+            return refusal(StatusCode::CONFLICT, "conflict", "agent_revoked");
+        }
+        f.retired.lock().unwrap().remove(&key);
+        f.registrations.lock().unwrap().remove(&key);
     }
     let mut regs = f.registrations.lock().unwrap();
-    let next = 77 + regs.len() as u64;
+    let next = 77 + (regs.len() + f.bits.lock().unwrap().len()) as u64;
     let registration = regs
         .entry(key)
         .or_insert_with(|| {
@@ -177,9 +193,12 @@ pub async fn registry_register(State(f): State<Arc<Fake>>, headers: HeaderMap, b
     (StatusCode::OK, Json(json!({ "registration": registration })))
 }
 
-pub async fn registry_retire(State(f): State<Arc<Fake>>, headers: HeaderMap, body: String) -> StatusCode {
+pub async fn registry_retire(State(f): State<Arc<Fake>>, headers: HeaderMap, body: String) -> Response {
     if f.registry_down.load(Ordering::SeqCst) {
-        return StatusCode::SERVICE_UNAVAILABLE;
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if f.proxy_404.load(Ordering::SeqCst) {
+        return (StatusCode::NOT_FOUND, "<h1>Not found</h1>").into_response();
     }
     let (v, cert) = check_lane(&f, &headers, "/api/v1/agents/retire", &body);
     let mut fields: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -189,10 +208,27 @@ pub async fn registry_retire(State(f): State<Arc<Fake>>, headers: HeaderMap, bod
     let key = format!("{}|{}|{}", v["grantor"].as_str().unwrap(), v["manager"].as_str().unwrap(), v["agent"].as_str().unwrap());
     // As the registry does: a registration it never made is not found.
     if !f.registrations.lock().unwrap().contains_key(&key) {
-        return StatusCode::NOT_FOUND;
+        return refusal(StatusCode::NOT_FOUND, "not_found", "no such registration").into_response();
     }
-    f.retired.lock().unwrap().insert(key);
-    StatusCode::NO_CONTENT
+    f.revoke(&key);
+    tokio::time::sleep(std::time::Duration::from_millis(f.slow_retire.load(Ordering::SeqCst))).await;
+    StatusCode::NO_CONTENT.into_response()
+}
+
+impl Fake {
+    /// Set the bit of the registration held under `key`: what a retire does,
+    /// and the owner's cut-off on their account page.
+    pub fn revoke(&self, key: &str) {
+        if let Some(jws) = self.registrations.lock().unwrap().get(key) {
+            self.bits.lock().unwrap().insert(AgentRegistration::parse(jws).unwrap().claims().status.idx);
+        }
+        self.retired.lock().unwrap().insert(key.to_string());
+    }
+
+    /// Whether a verifier takes this registration as live.
+    pub fn live(&self, registration: &str) -> bool {
+        !self.bits.lock().unwrap().contains(&AgentRegistration::parse(registration).unwrap().claims().status.idx)
+    }
 }
 
 pub async fn start_fake() -> Arc<Fake> {
@@ -209,6 +245,10 @@ pub async fn start_fake() -> Arc<Fake> {
         retired: Mutex::new(HashSet::new()),
         grant_withdrawn: AtomicBool::new(false),
         registry_down: AtomicBool::new(false),
+        bits: Mutex::default(),
+        slow_register: Default::default(),
+        slow_retire: Default::default(),
+        proxy_404: AtomicBool::new(false),
         calls: Mutex::new(Vec::new()),
     });
     let router = Router::new()
@@ -232,6 +272,13 @@ pub struct World {
     pub fake: Arc<Fake>,
     /// The app itself, served: where the agent SDK mints its access certs.
     pub served: String,
+}
+
+impl World {
+    /// What the background task does as soon as an agent is stopped.
+    pub async fn retire(&self) {
+        dulybound::manager::retire_due(&self.app.state).await;
+    }
 }
 
 pub async fn world() -> World {

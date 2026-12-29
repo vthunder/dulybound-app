@@ -137,6 +137,8 @@ pub(crate) async fn agent_call(st: &AppState, body: &str) -> Result<(Agent, Acco
     let verified = st.verifier.verify(presentation, &st.config.origin).await.map_err(not_signed_in)?;
     let identity = verified.as_itself().map_err(not_signed_in)?;
     let agent = match st.store.agent_by_identity(identity) {
+        // Its own key's: not one that had the address before.
+        Ok(Some(agent)) if agent.holder != verified.holder => return Err(not_signed_in(format!("{identity} signed in as {}, not {}", verified.holder, agent.holder))),
         Ok(Some(agent)) => agent,
         Ok(None) => return Err(Refusal::new(StatusCode::NOT_FOUND, "unknown_agent", "agent", "No agent with that identity is connected here.").response()),
         Err(e) => return Err(AppError::from(e).into_response()),

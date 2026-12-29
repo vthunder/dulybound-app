@@ -71,6 +71,14 @@ impl Mailer for CapturingMailer {
 #[derive(Clone)]
 pub struct StubVerifier {
     pub keys: Arc<Mutex<Vec<(String, browserid_core::PublicKey)>>>,
+    /// What was revoked at the identity provider: the sign-ins of these
+    /// addresses (a stub presentation is revocable at [`sign_in_ref`]).
+    pub revoked: Arc<Mutex<Vec<browserid_core::StatusRef>>>,
+}
+
+/// Where a stub sign-in of `address` may be revoked.
+pub fn sign_in_ref(address: &str) -> browserid_core::StatusRef {
+    browserid_core::StatusRef { uri: format!("https://broker.example/{address}"), idx: 1 }
 }
 
 impl PresentationVerifier for StubVerifier {
@@ -87,6 +95,8 @@ impl PresentationVerifier for StubVerifier {
                     // Dulybound refused every real sign-in).
                     scopes: vec!["login".to_string()],
                     manager: None,
+                    holder: "br000000.stub".to_string(),
+                    status_refs: vec![sign_in_ref(address)],
                 }),
                 (Some("stub"), ..) => Err("stub: not a presentation for this audience".to_string()),
                 _ => {
@@ -103,6 +113,21 @@ impl PresentationVerifier for StubVerifier {
             }
         })
     }
+
+    fn revoked<'a>(&'a self, refs: &'a [browserid_core::StatusRef]) -> dulybound::verify::RevokedFuture<'a> {
+        Box::pin(async move { refs.iter().filter(|r| self.revoked.lock().unwrap().contains(r)).cloned().collect() })
+    }
+}
+
+/// One bit of a list, by its published token: is it set?
+pub async fn listed(app: &App, status: &browserid_core::StatusRef) -> bool {
+    assert_eq!(status.uri, format!("https://{HANDLE_DOMAIN}/.well-known/browserid-status"));
+    let reply = get(app, "/.well-known/browserid-status", None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let token = browserid_core::StatusListToken::parse(reply.body.trim()).unwrap();
+    token.verify(&app.state.keypair.public_key(), &status.uri).unwrap();
+    assert!(token.claims().iss == HANDLE_DOMAIN && token.is_fresh(0));
+    token.is_revoked(status.idx)
 }
 
 /// A presentation the stub accepts for `address`, addressed to `audience`.
@@ -200,6 +225,7 @@ pub fn app_with_config(config: Config, store: Store, canned: record::Canned) -> 
     let site_domain = config.origin.split("://").last().unwrap_or_default().to_string();
     let verifier = StubVerifier {
         keys: Arc::new(Mutex::new(vec![(config.handle_domain.clone(), keypair.public_key()), (site_domain, keypair.public_key())])),
+        revoked: Arc::default(),
     };
     let clock_offset = Arc::new(AtomicI64::new(0));
     let offset = clock_offset.clone();

@@ -13,7 +13,7 @@ use crate::routes::{path_and_query, redirect, Shared};
 /// one page loads. The site's pages, and anything a session does, are the
 /// site's.
 fn on_handle_host(path: &str) -> bool {
-    matches!(path, "/.well-known/browserid" | "/device_cert" | "/access/mint" | "/device-authorize" | "/device-authorize/ticket" | "/healthz")
+    matches!(path, "/.well-known/browserid" | "/.well-known/browserid-status" | "/device_cert" | "/access/mint" | "/device-authorize" | "/device-authorize/ticket" | "/healthz")
         || path.starts_with("/static/")
 }
 

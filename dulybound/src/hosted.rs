@@ -32,6 +32,10 @@
 //! And about one agent, `{ identity, … }`, which the MCP server holds
 //! because a live token gave it:
 //!
+//!   * `POST /internal/mcp/standing  { identities, connections }` →
+//!     `{ agents: { <identity>: "on" | "paused" | "not_allowed" | "cut_off"
+//!     | "gone" }, connections: { <connection>: bool } }`: whether agents
+//!     that wait may still act, and which are no more.
 //!   * `POST /internal/mcp/check  { identity, deal }` → `money::check`.
 //!   * `POST /internal/mcp/signed  { identity, deal, counterparty, money }`:
 //!     it signed a deal it pays for (`money::signed`).
@@ -53,11 +57,11 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use crate::error::AppError;
-use crate::idp::agent_device_cert;
+use crate::idp::agent_holder;
 use crate::limits;
 use crate::manager::{self, Refused, Standing};
 use crate::routes::{AppState, Shared};
-use crate::store::{Account, Agent, NewAgent, AGENT_CONNECTED};
+use crate::store::{Account, Agent, NewAgent, AGENT_CONNECTED, AGENT_CUT_OFF};
 
 const SEALED_PREFIX: &str = "xc1";
 /// Calls a minute from dulybound-mcp for one account (it caches each answer for a minute).
@@ -187,8 +191,8 @@ pub async fn make(st: &AppState, account: &Account, standing: &Standing, client:
     let (name, display, identity) = next_name(st, &handle, named)?.map_err(NotMade::BadName)?;
     let key = KeyPair::generate();
     let sealed = seal(st, &identity, key.secret_bytes())?;
-    let (_, holder) = agent_device_cert(st, &identity, &key.public_key())?;
-    let registration = match manager::register(st, standing, &owner, &identity).await {
+    let holder = agent_holder(&key.public_key());
+    let registration = match manager::connect(st, standing, &owner, &identity).await {
         Ok(registration) => registration,
         Err(Refused::GrantNotLive) => {
             crate::connect::seen_withdrawn(st, account.id)?;
@@ -421,6 +425,38 @@ pub async fn internal_void(State(st): State<Shared>, headers: HeaderMap, Json(re
             Ok(Json(json!({ "ok": true, "known": known })).into_response())
         }
         Err(answer) => Ok(answer),
+    })())
+}
+
+#[derive(Deserialize)]
+pub struct StandingReq {
+    identities: Vec<String>,
+    connections: Vec<String>,
+}
+
+// POST /internal/mcp/standing  { identities, connections }
+// Asked about those that wait, and to find those that are no more.
+pub async fn internal_standing(State(st): State<Shared>, headers: HeaderMap, Json(req): Json<StandingReq>) -> Response {
+    if !secret_ok(&st, &headers) {
+        return refused(StatusCode::UNAUTHORIZED, "unauthorized", "This call is for dulybound-mcp.");
+    }
+    answered((|| {
+        let mut agents = serde_json::Map::new();
+        for identity in req.identities {
+            let how = match st.store.agent_by_identity(&identity)? {
+                Some(a) if a.hosted() && a.state == AGENT_CONNECTED && !Standing::load(&st, a.account_id)?.manages() => "not_allowed",
+                Some(a) if a.hosted() && a.state == AGENT_CONNECTED => if a.paused { "paused" } else { "on" },
+                Some(a) if a.hosted() && a.state == AGENT_CUT_OFF => "cut_off",
+                _ => "gone",
+            };
+            agents.insert(identity, json!(how));
+        }
+        let mut connections = serde_json::Map::new();
+        for id in req.connections {
+            let stands = st.store.connection_stands(&id, st.now())?;
+            connections.insert(id, json!(stands));
+        }
+        Ok(Json(json!({ "agents": agents, "connections": connections })).into_response())
     })())
 }
 

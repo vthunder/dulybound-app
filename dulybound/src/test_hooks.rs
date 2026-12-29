@@ -114,9 +114,8 @@ async fn remove(State(st): State<Shared>, headers: HeaderMap, Json(body): Json<V
         Ok(None) => return refuse(StatusCode::NOT_FOUND, "The agent has no owner."),
         Err(e) => return AppError::from(e).into_response(),
     };
-    match crate::my_agents::remove_agent(&st, &owner, &agent, BY).await {
-        Ok(true) => Json(json!({ "ok": true })).into_response(),
-        Ok(false) => refuse(StatusCode::BAD_GATEWAY, "The registry could not be reached: nothing changed."),
+    match crate::my_agents::remove_agent(&st, &owner, &agent, BY) {
+        Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => e.into_response(),
     }
 }

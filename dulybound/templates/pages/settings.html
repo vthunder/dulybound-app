@@ -3,7 +3,7 @@
    "What Dulybound may do for you" (allowed: idp, idp_href, and for agents
    a state: live, here, registry, run_out, none). In that section the canvas has
    only "Withdraw at my identity provider"; the "Withdraw" buttons, which stop Dulybound
-   itself at once, and the withdrawn states are added. Payment methods are on Payments. "What your deals show here" is the
+   itself at once and the record within five minutes, and the withdrawn states are added. Payment methods are on Payments. "What your deals show here" is the
    person's sharing setting (share_deals; sharing.rs), not on the canvas. Notifications are still sample
    content, except the address, which is the person's own. #}
 {% extends "base.html" %}
@@ -37,15 +37,27 @@
 <div class="li row between"><span class="sm">Email</span><span>{{ address }}</span></div>
 <div class="li row between" style="padding-bottom: 0"><span class="sm">Identity provider</span><span>{{ issuer }}</span></div>
 </div>
-<div class="row"><a class="btn" href="https://{{ issuer }}">Open {{ issuer }}</a><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Sign out</button></form></div>
+<div class="row"><a class="btn" href="https://{{ issuer }}">Open {{ issuer }}</a><form method="post" action="/logout"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Sign out</button></form><form method="post" action="/settings/sign-out-others"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Sign out everywhere else</button></form></div>
 </section>
+
+{% if browsers %}
+<section class="card stack" id="browsers">
+<h2 class="h2">Where you use your handle</h2>
+<p class="sm">These can sign in to other sites as <span class="b">@{{ handle }}</span>. Remove one you no longer use or trust: it stops within five minutes, and every other sign-in here ends.</p>
+<div>
+{% for b in browsers %}
+<div class="li row between"><div><p class="b">{{ b.label }}</p><p class="sm mut">Since {{ b.since }}, last used {{ b.used }}</p>{% if b.allowed %}<p class="sm mut">You allowed Dulybound to manage your agents from here. Remove it and your agents stop until you allow that again.</p>{% endif %}</div><form method="post" action="/settings/browsers/remove"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="holder" value="{{ b.holder }}"><button class="btn" type="submit">Remove</button></form></div>
+{% endfor %}
+</div>
+</section>
+{% endif %}
 
 <section class="housecard stack" id="allowed">
 <h2 class="h2">What Dulybound may do for you</h2>
 <div>
 <div class="plain stack-s">
 {% if allowed.agents.state == "live" %}
-<div class="row between"><span class="b">Manage agents and deals for you</span><span class="id mut">SINCE {{ allowed.agents.since }}</span></div><p class="sm">Withdrawing this stops every agent at once.</p><div class="row"><form method="post" action="/settings/grants/withdraw"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Withdraw</button></form><a class="lnk" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a></div>
+<div class="row between"><span class="b">Manage agents and deals for you</span><span class="id mut">SINCE {{ allowed.agents.since }}</span></div><p class="sm">Withdrawing this stops every agent: here at once, at the record within five minutes.</p><div class="row"><form method="post" action="/settings/grants/withdraw"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Withdraw</button></form><a class="lnk" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a></div>
 {% elif allowed.agents.state == "here" %}
 <div class="row between"><span class="b">Manage agents and deals for you</span><span class="stamp t-off">Withdrawn</span></div><p class="sm">Withdrawn here on <span class="id">{{ allowed.agents.when }}</span>. Every agent has stopped. Dulybound no longer uses what you allowed, but it still stands at BrowserID until you withdraw it there.</p><div class="row"><a class="btn" href="{{ allowed.idp_href }}">Withdraw at my identity provider</a><a class="lnk" href="/settings/allow?next=/settings">Allow again</a></div>
 {% elif allowed.agents.state == "registry" %}

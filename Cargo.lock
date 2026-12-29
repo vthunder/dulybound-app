@@ -171,7 +171,7 @@ dependencies = [
 [[package]]
 name = "browserid-agent"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=ca1ba4ffd6740ace029db5b4cdb818b0346ed48a#ca1ba4ffd6740ace029db5b4cdb818b0346ed48a"
+source = "git+https://github.com/vthunder/browserid-ng?rev=254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7#254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7"
 dependencies = [
  "base64 0.22.1",
  "browserid-core",
@@ -187,7 +187,7 @@ dependencies = [
 [[package]]
 name = "browserid-core"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=ca1ba4ffd6740ace029db5b4cdb818b0346ed48a#ca1ba4ffd6740ace029db5b4cdb818b0346ed48a"
+source = "git+https://github.com/vthunder/browserid-ng?rev=254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7#254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -206,7 +206,7 @@ dependencies = [
 [[package]]
 name = "browserid-dnssec"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=ca1ba4ffd6740ace029db5b4cdb818b0346ed48a#ca1ba4ffd6740ace029db5b4cdb818b0346ed48a"
+source = "git+https://github.com/vthunder/browserid-ng?rev=254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7#254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7"
 dependencies = [
  "browserid-core",
  "dnssec-prover",
@@ -223,7 +223,7 @@ dependencies = [
 [[package]]
 name = "browserid-rp"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=ca1ba4ffd6740ace029db5b4cdb818b0346ed48a#ca1ba4ffd6740ace029db5b4cdb818b0346ed48a"
+source = "git+https://github.com/vthunder/browserid-ng?rev=254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7#254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7"
 dependencies = [
  "base64 0.22.1",
  "browserid-core",
@@ -240,7 +240,7 @@ dependencies = [
 [[package]]
 name = "browserid-verifier"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=ca1ba4ffd6740ace029db5b4cdb818b0346ed48a#ca1ba4ffd6740ace029db5b4cdb818b0346ed48a"
+source = "git+https://github.com/vthunder/browserid-ng?rev=254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7#254bc8ac36533a76820ede9a19f9a2e7d5eeb2b7"
 dependencies = [
  "browserid-core",
  "browserid-dnssec",
@@ -510,6 +510,7 @@ dependencies = [
  "browserid-core",
  "browserid-dnssec",
  "browserid-rp",
+ "browserid-verifier",
  "chacha20poly1305",
  "chrono",
  "futures-util",

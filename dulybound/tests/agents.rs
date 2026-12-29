@@ -531,9 +531,10 @@ async fn cutting_off_retires_the_agent_and_is_final() {
     assert!(step.body.contains("Cut off Scout for good.") && step.body.contains("name=\"sure\" value=\"1\""));
     assert_eq!(app.state.store.agent(id).unwrap().unwrap().state, "connected");
 
-    // Confirmed: retired at the registry.
+    // Confirmed: stopped here, then retired at the registry.
     let cut = post_form(app, &format!("/my/agents/{id}/cut-off"), Some(&browser), &format!("{csrf}&sure=1")).await;
     assert_eq!(cut.location(), format!("/my/agents/{id}"));
+    w.retire().await;
     {
         let calls = w.fake.calls.lock().unwrap();
         let (path, body) = calls.last().unwrap();
@@ -582,10 +583,11 @@ async fn cutting_off_retires_the_agent_and_is_final() {
     assert_eq!(agent.credentials(app, identity).await.json()["reason"], "removed");
     assert_eq!(post_form(app, &format!("/my/agents/{id}/pause"), Some(&browser), &csrf).await.status, StatusCode::NOT_FOUND);
 
-    // Removing one that is still connected retires it first.
+    // Removing one that is still connected retires it too.
     let two = app.state.store.agent_by_identity("ada+scout-two.sandbox@users.dulybound.test").unwrap().unwrap().id;
     let retired_before = w.fake.retired.lock().unwrap().len();
     post_form(app, &format!("/my/agents/{two}/remove"), Some(&browser), &csrf).await;
+    w.retire().await;
     assert_eq!(w.fake.retired.lock().unwrap().len(), retired_before + 1);
     assert_eq!(app.state.store.agent(two).unwrap().unwrap().state, "removed");
 }
@@ -661,7 +663,8 @@ async fn a_removed_agents_name_can_be_connected_again() {
     let removed = post_form(app, &format!("/my/agents/{}/remove", before.id), Some(&browser), &csrf).await;
     assert_eq!(removed.location(), "/my/agents");
     assert_eq!(app.state.store.agent(before.id).unwrap().unwrap().state, "removed");
-    assert!(w.fake.retired.lock().unwrap().is_empty());
+    w.retire().await;
+    assert!(w.fake.retired.lock().unwrap().is_empty() && app.state.store.retirements_of(&identity).unwrap().is_empty());
 
     // The same name again: the same agent, with the new key and nothing listed.
     let second = ask(app, "Scout", "hiring", hiring_wants()).await;
@@ -680,15 +683,17 @@ async fn a_removed_agents_name_can_be_connected_again() {
     assert_ne!(first.credentials(app, &identity).await.status, StatusCode::OK);
     assert_eq!(second.credentials(app, &identity).await.status, StatusCode::OK);
 
-    // Removed while registered: the registry retires it, and will not
-    // register it again. The page says so.
+    // Removed while registered: the registry retires it. Connected once
+    // more it has a registration of its own, and the old one stays ended.
+    let old = w.fake.registrations.lock().unwrap()[&key].clone();
     post_form(app, &format!("/my/agents/{}/remove", after.id), Some(&browser), &csrf).await;
-    assert!(w.fake.retired.lock().unwrap().contains(&key));
     let third = ask(app, "Scout", "hiring", hiring_wants()).await;
-    let reply = allow_link(app, &browser, &third, "Scout", HIRING_LIMITS).await;
-    assert_eq!(reply.status, StatusCode::CONFLICT);
-    assert!(reply.body.contains("will not register it again"));
-    assert_eq!(app.state.store.agent(after.id).unwrap().unwrap().state, "removed");
+    assert_eq!(allow_link(app, &browser, &third, "Scout", HIRING_LIMITS).await.status, StatusCode::SEE_OTHER);
+    w.retire().await;
+    let handed = third.poll(app).await.json();
+    presents(&w, &third, &handed, ADA_ID, RECORD_AUDIENCE).await;
+    let new = w.fake.registrations.lock().unwrap()[&key].clone();
+    assert!(!w.fake.live(&old) && w.fake.live(&new));
 }
 
 #[tokio::test]
@@ -928,22 +933,31 @@ async fn a_registry_that_does_not_answer_connects_nothing() {
     assert_eq!(fresh.status, StatusCode::OK, "{}", fresh.body);
     presents(&w, &agent, &fresh.json(), ADA_ID, RECORD_AUDIENCE).await;
 
-    // Cutting off needs the registry: said in place, and nothing changes.
-    let cut = post_form(&w.app, &format!("/my/agents/{id}/cut-off"), Some(&browser), &format!("csrf={}&sure=1", browser.csrf)).await;
-    assert_eq!(cut.status, StatusCode::BAD_GATEWAY);
-    assert!(cut.body.contains("BrowserID could not be reached. Nothing changed."));
-    assert_eq!(w.app.state.store.agent(id).unwrap().unwrap().state, "connected");
-
-    // Back again: both go through.
-    w.fake.registry_down.store(false, Ordering::SeqCst);
-    assert_eq!(allow_link(&w.app, &browser, &next, "Runner", HIRING_LIMITS).await.status, StatusCode::SEE_OTHER);
+    // Cutting off does not need it: the agent is stopped here, and retired
+    // there when it answers.
     let cut = post_form(&w.app, &format!("/my/agents/{id}/cut-off"), Some(&browser), &format!("csrf={}&sure=1", browser.csrf)).await;
     assert_eq!(cut.location(), format!("/my/agents/{id}"));
     assert_eq!(w.app.state.store.agent(id).unwrap().unwrap().state, "cut_off");
+    assert_eq!(agent.credentials(&w.app, identity).await.json()["reason"], "cut_off");
+    w.retire().await;
+    assert!(w.fake.retired.lock().unwrap().is_empty());
+    // Its name is not connected again while what it was still stands there.
+    post_form(&w.app, &format!("/my/agents/{id}/remove"), Some(&browser), &format!("csrf={}", browser.csrf)).await;
+    let again = ask(&w.app, "Scout", "hiring", hiring_wants()).await;
+    assert_eq!(allow_link(&w.app, &browser, &again, "Scout", HIRING_LIMITS).await.status, StatusCode::BAD_GATEWAY);
+
+    // Back again: connecting goes through, and in a minute the retiring.
+    w.fake.registry_down.store(false, Ordering::SeqCst);
+    assert_eq!(allow_link(&w.app, &browser, &next, "Runner", HIRING_LIMITS).await.status, StatusCode::SEE_OTHER);
+    w.retire().await;
+    assert!(w.fake.retired.lock().unwrap().is_empty());
+    w.app.advance(61);
+    w.retire().await;
+    assert!(w.fake.retired.lock().unwrap().contains(&format!("{ADA_ID}|{MANAGER}|{identity}")));
 }
 
 /// Settings, Remove account: the person types their handle; the agents are
-/// retired first; then nothing is left, and the same address signs up anew.
+/// stopped, whether or not the registry answers; then nothing is left, and the same address signs up anew.
 #[tokio::test]
 async fn an_account_is_removed_and_made_anew() {
     let w = world().await;
@@ -970,16 +984,17 @@ async fn an_account_is_removed_and_made_anew() {
         assert_eq!(reply.status, StatusCode::UNPROCESSABLE_ENTITY);
         assert!(reply.body.contains("That is not your handle. Nothing was removed."));
     }
-    // Nor while the agents cannot be stopped.
-    w.fake.registry_down.store(true, Ordering::SeqCst);
-    let reply = post_form(app, "/settings/remove", Some(&browser), &body("ada")).await;
-    assert_eq!(reply.status, StatusCode::BAD_GATEWAY);
-    assert!(reply.body.contains("your account was not removed") && kept(app));
-    w.fake.registry_down.store(false, Ordering::SeqCst);
+    assert!(kept(app));
 
+    // The registry does not have to answer first.
+    w.fake.registry_down.store(true, Ordering::SeqCst);
     // Removed: signed out, the agent retired and unknown here, others untouched.
     let reply = post_form(app, "/settings/remove", Some(&browser), &body("%40Ada")).await;
     assert_eq!((reply.status, reply.location()), (StatusCode::SEE_OTHER, "/"));
+    w.retire().await;
+    w.fake.registry_down.store(false, Ordering::SeqCst);
+    w.app.advance(61);
+    w.retire().await;
     assert!(w.fake.retired.lock().unwrap().contains(&format!("{ADA_ID}|{MANAGER}|{identity}")));
     assert_ne!(agent.credentials(app, &identity).await.status, StatusCode::OK);
     assert!(app.state.store.agent_by_identity(&identity).unwrap().is_none());

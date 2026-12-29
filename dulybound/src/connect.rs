@@ -22,7 +22,7 @@ use serde_json::{json, Map, Value};
 use tower_cookies::Cookies;
 
 use crate::error::{ApiError, AppError};
-use crate::idp::agent_device_cert;
+use crate::idp::{agent_device_cert, agent_holder};
 use crate::limits;
 use crate::manager::{self, Polled, Refused, Standing};
 use crate::record;
@@ -289,6 +289,15 @@ pub(crate) async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<V
     let mut agent = agent.clone();
     match manager::register(st, &standing, &owner, &agent.identity).await {
         Ok(registration) => {
+            // The owner may have stopped it while the registry was asked.
+            match st.store.agent(agent.id)? {
+                Some(now) if now.state == AGENT_CUT_OFF => return Ok(Err(CUT_OFF)),
+                Some(now) if now.state != AGENT_CONNECTED || now.public_key != agent.public_key => return Ok(Err(REMOVED)),
+                Some(now) if now.paused => return Ok(Err(PAUSED)),
+                Some(_) if !Standing::load(st, account.id)?.manages() => return Ok(Err(NOT_ALLOWED)),
+                Some(_) => {}
+                None => return Ok(Err(REMOVED)),
+            }
             if registration.encoded() != agent.registration {
                 st.store.set_agent_registration(agent.id, registration.encoded())?;
                 agent.registration = registration.encoded().to_string();
@@ -308,11 +317,7 @@ pub(crate) async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<V
         // held is still the one verifiers check.
         Err(Refused::Other(detail)) => tracing::warn!(agent = %agent.identity, "the registry could not be asked: {detail}"),
     }
-    let (device_cert, holder) = agent_device_cert(
-        st,
-        &agent.identity,
-        &PublicKey::parse(&agent.public_key).map_err(|e| AppError::Internal(format!("stored key: {e}")))?,
-    )?;
+    let device_cert = agent_device_cert(st, &agent)?;
     let grants: Vec<Value> = manager::bundles(st, &standing, &agent)?
         .into_iter()
         .map(|b| json!({ "audience": b.audience, "bundle": b.bundle, "expires_at": b.expires_at }))
@@ -326,7 +331,7 @@ pub(crate) async fn credentials(st: &AppState, agent: &Agent) -> Result<Result<V
         "idp": idp,
         "access_mint": format!("{idp}/access/mint"),
         "device_cert": device_cert,
-        "holder": holder,
+        "holder": agent.holder,
         "grants": grants,
         "sign_in": { "audience": st.config.origin, "grant": sign_in, "expires_at": sign_in_expires },
         "kind": agent.kind,
@@ -787,16 +792,12 @@ pub async fn allow(
     if let Err(e) = manager::device_confirmation(account.id, "connect an agent") {
         return e.into_response();
     }
-    let agent_key = match PublicKey::parse(&link.public_key) {
-        Ok(key) => key,
+    let holder = match PublicKey::parse(&link.public_key) {
+        Ok(key) => agent_holder(&key),
         Err(e) => return AppError::Internal(format!("stored key: {e}")).into_response(),
     };
-    let holder = match agent_device_cert(&st, &identity, &agent_key) {
-        Ok((_, holder)) => holder,
-        Err(e) => return e.into_response(),
-    };
     // Register at the person's registry, under their manager grant.
-    let registration = match manager::register(&st, &standing, &owner, &identity).await {
+    let registration = match manager::connect(&st, &standing, &owner, &identity).await {
         Ok(registration) => registration,
         Err(Refused::GrantNotLive) => {
             // Withdrawn at the identity provider since Dulybound last asked.
