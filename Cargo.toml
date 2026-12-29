@@ -9,5 +9,9 @@ license = "MIT OR Apache-2.0"
 
 # The tests sign and verify with ML-DSA all the time, which unoptimised
 # takes most of their running time.
+# A sum that does not fit is an error, not another sum.
+[profile.release]
+overflow-checks = true
+
 [profile.dev.package."*"]
 opt-level = 2

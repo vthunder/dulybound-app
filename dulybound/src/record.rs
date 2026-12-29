@@ -454,7 +454,8 @@ pub fn v2_words(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
         "settled" => "Paid late: the first payment failed, and the buyer paid later.".into(),
         "failed" => format!("Payment failed. {} has been asked to pay{}.", sides.payer.name, by("by")),
         "unpaid" => format!("Unpaid debt: {} did not pay in time.", sides.payer.name),
-        "ended" if row["missed_delivery"].as_bool() == Some(true) => "Ended: not delivered in time. Nothing was charged.".into(),
+        "ended" if text(row, "ended") == "unruled" => format!("Ended: {adjudicator} did not rule within 30 days. Nothing was charged."),
+        "ended" if text(row, "ended") == "missed" || row["missed_delivery"].as_bool() == Some(true) => "Ended: not delivered in time. Nothing was charged.".into(),
         "ended" => "Ended. Nothing was charged.".into(),
         _ => "Refunded after a ruling for the buyer.".into(),
     })
@@ -735,6 +736,7 @@ pub fn timeline(names: &Names<'_>, services: &Services, sides: &Sides, row: &Val
             "failed" => ("Payment failed", format!("{} was asked to add funds.", sides.payer.name)),
             "unpaid" => ("Not paid", format!("{} did not pay in time. It is a debt on the record.", sides.payer.name)),
             "settled" => ("Debt paid", format!("{} paid late.", sides.payer.name)),
+            "ended" if text(row, "ended") == "unruled" => ("Ended", format!("{adjudicator} did not rule within 30 days. Nothing was charged.")),
             "ended" => ("Ended", "The work was not delivered in time. Nothing was charged.".to_string()),
             "refunded" => ("Refunded", format!("{} pays nothing for the work.", sides.payer.name)),
             "adjudicator" => ("Another adjudicator", format!("{adjudicator} took over as the adjudicator.")),

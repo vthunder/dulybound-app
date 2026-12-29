@@ -511,6 +511,7 @@ fn paymaster_line(row: &Value) -> &'static str {
         "paid" => "It charged the buyer and paid the seller.",
         "failed" => "The charge failed. It tries again when the buyer has added funds.",
         "unpaid" => "The charge failed and was not paid in time: it is a debt.",
+        "ended" if text(row, "ended") == "unruled" => "Nothing was charged: nobody ruled on the dispute in 30 days.",
         "ended" => "Nothing was charged: the work was not delivered.",
         "refunded" => "Nothing is paid to the seller, as the adjudicator ruled.",
         "settled" => "The debt was paid.",
