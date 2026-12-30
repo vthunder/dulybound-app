@@ -12,7 +12,7 @@
 # digest carries); the release-candidate rc / rust job requires
 # tag = image RUST_VERSION = CI rustc. Bump deliberately on Rust upgrades.
 FROM rust:1.93.1-bookworm@sha256:7c4ae649a84014c467d79319bbf17ce2632ae8b8be123ac2fb2ea5be46823f31 AS chef
-RUN cargo install cargo-chef --locked
+RUN cargo install cargo-chef --version 0.1.78 --locked
 WORKDIR /src
 
 # Only what cargo reads. A change to docs or deploy files leaves every Rust

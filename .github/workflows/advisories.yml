@@ -1,0 +1,27 @@
+# Looks every week whether an advisory was published against what Cargo.lock
+# holds. What is known and does not reach us is in .cargo/audit.toml, each with
+# its reason and a day to look again. GitHub mails when this fails. It blocks
+# no release.
+name: advisories
+
+on:
+  schedule:
+    - cron: "43 6 * * 1"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-audit
+      - run: cargo audit

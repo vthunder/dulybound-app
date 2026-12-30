@@ -1,0 +1,33 @@
+# Read by `cargo audit` (.github/workflows/advisories.yml, every week). Every
+# advisory about a vulnerability fails it unless it is listed here, with the
+# reason and a day to look again.
+
+[advisories]
+ignore = [
+    # hickory-proto 0.25.2, through browserid-ng, which looks up DNS records
+    # with it. The fix is 0.26, for browserid-ng to take first.
+    # Review: 2027-02-01.
+    #
+    # Its DNSSEC validation, which is not used: the resolver validates, and is
+    # asked over TLS.
+    "RUSTSEC-2026-0118",
+    "RUSTSEC-2026-0504",
+    "RUSTSEC-2026-0505",
+    "RUSTSEC-2026-0511",
+    "RUSTSEC-2026-0512",
+    "RUSTSEC-2026-0530",
+    "RUSTSEC-2026-0531",
+    "RUSTSEC-2026-0532",
+    "RUSTSEC-2026-0549",
+    "RUSTSEC-2026-0550",
+    "RUSTSEC-2026-0551",
+    # Reading records written as text, which is not done.
+    "RUSTSEC-2026-0487",
+    "RUSTSEC-2026-0489",
+    "RUSTSEC-2026-0490",
+    # Writing long names slowly: only our own short questions are written.
+    "RUSTSEC-2026-0119",
+    # Memory for the records an answer announces: needs a bad answer from the
+    # resolver we chose, over TLS.
+    "RUSTSEC-2026-0491",
+]
