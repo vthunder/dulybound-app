@@ -1280,6 +1280,36 @@ async fn an_unknown_adjudicator_is_always_asked_about() {
     assert_eq!(ask(&small).await["error"], "declined");
 }
 
+/// The limits are for what the agent sets out to buy: a deal the other side
+/// proposed, for it to pay, is put to the person whatever the amount.
+#[tokio::test]
+async fn a_bill_from_the_other_side_is_always_asked_about() {
+    let s = scene().await;
+    let ask = async |d: &Value| s.call("/api/agents/check", json!({ "deal": d })).await.json();
+    let mut bill = deal("1.00");
+    (bill["id"], bill["theirs"], bill["look"]) = (json!(fresh_id()), json!(true), json!(true));
+    let look = ask(&bill).await;
+    assert_eq!((look["would_ask"].clone(), look["asked"].is_null()), (json!(true), true), "{look}");
+    bill["look"] = json!(false);
+    let asked = ask(&bill).await;
+    assert_eq!(asked["error"], "their_offer", "{asked}");
+    let id = asked["asked"].as_i64().unwrap();
+    has(&s.page(&format!("/requests/{id}")).await, &["proposed this, not", "only if you wanted it"]);
+    let mail = &s.app().state.store.outbox().unwrap()[0];
+    assert!(mail.text.contains("They proposed this deal"), "{}", mail.text);
+    s.answer(id, "once", "").await;
+    assert_eq!(ask(&bill).await["allowed_by"], id);
+    // The next one is another question; the agent's own offer is none, and
+    // neither is one it would be paid for.
+    let mut next = bill.clone();
+    next["id"] = json!(fresh_id());
+    assert_eq!(ask(&next).await["error"], "their_offer");
+    (next["id"], next["theirs"]) = (json!(fresh_id()), json!(false));
+    assert_eq!(ask(&next).await["ok"], true);
+    (next["id"], next["theirs"], next["role"]) = (json!(fresh_id()), json!(true), json!("payee"));
+    assert_eq!(ask(&next).await["ok"], true);
+}
+
 /// A selling agent's person is asked about it too: the buyer's friend could
 /// rule that good work is not paid.
 #[tokio::test]

@@ -46,13 +46,14 @@
 <p class="sm mut">{{ r.agent }} waits for your answer until <span class="id">{{ r.until }}</span>.</p>
 </section>
 
-{% elif r.view == "open" and r.hosted and r.mode in ["limit", "judge"] %}
+{% elif r.view == "open" and r.hosted and r.mode in ["limit", "judge", "theirs"] %}
 {# The approve card: a hosted agent asks before every deal until its person ticks the box. #}
 <form class="card raise stack" method="post" action="/requests/{{ r.id }}/approve">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <span class="id mut">{{ r.agent | upper }} ASKS · {{ r.when }}</span>
 <h1 class="h1">Approve buying from {{ r.other.name }} for {{ r.paid }}</h1>
 {% if not r.judge_known %}<p class="callout sm"><span class="b">Dulybound does not know who would rule a dispute: {{ r.adjudicator or "nobody is named" }}.</span> It may be a friend of the other side. Approve only if you know them.</p>{% endif %}
+{% if r.theirs %}<p class="callout sm"><span class="b">{{ r.other.name }} proposed this, not {{ r.agent }}.</span> Approve only if you wanted it.</p>{% endif %}
 {% if r.job %}<p>{{ r.job }}</p>{% endif %}
 {% if r.error %}<p class="callout sm" role="alert">{{ r.error }}</p>{% endif %}
 <div>
@@ -63,7 +64,7 @@
 {{ times(r) }}{{ who_rules(r) }}{{ job(r) }}</div>
 {% if not r.held %}<p class="b">You pay only when it&rsquo;s delivered.</p>{% endif %}
 <button class="btn btn-p btn-w" type="submit">Approve {{ r.paid }}</button>
-<label class="row sm" style="align-items: flex-start; gap: 8px"><input type="checkbox" name="dont_ask" value="1"> <span>Don&rsquo;t ask me for deals under <input class="in in-s" name="under" value="{{ r.under_plain }}" aria-label="Deals under" style="width: 5em">, max <input class="in in-s" name="monthly" value="{{ r.monthly_plain }}" aria-label="Most per month" style="width: 5em"> per month, fees included.</span></label>
+{% if r.mode != "theirs" %}<label class="row sm" style="align-items: flex-start; gap: 8px"><input type="checkbox" name="dont_ask" value="1"> <span>Don&rsquo;t ask me for deals {{ r.agent }} proposes under <input class="in in-s" name="under" value="{{ r.under_plain }}" aria-label="Deals under" style="width: 5em">, max <input class="in in-s" name="monthly" value="{{ r.monthly_plain }}" aria-label="Most per month" style="width: 5em"> per month, fees included.</span></label>{% endif %}
 <button class="btn btn-w" type="submit" formaction="/requests/{{ r.id }}/decline">Decline</button>
 <p class="sm mut">{{ r.agent }} waits until <span class="id">{{ r.until }}</span>.</p>
 </form>
@@ -76,11 +77,14 @@
 <p>The deal may cost <span class="id">{{ r.total }}</span> with its fees.{% if r.over_limit %} {{ r.agent }}&rsquo;s largest single deal is <span class="id">{{ r.single_deal }}</span>.{% endif %}{% if r.over_budget %} It is over what is left of this month&rsquo;s budget.{% else %} It fits this month&rsquo;s budget.{% endif %}</p>
 {% elif r.mode == "judge" %}
 <p>The deal may cost <span class="id">{{ r.total }}</span> with its fees, inside {{ r.agent }}&rsquo;s limits. A dispute would be ruled by <span class="b">{{ r.adjudicator or "nobody it names" }}</span>, whom Dulybound does not know. It may be a friend of the other side: allow it only if you know them.</p>
+{% elif r.mode == "theirs" %}
+<p>The deal may cost <span class="id">{{ r.total }}</span> with its fees, inside {{ r.agent }}&rsquo;s limits.</p>
 {% elif r.mode == "replace" %}
 <p>This deal is signed already. It would now have <span class="b">{{ r.adjudicator }}</span> rule a dispute, whom Dulybound does not know. It may be a friend of the other side: allow it only if you know them.</p>
 {% else %}
 <p>The deal may cost <span class="id">{{ r.total }}</span> with its fees. It now fits {{ r.agent }}&rsquo;s limits. {{ r.agent }} is still waiting for your answer.</p>
 {% endif %}
+{% if r.theirs %}<p class="callout sm"><span class="b">{{ r.other.name }} proposed this, not {{ r.agent }}.</span> Allow it only if you wanted it.</p>{% endif %}
 {% if r.error %}<p class="callout sm" role="alert">{{ r.error }}</p>{% endif %}
 
 <div>

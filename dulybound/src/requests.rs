@@ -30,7 +30,7 @@ use crate::indexer::Record;
 use crate::limits;
 use crate::mail::{simple_html, Mail};
 use crate::manager;
-use crate::money::{self, NEW_ADJUDICATOR, OVER_BUDGET, OVER_LIMIT, UNKNOWN_ADJUDICATOR};
+use crate::money::{self, NEW_ADJUDICATOR, OVER_BUDGET, OVER_LIMIT, THEIR_OFFER, UNKNOWN_ADJUDICATOR};
 use crate::paymaster::Money;
 use crate::record::{self, Names, Who};
 use crate::routes::{check_csrf, nav_for, person, redirect, AppState, Shared};
@@ -58,6 +58,8 @@ pub struct Asking<'a> {
     pub contribution_to: &'a str,
     /// Whether the agent would be paid for this deal, not pay.
     pub selling: bool,
+    /// Whether the other side proposed it.
+    pub theirs: bool,
 }
 
 /// Text somebody else wrote, as one line that shows as it reads: without
@@ -85,7 +87,7 @@ pub async fn open(st: &AppState, account: &Account, agent: &Agent, counterparty:
     let now = st.now();
     let deal = json!({
         "title": asking.title, "work": asking.work, "adjudicator": asking.adjudicator,
-        "contribution_to": plain(asking.contribution_to, 200), "money": money.json(), "selling": asking.selling,
+        "contribution_to": plain(asking.contribution_to, 200), "money": money.json(), "selling": asking.selling, "theirs": asking.theirs,
     });
     let id = st.store.create_request(&NewRequest {
         account_id: account.id,
@@ -209,6 +211,10 @@ impl Seen {
         self.request.deal["selling"] == true
     }
 
+    fn theirs(&self) -> bool {
+        self.request.deal["theirs"] == true
+    }
+
     fn job(&self) -> &str {
         self.request.deal["title"].as_str().unwrap_or_default()
     }
@@ -219,6 +225,7 @@ impl Seen {
         match self.request.kind.as_str() {
             OVER_BUDGET => format!("{name} wants a deal over its budget"),
             UNKNOWN_ADJUDICATOR => format!("{name} wants a deal with an adjudicator Dulybound does not know"),
+            THEIR_OFFER => format!("{name} was asked to pay for a deal"),
             NEW_ADJUDICATOR => format!("{name} wants another adjudicator for a deal"),
             _ => format!("{name} wants a deal over its limit"),
         }
@@ -253,6 +260,7 @@ impl Seen {
             OVER_BUDGET => "over its budget",
             UNKNOWN_ADJUDICATOR => "with an adjudicator Dulybound does not know",
             NEW_ADJUDICATOR => "with another adjudicator",
+            THEIR_OFFER => "as they proposed",
             _ => "over its limit",
         };
         // Whose it is: any two people's agents may have one name.
@@ -277,6 +285,7 @@ impl Seen {
                 limits::dollars(self.budget)
             ),
             UNKNOWN_ADJUDICATOR | NEW_ADJUDICATOR => format!("A dispute would be ruled by somebody Dulybound does not know, so {name} is waiting for you. The request says who."),
+            THEIR_OFFER => format!("They proposed this deal, not {name}, so {name} is waiting for you. Allow it only if you wanted this."),
             _ => {
                 let fits = if self.over_budget() { "It is also over this month\u{2019}s budget." } else { "It fits this month\u{2019}s budget." };
                 format!("{fits} It is over {name}\u{2019}s largest single deal of {}, fees included, so {name} is waiting for you.", limits::dollars(self.single_deal))
@@ -306,6 +315,7 @@ impl Seen {
             NEW_ADJUDICATOR => "replace",
             _ if self.over_limit() || self.over_budget() => "limit",
             _ if !self.judge_known => "judge",
+            _ if self.theirs() => "theirs",
             _ => "fits",
         };
         let signed = r.result.as_ref().is_some_and(|x| x["ok"] == true);
@@ -334,6 +344,7 @@ impl Seen {
         });
         v["whose"] = json!(self.whose());
         v["selling"] = json!(self.selling());
+        v["theirs"] = json!(self.theirs() && !self.selling());
         v["read"] = json!(self.read);
         v["work"] = r.deal["work"].clone();
         v["adjudicator"] = r.deal["adjudicator"].clone();
@@ -411,6 +422,7 @@ fn go_ahead(st: &AppState, request: &Request, answer: &str, by: &str) -> Result<
         let what = match answer {
             "raise" => "Allowed a deal, and raised the limit",
             _ if matches!(request.kind.as_str(), UNKNOWN_ADJUDICATOR | NEW_ADJUDICATOR) => "Allowed a deal's adjudicator, once",
+            THEIR_OFFER => "Allowed a deal the other side proposed, once",
             _ => "Allowed a deal over the limit, once",
         };
         let detail = format!("With {}, {} in all. Request {}.", request.counterparty, limits::dollars(request.total), request.id);
@@ -637,6 +649,7 @@ pub fn open_cards(st: &AppState, account_id: i64, test: bool) -> Result<Vec<Valu
             OVER_LIMIT => "over its limit",
             UNKNOWN_ADJUDICATOR => "with an adjudicator Dulybound does not know",
             NEW_ADJUDICATOR => "with another adjudicator",
+            THEIR_OFFER => "as they proposed",
             _ => "that needs you",
         };
         cards.push(json!({

@@ -409,7 +409,7 @@ agent's seven objects are refused here: they are its person's authority.
 
 | route | body | answer |
 |---|---|---|
-| `POST /api/agents/check` | `{ presentation, deal: { id, role?, counterparty, paymaster, adjudicator?, title?, work?, price, fees, contribution?, payment?, schedule?, expires_at?, look?, replace? } }` | `{ ok: true, deal, defaults, allowed_by? }`, `{ ok: false, error, detail, fix }`, or `{ ok: false, asked, new, error, detail, link, poll, interval, expires_at }`. `role` is `payer` or `payee`; without it, a selling agent is asking to be paid. `id` is the one the deal will have on the record; only a deal to be paid for needs it. `look: true` asks nobody and holds nothing: `{ ok: false, would_ask: true, error }` where the person would be asked. `replace: true` asks whether a signed deal may have `adjudicator` rule it instead |
+| `POST /api/agents/check` | `{ presentation, deal: { id, role?, counterparty, paymaster, adjudicator?, title?, work?, price, fees, contribution?, payment?, schedule?, expires_at?, theirs?, look?, replace? } }` | `{ ok: true, deal, defaults, allowed_by? }`, `{ ok: false, error, detail, fix }`, or `{ ok: false, asked, new, error, detail, link, poll, interval, expires_at }`. `role` is `payer` or `payee`; without it, a selling agent is asking to be paid. `id` is the one the deal will have on the record; only a deal to be paid for needs it. `look: true` asks nobody and holds nothing: `{ ok: false, would_ask: true, error }` where the person would be asked. `replace: true` asks whether a signed deal may have `adjudicator` rule it instead |
 | `POST /api/agents/signed` | `{ presentation, deal: "agr_…", counterparty, money }` | `{ ok: true }`: the deal counts against the budget. Said twice, counted once |
 | `POST /api/agents/listing` | `{ presentation, listing? }` | its listing in the directory |
 | `POST /api/deals/sharing`, `/api/deals/share` | `{ presentation }`; `{ presentation, deal, terms?, entries? }` | may it share; what it shares. 403 `sharing_off` when the person said no |
@@ -435,7 +435,9 @@ this one, or Allow and raise the limit. An answer is for one deal, by its id on
 the record, which is a hash of every one of its terms: any other deal, though
 its terms are alike, is another question. A yes can be taken back until the
 deal is signed. An adjudicator Dulybound does not know is always asked about,
-whatever the amount, and whether the agent buys or sells. At most five questions of an agent wait at a time, and the
+whatever the amount, and whether the agent buys or sells. So is a deal the agent
+would pay for that the other side proposed (`theirs: true`): the limits are for
+what it sets out to buy. At most five questions of an agent wait at a time, and the
 mail says nothing the other side wrote. An agent an app runs asks
 before every deal until its person says otherwise.
 

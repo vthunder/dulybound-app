@@ -52,6 +52,9 @@ pub const OVER_BUDGET: &str = "over_budget";
 /// Inside the limits, and disputes would be ruled by somebody Dulybound does
 /// not know.
 pub const UNKNOWN_ADJUDICATOR: &str = "unknown_adjudicator";
+/// Inside the limits, and the other side proposed it. The limits are for what
+/// the agent sets out to buy, not for bills that come to it.
+pub const THEIR_OFFER: &str = "their_offer";
 /// A deal that is signed is to have an adjudicator Dulybound does not know.
 pub const NEW_ADJUDICATOR: &str = "new_adjudicator";
 /// How many questions of one agent may wait for its person at a time.
@@ -97,6 +100,7 @@ fn asked_message(kind: &str) -> &'static str {
     match kind {
         OVER_BUDGET => "This deal is over what is left of this agent's budget for the month. The owner has been asked. No money moved.",
         UNKNOWN_ADJUDICATOR | NEW_ADJUDICATOR => "This deal names an adjudicator Dulybound does not know, who would rule if there is a dispute. The owner has been asked. No money moved.",
+        THEIR_OFFER => "The other side proposed this deal, and this agent would pay for it. The owner is always asked about those. No money moved.",
         _ => "This deal may cost more, with its fees, than this agent's largest single deal. The owner has been asked. No money moved.",
     }
 }
@@ -425,7 +429,8 @@ fn money_of(v: &Value, what: &str) -> Result<Money, Refusal> {
 // is the agent's defaults alone.
 // More in `deal`: `id`, the id it will have on the record, which is what the
 // person allows (needed to pay); `expires_at`, when the offer runs out;
-// `work`, the job as its terms have it; `look: true`, only say what the answer
+// `work`, the job as its terms have it; `theirs: true`, the other side proposed
+// it: one to pay for is always put to the person; `look: true`, only say what the answer
 // would be (`{ ok: false, would_ask: true }`): nobody is asked and nothing is
 // held; `replace: true`, the deal is signed and is to have `adjudicator` rule
 // it instead of who does.
@@ -495,9 +500,10 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
         Some("payer") => false,
         _ => agent.kind == limits::SELLING,
     };
+    let theirs = deal["theirs"] == true;
     let work = requests::work_words(&deal["work"]);
     let contribution_to = deal["contribution"]["recipient"].as_str().unwrap_or_default();
-    let asking = |kind, id| requests::Asking { kind, deal: id, title: &title, work: &work, adjudicator: &adjudicator, contribution_to, selling };
+    let asking = |kind, id| requests::Asking { kind, deal: id, title: &title, work: &work, adjudicator: &adjudicator, contribution_to, selling, theirs };
     if deal["replace"] == true {
         if !stranger_rules {
             return Ok(ok(None));
@@ -598,6 +604,7 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
         offer_until: deal["expires_at"].as_i64().map(|t| t.max(now)),
         most_open: st.config.caps.open_deals,
         stranger_rules,
+        theirs,
         look: deal["look"] == true,
         test: agent.test,
     };
@@ -606,6 +613,7 @@ pub(crate) async fn check(st: &AppState, agent: &Agent, account: &Account, deal:
         Weighed::Over { limit: true, .. } => OVER_LIMIT,
         Weighed::Over { .. } => OVER_BUDGET,
         Weighed::StrangerRules => UNKNOWN_ADJUDICATOR,
+        Weighed::Theirs => THEIR_OFFER,
         Weighed::TooMany => return Ok(too_many_open(st).json()),
     };
     if weigh.look {

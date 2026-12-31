@@ -523,6 +523,7 @@ fn request_kind(request: &Request) -> &'static str {
     match request.kind.as_str() {
         "over_budget" => "Over its budget",
         "unknown_adjudicator" => "An adjudicator Dulybound does not know",
+        "their_offer" => "Proposed by the other side",
         "new_adjudicator" => "Another adjudicator",
         _ => "Over its limit",
     }

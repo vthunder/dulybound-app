@@ -893,6 +893,8 @@ pub struct Weigh<'a> {
     pub most_open: u64,
     /// It names an adjudicator that is not Dulybound's: only the person allows it.
     pub stranger_rules: bool,
+    /// The other side proposed it: only the person allows it.
+    pub theirs: bool,
     /// Only say how it would be weighed: nothing is held.
     pub look: bool,
     pub test: bool,
@@ -905,6 +907,8 @@ pub enum Weighed {
     Over { limit: bool, budget: bool },
     /// It is inside the limits, and somebody unknown would rule its disputes.
     StrangerRules,
+    /// It is inside the limits, and the other side asks the agent to pay.
+    Theirs,
     /// The agent has as many deals open as it may.
     TooMany,
 }
@@ -1926,6 +1930,9 @@ impl Store {
                 }
                 if w.stranger_rules {
                     return Ok(Weighed::StrangerRules);
+                }
+                if w.theirs {
+                    return Ok(Weighed::Theirs);
                 }
             }
         }
