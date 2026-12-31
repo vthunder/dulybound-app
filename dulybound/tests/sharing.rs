@@ -251,3 +251,71 @@ async fn what_was_shared_of_a_deal_that_never_came_to_be_goes_after_three_days()
     assert_eq!((s.kept("approved"), s.kept("later")), (Some(10), None));
     assert_eq!(get(app, "/overview", Some(&s.browser)).await.status, StatusCode::OK);
 }
+
+/// The details of a deal that is over go when the record's do: the person
+/// knows the day, is told two weeks before, once, and can download them.
+#[tokio::test]
+async fn the_details_of_a_deal_that_is_over_go_with_the_records() {
+    let s = Sharer::new(|_| {}).await;
+    let app = &s.w.app;
+    app.set_time(NOW);
+    let share = async |tag: &str, until: Option<i64>| {
+        let body = json!({
+            "presentation": s.sdk.lock().await.assertion_for(ORIGIN).await.unwrap(), "deal": agreement_id(tag), "kept_until": until,
+            "terms": { "title": format!("Work for {tag}") }, "entries": [{ "n": 3, "kind": "delivery", "by": BO_ID, "time": NOW, "content": "All of it." }],
+        });
+        assert_eq!(post_json(app, "/api/deals/share", None, None, body).await.status, StatusCode::OK);
+    };
+    let parties = (("ada+scout@users.dulybound.test", ADA_ID), ("bo+glossa@users.dulybound.test", BO_ID));
+    let row = |tag: &str, place| PublicDeal::approved(tag, place, 3 * DAY, parties.0, parties.1);
+    let mut canned = Canned::tests_record();
+    canned.agreements.extend([row("said", 900).row(), row("paid", 910).paid(DAY).row(), row("running", 920).row()]);
+    app.indexer.set(canned);
+    // One whose agent saw it end, one that was paid and nobody looked, one under way.
+    share("said", Some(NOW + 40 * DAY)).await;
+    share("paid", None).await;
+    share("running", None).await;
+    let path = |tag: &str| format!("/my/deals/{}", deal_number(app.state.store.deal_numbers(&[agreement_id(tag).as_str()]).unwrap()[0]));
+    let tidy = || dulybound::tidy::tidy(&app.state);
+    let told = || app.state.store.outbox().unwrap().iter().map(|m| m.subject.clone()).filter(|s| s.contains("are deleted on")).collect::<Vec<_>>();
+    let day = |at: i64| dulybound::record::day_long(Some(at));
+
+    let page = get(app, &path("said"), Some(&s.browser)).await.body;
+    has(&page, &[&format!("are deleted on {}, for both sides", day(NOW + 40 * DAY)), "Download what your agent sent here"]);
+    has(&get(app, &path("running"), Some(&s.browser)).await.body, &["30 days after it is over, or 130 days if something was charged"]);
+    app.advance(2 * DAY);
+    tidy().await;
+    has(&get(app, &path("paid"), Some(&s.browser)).await.body, &[&format!("are deleted on {}", day(NOW - DAY + 130 * DAY))]);
+
+    // The file: for the person alone.
+    let file = get(app, &format!("{}/download", path("said")), Some(&s.browser)).await;
+    assert_eq!((file.status, file.json()["terms"]["title"].clone(), file.json()["entries"][0]["content"].clone()), (StatusCode::OK, json!("Work for said"), json!("All of it.")));
+    let (bo, _) = person(&s.w, "bo@example.com", "bo").await;
+    assert_eq!(get(app, &format!("{}/download", path("said")), Some(&bo)).await.status, StatusCode::NOT_FOUND);
+    assert!(get(app, &format!("{}/download", path("said")), None).await.status.is_redirection());
+
+    // Two weeks before, and once.
+    app.advance(23 * DAY);
+    tidy().await;
+    assert!(told().is_empty(), "{:?}", told());
+    app.advance(2 * DAY);
+    tidy().await;
+    tidy().await;
+    assert_eq!(told().len(), 1, "{:?}", told());
+    assert!(told()[0].ends_with(&day(NOW + 40 * DAY)));
+
+    // The day passes, and the record still has it: so it stays here too.
+    app.advance(14 * DAY);
+    tidy().await;
+    assert!(s.kept("said").is_some());
+    // The record says what is gone. Down, it says nothing.
+    s.w.fake.gone.lock().unwrap().extend([agreement_id("said"), agreement_id("another")]);
+    tidy().await;
+    assert_eq!((s.kept("said"), s.kept("paid").is_some(), s.kept("running").is_some()), (None, true, true));
+    let page = get(app, &path("said"), Some(&s.browser)).await;
+    assert_eq!(page.status, StatusCode::OK);
+    has(&page.body, &["of this deal were deleted on", "The terms were deleted, some time after the deal was over."]);
+    assert!(!page.body.contains("Work for said") && !page.body.contains("All of it."));
+    assert_eq!(get(app, &format!("{}/download", path("said")), Some(&s.browser)).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(told().len(), 1);
+}

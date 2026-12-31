@@ -156,7 +156,7 @@ impl Agent {
 mod issued;
 mod kept;
 
-pub use kept::{NewShare, ShareCaps, Sharing};
+pub use kept::{Ending, NewShare, ShareCaps, Sharing};
 pub use issued::{Browser, NewIssue, Retirement, ISSUED_AGENT, ISSUED_BROWSER, ISSUED_SERVICE};
 
 pub const AGENT_CONNECTED: &str = "connected";
@@ -848,6 +848,13 @@ const MIGRATIONS: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS idx_oauth_clients_unused ON oauth_clients(created_at) WHERE used_at IS NULL",
     "CREATE INDEX IF NOT EXISTS idx_mcp_codes_client ON mcp_codes(client_id)",
     "CREATE INDEX IF NOT EXISTS idx_mcp_tokens_client ON mcp_tokens(client_id)",
+    // Until when the details of a deal that is over are kept (`letting_go.rs`),
+    // when the index was last asked for it, and when the person was told.
+    "ALTER TABLE deal_shares ADD COLUMN kept_until INTEGER",
+    "ALTER TABLE deal_shares ADD COLUMN looked_at INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE deal_shares ADD COLUMN told_at INTEGER",
+    // When they were deleted.
+    "ALTER TABLE deals ADD COLUMN gone_at INTEGER",
 ];
 
 fn account_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
@@ -1083,6 +1090,8 @@ impl Store {
     }
 
     fn init(conn: Connection) -> rusqlite::Result<Self> {
+        // What is deleted is written over.
+        conn.pragma_update(None, "secure_delete", true)?;
         conn.execute_batch(SCHEMA)?;
         for migration in MIGRATIONS {
             let _ = conn.execute(migration, []);

@@ -1,6 +1,6 @@
 //! What nobody needs any more is deleted: codes, tokens, links and sessions
 //! that ran out, apps that registered and were never allowed, and what agents
-//! shared of deals that never came to be.
+//! shared of deals that never came to be, or that were over long enough.
 
 use std::time::Duration;
 
@@ -14,6 +14,7 @@ pub async fn tidy(st: &AppState) {
         Err(e) => tracing::error!("deleting what expired: {e}"),
     }
     crate::sharing::sweep(st).await;
+    crate::letting_go::run(st).await;
 }
 
 /// [`tidy`], at the start and every hour. (What it deletes ran out a day ago

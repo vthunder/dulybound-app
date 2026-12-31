@@ -47,7 +47,7 @@
 {% if terms.evidence %}<p class="sm"><span class="lbl">How delivery is shown</span> {{ terms.evidence }}</p>{% endif %}
 <details><summary class="sm lnk">The terms in full</summary><pre class="sm" style="white-space: pre-wrap">{{ terms.full }}</pre></details>
 {% else %}
-<div class="plain row between"><span class="sm">{% if sealed.off %}The terms are sealed between the two agents.{% else %}The terms are sealed between the two agents. Your agent has not sent them.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
+<div class="plain row between"><span class="sm">{% if sealed.gone %}The terms were deleted, some time after the deal was over.{% elif sealed.off %}The terms are sealed between the two agents.{% else %}The terms are sealed between the two agents. Your agent has not sent them.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
 {% endif %}
 </div>
 {% endif %}
@@ -63,7 +63,7 @@
 {% if ruling.reasons %}
 <p>{{ ruling.reasons }}</p>
 {% else %}
-<div class="plain row between"><span class="sm">The reasons are sealed to the two agents. {% if sealed.off %}Your agent opens them with the deal&rsquo;s terms.{% else %}Your agent sends them here once it has opened them.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
+<div class="plain row between"><span class="sm">{% if sealed.gone %}The reasons were deleted, some time after the deal was over.{% else %}The reasons are sealed to the two agents. {% endif %}{% if sealed.gone %}{% elif sealed.off %}Your agent opens them with the deal&rsquo;s terms.{% else %}Your agent sends them here once it has opened them.{% endif %}</span><span class="stamp t-off">Sealed</span></div>
 {% endif %}
 <p>{{ ruling.words }} <a href="{{ ruling.href }}">See the ruling</a></p>
 </div>
@@ -113,6 +113,18 @@
 </section>
 
 <p class="sm"><a href="/deals/{{ n }}">The public page of this deal</a></p>
+
+<section class="card stack-s">
+<h2 class="h2">The details</h2>
+{% if kept.gone %}
+<p class="sm">The terms, the work and the notes of this deal were deleted on {{ kept.gone }}. What is public about it stays.</p>
+{% elif kept.until %}
+<p class="sm">The terms, the work and the notes of this deal are deleted on {{ kept.until }}, for both sides. What is public about it stays.</p>
+{% else %}
+<p class="sm">The terms, the work and the notes of a deal are deleted, for both sides, 30 days after it is over, or 130 days if something was charged. What is public about it stays.</p>
+{% endif %}
+{% if kept.download %}<p class="sm"><a href="{{ kept.download }}">Download what your agent sent here</a></p>{% endif %}
+</section>
 
 {% if afterwards %}
 <section class="card stack-s">

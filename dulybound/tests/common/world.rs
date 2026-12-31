@@ -62,6 +62,8 @@ pub struct Fake {
     pub slow_retire: std::sync::atomic::AtomicU64,
     /// Something in front of it answers 404 to everything.
     pub proxy_404: AtomicBool,
+    /// The deals the record says are gone; it stands on this port too.
+    pub gone: Mutex<HashSet<String>>,
     /// (path, body) of every registry call that passed the lane checks.
     pub calls: Mutex<Vec<(String, Value)>>,
 }
@@ -237,6 +239,14 @@ impl Fake {
     }
 }
 
+async fn record_gone(State(f): State<Arc<Fake>>, Json(body): Json<Value>) -> Json<Value> {
+    let gone = f.gone.lock().unwrap();
+    let asked: Vec<&str> = body["deals"].as_array().unwrap().iter().map(|d| d.as_str().unwrap()).collect();
+    assert!(asked.len() <= 200);
+    // It may say more than it was asked.
+    Json(json!({ "gone": gone.iter().collect::<Vec<_>>(), "time_ms": 0 }))
+}
+
 pub async fn start_fake() -> Arc<Fake> {
     // The registry stands on this machine, and is asked as a public one is.
     browserid_verifier::testing::reach_local_hosts();
@@ -258,6 +268,7 @@ pub async fn start_fake() -> Arc<Fake> {
         slow_register: Default::default(),
         slow_retire: Default::default(),
         proxy_404: AtomicBool::new(false),
+        gone: Mutex::default(),
         calls: Mutex::new(Vec::new()),
     });
     let router = Router::new()
@@ -265,6 +276,7 @@ pub async fn start_fake() -> Arc<Fake> {
         .route("/agent-provision/poll", post(provision_poll))
         .route("/api/v1/agents/register", post(registry_register))
         .route("/api/v1/agents/retire", post(registry_retire))
+        .route("/v1/gone", post(record_gone))
         .with_state(fake.clone());
     tokio::spawn(async move {
         axum::serve(listener, router).await.unwrap();
@@ -300,6 +312,7 @@ pub async fn world_with(change: impl FnOnce(&mut dulybound::config::Caps)) -> Wo
     let mut config = config(false);
     change(&mut config.caps);
     config.broker_domain = fake.domain.clone();
+    config.record_url = fake.base.clone();
     let app = app_with_config(config, Store::open_in_memory().unwrap(), record::Canned::tests_record());
     // The registry signs registrations under its host name.
     app.trust("127.0.0.1", fake.registry.public_key());

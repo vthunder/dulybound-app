@@ -179,6 +179,7 @@ pub fn config(dev: bool) -> Config {
         manager_identity: MANAGER.into(),
         manager_provider: None,
         manager_key_file: PathBuf::from("/nonexistent"),
+        record_url: "http://127.0.0.1:9".into(),
         record_audience: RECORD_AUDIENCE.into(),
         relay_audience: RELAY_AUDIENCE.into(),
         paymaster: PAYMASTER_IDENTITY.into(),

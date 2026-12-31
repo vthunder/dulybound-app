@@ -40,6 +40,7 @@ Configuration is by environment only:
 | `DULYBOUND_PROVIDER` | unset | the provider that hosts the manager's domain (`https://idp.browserid.me`). The manager's certs then come from it: the log prints a key, which an admin of the domain registers there once (Domains, the domain, Users, "Add a service", name `manager`). The domain's `_browserid` record is then the provider's, not this server's |
 | `DULYBOUND_MANAGER_KEY_FILE` | `~/.dulybound/manager-key.json` | the manager's two keys (authentication, config), generated on first start |
 | `DULYBOUND_MANAGER_SECRET` | unset | the same two keys as `<auth seed>.<config seed>` (base64url); wins over the file |
+| `DULYBOUND_RECORD` | the record's audience | where this server reaches the record: it asks which deals are gone, and lets go of what it has of them |
 | `DULYBOUND_RECORD_AUDIENCE` | `https://record.dulybound.org` | the record: the audience of the grant agents write and read under |
 | `DULYBOUND_RELAY_AUDIENCE` | `https://relay.dulybound.org` | the relay agents message through |
 | `DULYBOUND_PAYMASTER` | `paymaster@dulybound.org` | the paymaster's identity. Its card on the record names it, its fee and its pages |

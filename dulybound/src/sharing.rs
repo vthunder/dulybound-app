@@ -18,6 +18,9 @@
 //!     kind, by, time, note?, content?, outcome?, reasoning? }] }` →
 //!     `{ ok }`; `403 sharing_off` when the person turned it off.
 //!
+//! `kept_until` (UNIX seconds), once the deal is over: when its details are
+//! deleted, everywhere.
+//!
 //! Each call carries everything the agent can read of the deal: it replaces
 //! what was sent before.
 //!
@@ -119,7 +122,7 @@ pub(crate) async fn keep(st: &AppState, agent: &Agent, account: &Account, req: &
     if !entries.as_array().is_some_and(|all| all.len() <= MAX_ENTRIES && all.iter().all(fine)) {
         return no(StatusCode::BAD_REQUEST, "bad_request", "agent", "entries is a list of at most 200, each { n, kind, by, … }.");
     }
-    let answer = match store(st, agent, account, deal, terms, entries).await {
+    let answer = match store(st, agent, account, deal, terms, entries, req["kept_until"].as_i64()).await {
         Ok(answer) => answer,
         Err(e) => return e.into_response(),
     };
@@ -151,10 +154,10 @@ enum Kept {
 
 /// The index is asked only when the agent has shared as many deals as it may
 /// that were not known: some may be by now.
-async fn store(st: &AppState, agent: &Agent, account: &Account, deal: &str, terms: Option<&Value>, entries: &Value) -> Result<Kept, AppError> {
+async fn store(st: &AppState, agent: &Agent, account: &Account, deal: &str, terms: Option<&Value>, entries: &Value, kept_until: Option<i64>) -> Result<Kept, AppError> {
     let caps = &st.config.caps;
     let most = ShareCaps { deal: caps.share_bytes, account: caps.account_share_bytes, unknown: caps.unknown_shares };
-    let add = |known: bool| st.store.add_share(&NewShare { agent_id: agent.id, account_id: account.id, deal, terms, entries, known, now: st.now() }, &most);
+    let add = |known: bool| st.store.add_share(&NewShare { agent_id: agent.id, account_id: account.id, deal, terms, entries, known, kept_until, now: st.now() }, &most);
     let first = add(false)?;
     if first != Sharing::TooManyUnknown {
         return Ok(Kept::Sharing(first));

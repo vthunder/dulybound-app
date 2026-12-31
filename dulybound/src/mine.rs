@@ -582,8 +582,11 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
     let opened = crate::sharing::open(st, session.account.id, &id)?;
     let terms = opened.terms.clone();
     let terms_view = terms.as_ref().map(|t| terms_vars(t, &sides));
+    let kept = crate::letting_go::words(st, session.account.id, &id, &shown, opened.any())?;
+    let gone = kept["gone"].is_string();
     let sealed = json!({
         "off": !session.account.share_deals,
+        "gone": gone,
     });
 
     let signed = record::signed(&row);
@@ -645,7 +648,9 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
     // person where they fell. Last, what is waited for now.
     let who = |identity: &str| sides.side(identity).map(|w| w.name.clone()).unwrap_or_default();
     let sealed_line = |what: &str| {
-        if session.account.share_deals {
+        if gone {
+            "It was deleted, some time after the deal was over.".to_string()
+        } else if session.account.share_deals {
             format!("{what} Your agent has not sent it here.")
         } else {
             what.to_string()
@@ -798,6 +803,7 @@ async fn deal_vars(st: &AppState, session: &Session, n: &str) -> Built {
             "money": money,
             "terms": terms_view,
             "sealed": sealed,
+            "kept": kept,
             "ruling": ruling,
             "stream": stream,
             "afterwards": afterwards,

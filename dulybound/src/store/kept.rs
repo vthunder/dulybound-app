@@ -19,7 +19,17 @@ pub struct NewShare<'a> {
     pub entries: &'a serde_json::Value,
     /// The index has the deal.
     pub known: bool,
+    /// Until when its details are kept, once it is over.
+    pub kept_until: Option<i64>,
     pub now: i64,
+}
+
+/// A deal of an account's whose details are about to go.
+pub struct Ending {
+    pub account_id: i64,
+    pub agent_id: i64,
+    pub deal: String,
+    pub kept_until: i64,
 }
 
 /// The most that is kept of it, in bytes and in deals.
@@ -102,9 +112,9 @@ impl Store {
             }
         }
         tx.execute(
-            "INSERT INTO deal_shares (agent_id, agreement_id, account_id, terms, entries, updated_at, first_at, known) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)
-             ON CONFLICT (agent_id, agreement_id) DO UPDATE SET terms = coalesce(?4, terms), entries = ?5, updated_at = ?6, known = ?7",
-            params![new.agent_id, new.deal, new.account_id, terms, entries, new.now, new.known || was_known],
+            "INSERT INTO deal_shares (agent_id, agreement_id, account_id, terms, entries, updated_at, first_at, known, kept_until) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8)
+             ON CONFLICT (agent_id, agreement_id) DO UPDATE SET terms = coalesce(?4, terms), entries = ?5, updated_at = ?6, known = ?7, kept_until = ?8",
+            params![new.agent_id, new.deal, new.account_id, terms, entries, new.now, new.known || was_known, new.kept_until],
         )?;
         tx.commit()?;
         Ok(Sharing::Kept)
@@ -153,6 +163,91 @@ impl Store {
     /// at `until` or before.
     pub fn drop_unknown_share(&self, deal: &str, until: i64) -> rusqlite::Result<usize> {
         self.conn.lock().unwrap().execute("DELETE FROM deal_shares WHERE agreement_id = ?1 AND known = 0 AND first_at <= ?2", params![deal, until])
+    }
+
+    // ------------------------------------------------------------------
+    // Deals that are over (`letting_go.rs`)
+    // ------------------------------------------------------------------
+
+    /// Shared deals whose end nobody said yet, not looked at since
+    /// `before`.
+    pub fn shares_without_end(&self, before: i64, limit: usize) -> rusqlite::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT agreement_id FROM deal_shares WHERE kept_until IS NULL AND max(looked_at, updated_at) <= ?1 GROUP BY agreement_id ORDER BY min(looked_at) LIMIT ?2")?;
+        let rows = stmt.query_map(params![before, limit as i64], |r| r.get(0))?;
+        rows.collect()
+    }
+
+    /// The index was asked for the deal, and gave this end or none.
+    pub fn share_ends(&self, deal: &str, kept_until: Option<i64>, now: i64) -> rusqlite::Result<()> {
+        self.conn.lock().unwrap().execute("UPDATE deal_shares SET looked_at = ?3, kept_until = coalesce(kept_until, ?2) WHERE agreement_id = ?1", params![deal, kept_until, now])?;
+        Ok(())
+    }
+
+    /// The deals that go between `now` and `until` and whose people were not
+    /// told, one for each person.
+    pub fn shares_ending(&self, now: i64, until: i64) -> rusqlite::Result<Vec<Ending>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT account_id, min(agent_id), agreement_id, min(kept_until) FROM deal_shares WHERE kept_until > ?1 AND kept_until <= ?2
+             GROUP BY account_id, agreement_id HAVING max(told_at) IS NULL ORDER BY min(kept_until) LIMIT 500",
+        )?;
+        let rows = stmt.query_map(params![now, until], |r| Ok(Ending { account_id: r.get(0)?, agent_id: r.get(1)?, deal: r.get(2)?, kept_until: r.get(3)? }))?;
+        rows.collect()
+    }
+
+    /// Puts the mail about it in the outbox, once.
+    pub fn tell_of_end(&self, e: &Ending, to: &str, subject: &str, text: &str, html: &str, now: i64) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute("UPDATE deal_shares SET told_at = ?3 WHERE account_id = ?1 AND agreement_id = ?2", params![e.account_id, e.deal, now])?;
+        tx.execute(
+            "INSERT INTO outbox (account_id, request_id, to_address, subject, text, html, created_at, next_try_at) VALUES (?1, NULL, ?2, ?3, ?4, ?5, ?6, ?6)",
+            params![e.account_id, to, subject, text, html, now],
+        )?;
+        tx.commit()
+    }
+
+    /// Ids of deals something is kept of since `before` or longer, in order,
+    /// after `after`.
+    pub fn deals_kept(&self, after: &str, before: i64, limit: usize) -> rusqlite::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id FROM (SELECT agreement_id AS id, first_at AS at FROM deal_shares UNION ALL SELECT agreement_id, at FROM commitments
+                 UNION ALL SELECT agreement_id, created_at FROM requests WHERE agreement_id IS NOT NULL
+                 UNION ALL SELECT agreement_id, created_at FROM reservations)
+             WHERE id > ?1 AND id != '' GROUP BY id HAVING min(at) <= ?2 ORDER BY id LIMIT ?3",
+        )?;
+        let rows = stmt.query_map(params![after, before, limit as i64], |r| r.get(0))?;
+        rows.collect()
+    }
+
+    /// Deletes all that is kept of a deal but its number.
+    pub fn let_go_of_deal(&self, deal: &str, now: i64) -> rusqlite::Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        const ASKED: &str = "SELECT id FROM requests WHERE agreement_id = ?1 UNION SELECT request_id FROM commitments WHERE agreement_id = ?1 AND request_id IS NOT NULL";
+        let asked: Vec<i64> = tx.prepare(ASKED)?.query_map(params![deal], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        for table in ["deal_shares", "reservations", "commitments"] {
+            tx.execute(&format!("DELETE FROM {table} WHERE agreement_id = ?1"), params![deal])?;
+        }
+        for id in asked {
+            tx.execute("DELETE FROM outbox WHERE request_id = ?1", params![id])?;
+            tx.execute("DELETE FROM requests WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM commitments WHERE request_id = ?1)", params![id])?;
+        }
+        tx.execute("UPDATE deals SET gone_at = ?2 WHERE agreement_id = ?1", params![deal, now])?;
+        tx.commit()
+    }
+
+    /// When the details of a deal were deleted here, if they were.
+    pub fn deal_gone(&self, deal: &str) -> rusqlite::Result<Option<i64>> {
+        Ok(self.conn.lock().unwrap().query_row("SELECT gone_at FROM deals WHERE agreement_id = ?1", params![deal], |r| r.get(0)).optional()?.flatten())
+    }
+
+    /// Until when what an account's agents shared of a deal is kept, if it is
+    /// known.
+    pub fn share_kept_until(&self, account_id: i64, deal: &str) -> rusqlite::Result<Option<i64>> {
+        self.conn.lock().unwrap().query_row("SELECT min(kept_until) FROM deal_shares WHERE account_id = ?1 AND agreement_id = ?2", params![account_id, deal], |r| r.get(0))
     }
 
     // ------------------------------------------------------------------
@@ -223,6 +318,14 @@ impl Store {
         n += tx.execute("DELETE FROM mcp_tokens WHERE expires_at <= ?1", params![now - DAY])?;
         n += tx.execute("DELETE FROM connect_links WHERE expires_at <= CASE state WHEN 'used' THEN ?1 ELSE ?2 END", params![now - USED_LINK_SECS, now - DAY])?;
         n += tx.execute("DELETE FROM sessions WHERE created_at < ?1", params![now - SESSION_TTL_SECS])?;
+        // Mail that went; and what a person was asked about a deal that was
+        // then never made: it says what the deal was to be.
+        n += tx.execute("DELETE FROM outbox WHERE sent_at <= ?1", params![now - 30 * DAY])?;
+        const NEVER_MADE: &str = "SELECT id FROM requests q WHERE expires_at <= ?1 AND (state != 'allowed' OR used_at IS NULL)
+            AND NOT EXISTS (SELECT 1 FROM commitments c WHERE c.request_id = q.id OR c.agreement_id = q.agreement_id)
+            AND NOT EXISTS (SELECT 1 FROM deal_shares s WHERE s.agreement_id = q.agreement_id)";
+        n += tx.execute(&format!("DELETE FROM outbox WHERE request_id IN ({NEVER_MADE})"), params![now - 30 * DAY])?;
+        n += tx.execute(&format!("DELETE FROM requests WHERE id IN ({NEVER_MADE})"), params![now - 30 * DAY])?;
         tx.commit()?;
         Ok(n)
     }

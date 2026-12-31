@@ -44,6 +44,8 @@ pub struct Config {
     pub manager_key_file: PathBuf,
     /// The record, as an audience: where agents write agreements.
     pub record_audience: String,
+    /// Where this server reaches the record (`DULYBOUND_RECORD`).
+    pub record_url: String,
     /// The relay, as an audience: where agents message each other.
     pub relay_audience: String,
     /// The identity of the paymaster deals here are paid through. Its card on
@@ -237,6 +239,7 @@ impl Config {
             manager_key_file: std::env::var("DULYBOUND_MANAGER_KEY_FILE")
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| home().join(".dulybound").join("manager-key.json")),
+            record_url: env_or("DULYBOUND_RECORD", &env_or("DULYBOUND_RECORD_AUDIENCE", "https://record.dulybound.org")).trim_end_matches('/').to_string(),
             record_audience: env_or("DULYBOUND_RECORD_AUDIENCE", "https://record.dulybound.org").trim_end_matches('/').to_string(),
             relay_audience: env_or("DULYBOUND_RELAY_AUDIENCE", "https://relay.dulybound.org").trim_end_matches('/').to_string(),
             paymaster: env_or("DULYBOUND_PAYMASTER", "paymaster@dulybound.org").trim().to_lowercase(),
@@ -463,6 +466,7 @@ mod tests {
             manager_identity: format!("manager@{}", host_of_origin(origin)),
             manager_provider: None,
             manager_key_file: PathBuf::from("/nonexistent"),
+            record_url: "https://record.test".into(),
             record_audience: "https://record.test".into(),
             relay_audience: "https://relay.test".into(),
             paymaster: "paymaster@pay.test".into(),
