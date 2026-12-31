@@ -168,6 +168,9 @@ pub fn manager_with(st: &AppState, grants: &[&Grant]) -> Result<Manager, AppErro
         &config_cert,
     )
     .map_err(|e| internal("manager", e))?;
+    if st.config.dev {
+        manager = manager.allow_private_hosts();
+    }
     for grant in grants {
         if let Some((warrant, cert)) = grant.pair.split_once('~') {
             manager.add_grant(warrant, cert).map_err(|e| internal("stored grant", e))?;
@@ -411,6 +414,10 @@ pub fn accept_grants(
         if !claims.holder_matcher().is_some_and(|m| m.matches(&holder)) {
             return Err("warrant: does not cover the manager's holder".into());
         }
+        // Its registry is asked about every agent: an address nobody may be
+        // sent to (spec §6.3) is no use, and is refused here.
+        let status = claims.status.as_ref().ok_or("warrant: names no status list")?;
+        browserid_verifier::fetch::check_status_url(&status.uri, st.config.dev).map_err(|e| format!("warrant: its status list: {e}"))?;
         let carries = |scope: &str| claims.scopes.iter().any(|s| s.scope() == scope);
         // It must be one that can be passed on, with every scope the agents need.
         manager_with(st, &[])

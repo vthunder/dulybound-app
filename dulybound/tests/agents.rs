@@ -1070,3 +1070,49 @@ async fn my_agents_says_how_to_connect_an_agent_today() {
     }
     assert!(!page.body.contains("agreements-mcp") && !page.body.contains("npx") && !page.body.contains("/design/connect-new"));
 }
+
+/// A grant names its own registry, so whoever signs it chooses whom this
+/// server asks. An address that is not a public `https` host is refused with
+/// the grant; at one that is, a redirect is not followed.
+#[tokio::test]
+async fn a_grant_does_not_send_this_server_anywhere() {
+    use axum::response::Redirect;
+    use axum::routing::any;
+    // Something only this server's own network reaches.
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let inside = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = inside.local_addr().unwrap().port();
+    let seen = hits.clone();
+    let count = any(move || {
+        seen.fetch_add(1, Ordering::SeqCst);
+        async { "ok" }
+    });
+    tokio::spawn(async move { axum::serve(inside, axum::Router::new().fallback(count)).await.unwrap() });
+    // The person's "registry", which these tests take for a public host.
+    let theirs = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = format!("http://{}/status", theirs.local_addr().unwrap());
+    let router = axum::Router::new().fallback(any(move || async move { Redirect::to(&format!("http://127.0.0.1:{port}/admin?x=1")) }));
+    tokio::spawn(async move { axum::serve(theirs, router).await.unwrap() });
+
+    for (uri, taken) in [
+        (format!("http://localhost:{port}/status"), false),
+        (format!("https://localhost:{port}/status"), false),
+        ("https://10.0.0.1/status".to_owned(), false),
+        ("https://169.254.169.254/latest".to_owned(), false),
+        (at, true),
+    ] {
+        let w = world().await;
+        let browser = sign_in_with_handle(&w.app, ADA, "ada").await;
+        let wallet = wallet(&w.app, &browser).await;
+        let filed = post_json(&w.app, "/api/grants/request", Some(&browser), Some(&browser.csrf), json!({})).await;
+        wallet.allow_at(&w.fake, filed.json()["code"].as_str().unwrap(), &uri);
+        let polled = post_json(&w.app, "/api/grants/poll", Some(&browser), Some(&browser.csrf), json!({})).await;
+        assert_eq!(polled.json()["status"] == "allowed", taken, "{uri}: {}", polled.body);
+        let agent = ask(&w.app, "Scout", "hiring", hiring_wants()).await;
+        let reply = allow_link(&w.app, &browser, &agent, "Scout", HIRING_LIMITS).await;
+        if taken {
+            assert_eq!(reply.status, StatusCode::BAD_GATEWAY, "a registry that only redirects does not answer");
+        }
+        assert_eq!(hits.load(Ordering::SeqCst), 0, "{uri}");
+    }
+}

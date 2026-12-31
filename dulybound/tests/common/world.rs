@@ -238,6 +238,8 @@ impl Fake {
 }
 
 pub async fn start_fake() -> Arc<Fake> {
+    // The registry stands on this machine, and is asked as a public one is.
+    browserid_verifier::testing::reach_local_hosts();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let domain = format!("127.0.0.1:{}", listener.local_addr().unwrap().port());
     let base = format!("http://{domain}");

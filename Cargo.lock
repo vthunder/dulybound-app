@@ -177,10 +177,11 @@ dependencies = [
 [[package]]
 name = "browserid-agent"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=25d4768a36cb14b2b261e3159a8d170829a2def7#25d4768a36cb14b2b261e3159a8d170829a2def7"
+source = "git+https://github.com/vthunder/browserid-ng?rev=488f942f691192079ce4dea1d5d07451c4af631c#488f942f691192079ce4dea1d5d07451c4af631c"
 dependencies = [
  "base64 0.22.1",
  "browserid-core",
+ "browserid-verifier",
  "chrono",
  "rand 0.8.8",
  "reqwest",
@@ -193,7 +194,7 @@ dependencies = [
 [[package]]
 name = "browserid-core"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=25d4768a36cb14b2b261e3159a8d170829a2def7#25d4768a36cb14b2b261e3159a8d170829a2def7"
+source = "git+https://github.com/vthunder/browserid-ng?rev=488f942f691192079ce4dea1d5d07451c4af631c#488f942f691192079ce4dea1d5d07451c4af631c"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -212,7 +213,7 @@ dependencies = [
 [[package]]
 name = "browserid-dnssec"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=25d4768a36cb14b2b261e3159a8d170829a2def7#25d4768a36cb14b2b261e3159a8d170829a2def7"
+source = "git+https://github.com/vthunder/browserid-ng?rev=488f942f691192079ce4dea1d5d07451c4af631c#488f942f691192079ce4dea1d5d07451c4af631c"
 dependencies = [
  "browserid-core",
  "dnssec-prover",
@@ -230,7 +231,7 @@ dependencies = [
 [[package]]
 name = "browserid-rp"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=25d4768a36cb14b2b261e3159a8d170829a2def7#25d4768a36cb14b2b261e3159a8d170829a2def7"
+source = "git+https://github.com/vthunder/browserid-ng?rev=488f942f691192079ce4dea1d5d07451c4af631c#488f942f691192079ce4dea1d5d07451c4af631c"
 dependencies = [
  "base64 0.22.1",
  "browserid-core",
@@ -249,7 +250,7 @@ dependencies = [
 [[package]]
 name = "browserid-verifier"
 version = "0.1.0"
-source = "git+https://github.com/vthunder/browserid-ng?rev=25d4768a36cb14b2b261e3159a8d170829a2def7#25d4768a36cb14b2b261e3159a8d170829a2def7"
+source = "git+https://github.com/vthunder/browserid-ng?rev=488f942f691192079ce4dea1d5d07451c4af631c#488f942f691192079ce4dea1d5d07451c4af631c"
 dependencies = [
  "browserid-core",
  "browserid-dnssec",
