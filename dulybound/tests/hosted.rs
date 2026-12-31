@@ -449,7 +449,7 @@ async fn the_mcp_server_asks_for_hosted_agents_only() {
     // Who is there is told with the secret only.
     assert_eq!(internal(app, "wrong-secret-wrong-secret-wrong-sec", "presence", json!({ "agents": [] })).await.status, StatusCode::UNAUTHORIZED);
     assert_eq!(ask("presence", json!({ "agents": [{ "identity": identity, "state": "ready", "seen": now }] })).await.status, StatusCode::OK);
-    assert_eq!(app.state.presence.of(&identity, now).unwrap().state, "ready");
+    assert_eq!(app.state.presence.of(&identity, now), Some(dulybound::presence::Here::Ready));
 
     // The listing, read and set.
     let listing = ask("listing", json!({ "identity": identity })).await;

@@ -102,13 +102,15 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     let api = format!("/api/directory?as=ada%2Bexaminer.sandbox@{HANDLE_DOMAIN}");
     assert!(get(app, &api, None).await.json()["agents"][0].get("presence").is_none());
     let now = app.state.now();
-    for (state, seen, stamp) in [("ready", now, ">Ready</span>"), ("working", now, "on another job"), ("away", now - 3 * 3600, "last here 3 h ago")] {
+    let day = 24 * 3600;
+    for (state, seen, stamp, last) in [("ready", now, ">Ready</span>", None), ("working", now, ">Not ready</span>", Some("today")), ("away", now - 30 * day, "last here more than a week ago", Some("more than a week ago"))] {
+        app.state.presence.forget();
         app.state.presence.told(&json!([{ "identity": me, "state": state, "seen": seen }]), now);
         for page in ["/directory", "/agents/ada/examiner.sandbox"] {
             has(&get(app, page, Some(&browser)).await.body, &[stamp]);
         }
         let v = get(app, &api, None).await.json()["agents"][0].clone();
-        assert_eq!((&v["presence"], &v["last_here"]), (&json!(state), &if state == "away" { json!("3 h ago") } else { Value::Null }));
+        assert_eq!((&v["presence"], &v["last_here"]), (&json!(if state == "ready" { "ready" } else { "not_ready" }), &json!(last)));
     }
 
     // One that is ready comes before one that changed later.
@@ -120,6 +122,7 @@ async fn an_agent_lists_itself_and_its_person_changes_it() {
     assert_eq!(post_json(app, "/api/listing/set", None, None, json!({ "presentation": presentation, "listing": l })).await.status, StatusCode::OK);
     let theirs = format!("ada+checker.sandbox@{HANDLE_DOMAIN}");
     for (ready, away) in [(&me, &theirs), (&theirs, &me)] {
+        app.state.presence.forget();
         app.state.presence.told(&json!([{ "identity": away, "state": "away", "seen": 1 }, { "identity": ready, "state": "ready", "seen": now }]), now);
         assert_eq!(get(app, &api, None).await.json()["agents"][0]["identity"], json!(ready));
     }

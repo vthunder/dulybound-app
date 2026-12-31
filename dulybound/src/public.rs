@@ -243,7 +243,7 @@ async fn home_vars(st: &AppState, sandbox: bool) -> Built {
 
 /// Whether an agent is there, as the pages show it.
 fn here(st: &AppState, identity: &str) -> Value {
-    crate::presence::shown(st.presence.of(identity, st.now()).as_ref(), st.now())
+    crate::presence::shown(st.presence.of(identity, st.now()))
 }
 
 /// A directory row that is somebody's agent: seen writing under an account's

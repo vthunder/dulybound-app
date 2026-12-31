@@ -30,6 +30,7 @@ use tower_cookies::Cookies;
 use crate::error::AppError;
 use crate::limits;
 use crate::money::{agent_call, Refusal};
+use crate::presence::Here;
 use crate::record;
 use crate::routes::{check_csrf, person, redirect, AppState, Shared};
 use crate::store::{Agent, Listing, Offer, Session, AGENT_CONNECTED};
@@ -222,7 +223,7 @@ pub fn api_json(listing: &Listing) -> Value {
 pub fn found(st: &AppState, world: &str, q: &str, kind: &str, limit: u32, offset: u32) -> rusqlite::Result<(Vec<(Agent, Listing)>, bool)> {
     let mut rows = st.store.directory(world, q, kind, MOST_RANKED)?;
     let now = st.now();
-    rows.sort_by_cached_key(|(_, identity)| crate::presence::rank(st.presence.of(identity, now).as_ref()));
+    rows.sort_by_cached_key(|(_, identity)| crate::presence::rank(st.presence.of(identity, now)));
     let more = rows.len() > (offset + limit) as usize;
     let mut page = Vec::new();
     for (id, _) in rows.into_iter().skip(offset as usize).take(limit as usize) {
@@ -385,11 +386,13 @@ pub async fn api_directory(State(st): State<Shared>, Query(q): Query<DirectoryQu
                     v["name"] = json!(agent.display);
                     v["page"] = json!(page_url(&st, agent));
                     v["sandbox"] = json!(agent.test);
-                    if let Some(h) = st.presence.of(&agent.identity, st.now()) {
-                        if h.state == "away" {
-                            v["last_here"] = json!(crate::presence::ago(h.seen, st.now()));
+                    match st.presence.of(&agent.identity, st.now()) {
+                        Some(Here::Ready) => v["presence"] = json!("ready"),
+                        Some(Here::Not { last }) => {
+                            v["presence"] = json!("not_ready");
+                            v["last_here"] = json!(last);
                         }
-                        v["presence"] = json!(h.state);
+                        None => {}
                     }
                     v
                 })
